@@ -211,7 +211,7 @@ CREATE TABLE IF NOT EXISTS team_members (
   name TEXT NOT NULL,
   email TEXT NOT NULL UNIQUE COLLATE NOCASE,
   role TEXT NOT NULL DEFAULT 'account_manager',  -- account_manager | sales | admin
-  capacity INTEGER NOT NULL DEFAULT 25,          -- max active accounts before auto-assignment skips them
+  capacity INTEGER NOT NULL DEFAULT 25,          -- target number of active accounts (shown as a load bar)
   active INTEGER NOT NULL DEFAULT 1,
   created_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
@@ -268,8 +268,6 @@ const DEFAULT_SETTINGS = {
   protect_primary_domain: '1',     // never send bulk outreach from accounts on the primary domain
   cloudflare_api_token: '',        // optional: lets the domain wizard create DNS records for you
   bounce_pause_rate: '0.08',       // auto-pause an account when >8% of its last 50 emails bounced
-  assignment_rule: 'least_loaded', // least_loaded | round_robin | manual: who gets a newly converted account
-  assignment_last_member: '',      // round-robin pointer
   notify_account_manager: '1',     // email the account manager a handover when an account is assigned to them
 };
 

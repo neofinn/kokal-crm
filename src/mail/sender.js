@@ -65,6 +65,10 @@ export async function sendQueued(msg) {
     return 'cancelled';
   }
   const company = contact?.company_id ? get('SELECT * FROM companies WHERE id = ?', contact.company_id) : null;
+  if (company && (company.stage === 'active' || company.account_manager_id)) {
+    run("UPDATE messages SET status='cancelled', label='cancelled', error='Cancelled: active account, handled by its account manager outside Kokal' WHERE id = ?", msg.id);
+    return 'cancelled';
+  }
   const template = msg.template_id ? get('SELECT * FROM templates WHERE id = ?', msg.template_id) : null;
   const settings = getSettings();
   const parent = msg.parent_id ? get('SELECT * FROM messages WHERE id = ?', msg.parent_id) : null;

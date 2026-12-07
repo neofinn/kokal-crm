@@ -27,7 +27,7 @@ out of office, left the company, bounced, blocked, unsubscribed**.
 | **Mailbox rotation** | "Rotate across all outreach mailboxes" spreads a send over every mailbox, keeping each recipient company on the same one. With *Protect main domain* on, mailboxes on your main domain are never used for outreach. |
 | **Domains** | Suggests outreach **subdomains** (`hello.yourco.com`) and **lookalike domains** (`getyourco.com`, with an availability check). Kokal generates the SPF, DKIM, DMARC, MX and tracking records for Microsoft 365, Google Workspace or any SMTP server. It creates the DKIM key itself for SMTP, checks DNS and domain blocklists, gives each domain a health score, and can create the records in Cloudflare with one click. |
 | **SMTP + IMAP** | Each mailbox has SMTP for sending and IMAP for reading replies. The IMAP host is filled in from the provider, the same login can be reused, and **Test SMTP + IMAP now** checks both before you save. |
-| **Team & account managers** | When a lead converts (mark a contact **Customer**, or **Convert to active account** on the company page), the company becomes an **active account** and is assigned to an account manager. The assignment rule is least loaded (default), round robin or manual, and managers at capacity are skipped. The manager gets a **handover email** listing the contacts and the latest reply, with a link to the account. The Team tab shows each manager's load, the unassigned queue (with auto-assign), reassignment and assignment history. Deactivating a manager reassigns their accounts. |
+| **Team & account managers** | Converting a lead is a **manual** step. Press **Convert to active account** on the company page, or on a customer's contact page, and pick the account manager there or later on the Team tab. Nothing is assigned automatically. From that moment Kokal **never emails that company again**: anything queued to its contacts is cancelled, new sends skip them, and a check at send time cancels anything that slips through. The company and contact pages switch to **Email in Outlook** buttons instead. The Team tab shows each manager's accounts against a target, the accounts waiting for a manager, and assignment history. An optional handover note goes to the manager only. |
 | **Time-based labels** | After *N* days an email that was never opened becomes **Ignored**, and one that was opened but never answered becomes **Opened, no reply**. You can change *N* in Settings. |
 | **Dashboard** | Open, reply and bounce rates, where every email stands, a 30-day chart, and the latest responses. |
 
@@ -113,7 +113,7 @@ src/
     inbox.js           IMAP polling, matching replies to sent emails, automatic follow-up actions
     classify.js        reply / auto-reply / out-of-office / left-company / bounce / blocked / unsubscribe detection
     lifecycle.js       outreach labels and contact status
-  team.js              lead → active account conversion, account-manager assignment, handover email
+  team.js              manual lead → active account conversion, account-manager assignment, CRM email block, handover note
   domains/             subdomain/lookalike planner, DNS records, DKIM, checks, Cloudflare
   routes/              REST API, tracking pixel, click redirect, unsubscribe pages
 public/                single-page UI (vanilla JS, no build step)

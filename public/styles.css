@@ -272,3 +272,5 @@ td select { max-width: 100%; }
   .search { min-width: 0; }
 }
 @media (prefers-reduced-motion: reduce) { .side { transition: none; } }
+.notice.lock { background: var(--blue-bg); color: var(--blue); }
+ol.steps { margin: 0; padding-left: 20px; display: grid; gap: 8px; }

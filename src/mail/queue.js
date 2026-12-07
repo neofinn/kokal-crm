@@ -57,8 +57,14 @@ export function enqueue({
     const result = { campaign_id: campaignId, queued: 0, skipped: [], accounts: pool.map((a) => a.from_email) };
     const ids = [...new Set(contactIds.map(Number))];
     for (const id of ids) {
-      const contact = get('SELECT id, email, status FROM contacts WHERE id = ?', id);
+      const contact = get(`SELECT c.id, c.email, c.status, co.name company_name, m.name manager_name,
+          (co.stage = 'active' OR co.account_manager_id IS NOT NULL) managed
+        FROM contacts c LEFT JOIN companies co ON co.id = c.company_id LEFT JOIN team_members m ON m.id = co.account_manager_id WHERE c.id = ?`, id);
       if (!contact) continue;
+      if (contact.managed) {
+        result.skipped.push({ id, email: contact.email, reason: `active account${contact.manager_name ? ` (handled by ${contact.manager_name})` : ''}` });
+        continue;
+      }
       if (isSuppressed(contact.email) || ['bounced', 'blocked', 'unsubscribed', 'do_not_contact'].includes(contact.status)) {
         result.skipped.push({ id, email: contact.email, reason: contact.status === 'new' ? 'suppressed' : contact.status });
         continue;

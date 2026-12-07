@@ -15,7 +15,7 @@ process.env.PUBLIC_URL = 'https://crm.kokallogistics.com';
 process.env.ADMIN_PASSWORD = '';
 
 const received = [];
-let smtp, server, base, db;
+let smtp, server, base, db, queue;
 
 before(async () => {
   smtp = new SMTPServer({
@@ -29,6 +29,7 @@ before(async () => {
   await new Promise((r) => smtp.listen(0, '127.0.0.1', r));
   const { createApp } = await import('../src/server.js');
   db = await import('../src/db.js');
+  queue = await import('../src/mail/queue.js');
   server = createApp().listen(0, '127.0.0.1');
   await new Promise((r) => server.once('listening', r));
   base = `http://127.0.0.1:${server.address().port}`;
@@ -42,93 +43,90 @@ const api = async (method, url, body) => {
   return j;
 };
 const waitFor = async (fn, ms = 3000) => { const end = Date.now() + ms; while (Date.now() < end) { if (fn()) return true; await new Promise((r) => setTimeout(r, 25)); } return false; };
+const to = (addr) => received.filter((m) => m.to.text.includes(addr));
 
-test('converted leads become active accounts and are assigned to account managers', async () => {
-  await api('POST', '/accounts', {
+test('manual conversion and assignment; active accounts get no email from Kokal', async () => {
+  const acc = await api('POST', '/accounts', {
     name: 'Ops', from_name: 'Kokal Ops', from_email: 'ops@kokallogistics.com', smtp_host: '127.0.0.1', smtp_port: smtp.server.address().port, smtp_secure: false,
+    per_minute: 6000, daily_limit: 1000, speed_preset: 'custom', min_delay_sec: 0, max_delay_sec: 0, window_start: '00:00', window_end: '23:59',
+    send_days: '0,1,2,3,4,5,6', warmup_enabled: false, provider_caps: { microsoft: 1000, google: 1000, other: 1000 },
   });
-  const a = await api('POST', '/contacts', { email: 'olivia@northwind.io', first_name: 'Olivia', last_name: 'Bennett', title: 'Head of Procurement', company: 'Northwind Logistics' });
-  const b = await api('POST', '/contacts', { email: 'tom@bluefin.health', first_name: 'Tom', last_name: 'Okafor', company: 'Bluefin Health' });
-  const c = await api('POST', '/contacts', { email: 'sara@fjord.se', first_name: 'Sara', last_name: 'Lind', company: 'Fjord Analytics' });
-  const d = await api('POST', '/contacts', { email: 'dev.patel@gmail.com', first_name: 'Dev', last_name: 'Patel' });
+  const tpl = await api('POST', '/templates', { name: 'Intro', subject: 'Hi {{first_name}}', body: 'Quick idea for {{company}}' });
+  const tpl2 = await api('POST', '/templates', { name: 'Follow-up', subject: 'Following up', body: 'Any thoughts?' });
+  const olivia = await api('POST', '/contacts', { email: 'olivia@northwind.io', first_name: 'Olivia', last_name: 'Bennett', company: 'Northwind Logistics' });
+  const marcus = await api('POST', '/contacts', { email: 'marcus@northwind.io', first_name: 'Marcus', last_name: 'Reed', company: 'Northwind Logistics' });
+  const dev = await api('POST', '/contacts', { email: 'dev.patel@gmail.com', first_name: 'Dev', last_name: 'Patel' });
 
-  // No account managers yet: conversion works, the account waits unassigned.
-  let r = await api('PATCH', `/contacts/${a.id}`, { status: 'customer' });
-  assert.equal(r.account.converted, true);
-  assert.equal(r.account.manager, null);
-  let co = await api('GET', `/companies/${r.account.company_id}`);
-  assert.equal(co.stage, 'active');
-  assert.ok(co.converted_at);
+  // A follow-up is scheduled for later, then the lead buys.
+  const later = new Date(Date.now() + 864e5).toISOString();
+  const q = await api('POST', '/send', { contact_ids: [olivia.id, marcus.id], template_id: tpl.id, account_id: acc.id, scheduled_at: later });
+  assert.equal(q.queued, 2);
 
-  // Adding the first manager picks up the queued account and emails a handover.
+  // Marking a contact Customer does NOT convert or assign anything by itself.
+  await api('PATCH', `/contacts/${olivia.id}`, { status: 'customer' });
+  let co = await api('GET', `/companies/${(await api('GET', `/contacts/${olivia.id}`)).company_id}`);
+  assert.equal(co.stage, 'lead');
+  assert.equal(co.account_manager_id, null);
+
+  // Adding a manager assigns nothing automatically either.
   const maya = await api('POST', '/team', { name: 'Maya Chen', email: 'maya@kokallogistics.com', capacity: 2 });
-  assert.equal(maya.auto_assigned, 1);
-  co = await api('GET', `/companies/${co.id}`);
-  assert.equal(co.manager.name, 'Maya Chen');
-  assert.ok(await waitFor(() => received.some((m) => m.to.text.includes('maya@'))), 'handover email delivered');
-  const mail = received.find((m) => m.to.text.includes('maya@'));
-  assert.equal(mail.subject, 'New account for you: Northwind Logistics');
-  assert.match(mail.html, /olivia@northwind\.io/);
-  assert.match(mail.html, /https:\/\/crm\.kokallogistics\.com\/#\/company\//);
-  assert.equal(mail.from.value[0].address, 'ops@kokallogistics.com');
+  assert.equal((await api('GET', '/team')).accounts.length, 0);
 
-  // Least loaded: the new, empty manager gets the next account.
-  const leo = await api('POST', '/team', { name: 'Leo Grant', email: 'leo@kokallogistics.com', capacity: 1 });
-  r = await api('PATCH', `/contacts/${b.id}`, { status: 'customer' });
-  assert.equal(r.account.manager.name, 'Leo Grant');
+  // Manual conversion: the queued emails to everyone at the company are cancelled.
+  let r = await api('POST', `/companies/${co.id}/convert`, {});
+  assert.equal(r.company.stage, 'active');
+  assert.equal(r.member, null);
+  assert.equal(r.cancelled, 2);
+  assert.equal(db.get("SELECT COUNT(*) n FROM messages WHERE status = 'queued'").n, 0);
 
-  // Leo is at capacity (1), so Maya gets the third.
-  r = await api('PATCH', `/contacts/${c.id}`, { status: 'customer' });
-  assert.equal(r.account.manager.name, 'Maya Chen');
+  // Sending to an active account is refused at queue time, with a clear reason.
+  r = await api('POST', '/send', { contact_ids: [olivia.id, marcus.id, dev.id], template_id: tpl2.id, account_id: acc.id });
+  assert.equal(r.queued, 1);
+  assert.deepEqual(r.skipped.map((x) => x.reason), ['active account', 'active account']);
+  await queue.processQueue();
+  assert.ok(await waitFor(() => to('dev.patel@gmail.com').length === 1));
 
-  // Both full: a free-mail customer gets their own account record, unassigned.
-  r = await api('PATCH', `/contacts/${d.id}`, { status: 'customer' });
-  assert.equal(r.account.company_name, 'Dev Patel');
-  assert.equal(r.account.manager, null);
-  let team = await api('GET', '/team');
-  assert.equal(team.accounts.length, 4);
-  assert.equal(team.accounts.filter((x) => !x.account_manager_id).length, 1);
+  // And at send time, even if something slipped into the queue another way.
+  const tok = 'manualtoken1';
+  db.run("INSERT INTO messages (token, contact_id, account_id, template_id, kind, to_email, scheduled_at) VALUES (?, ?, ?, ?, 'initial', ?, datetime('now', '-1 minute'))",
+    tok, marcus.id, acc.id, tpl.id, 'marcus@northwind.io');
+  await queue.processQueue();
+  const m = db.get('SELECT status, error FROM messages WHERE token = ?', tok);
+  assert.equal(m.status, 'cancelled');
+  assert.match(m.error, /active account/);
 
-  // Raise Leo's capacity and auto-assign the queue.
-  await api('PATCH', `/team/${leo.id}`, { capacity: 5 });
-  assert.equal((await api('POST', '/team/auto-assign')).assigned, 1);
+  // Manual assignment: the handover note goes to the manager only.
+  r = await api('POST', `/companies/${co.id}/assign`, { member_id: maya.id });
+  assert.equal(r.member.name, 'Maya Chen');
+  assert.ok(await waitFor(() => to('maya@').length === 1), 'handover delivered');
+  const h = to('maya@')[0];
+  assert.equal(h.subject, 'New account for you: Northwind Logistics');
+  assert.match(h.html, /stopped all automated email/);
+  assert.match(h.html, /https:\/\/crm\.kokallogistics\.com\/#\/company\//);
+  await new Promise((res) => setTimeout(res, 200));
+  assert.equal(to('northwind.io').length, 0, 'nothing ever reached the customer');
 
-  // Manual reassignment and history.
-  const bluefin = (await api('GET', '/companies?q=Bluefin')).items[0];
-  assert.equal(bluefin.manager_name, 'Leo Grant');
-  // A manual reassignment may exceed capacity (it's a deliberate choice); history keeps both.
-  const moved = await api('POST', `/companies/${bluefin.id}/assign`, { member_id: maya.id });
-  assert.equal(moved.member.name, 'Maya Chen');
-  const hist = await api('GET', `/companies/${bluefin.id}`);
-  assert.deepEqual(hist.assignments.map((x) => [x.member_name, !!x.ended_at]), [['Maya Chen', false], ['Leo Grant', true]]);
+  // Contact list and detail expose the managed state for the UI.
+  const list = await api('GET', '/contacts?q=northwind');
+  assert.ok(list.items.every((x) => x.managed === 1 && x.manager_name === 'Maya Chen'));
+  assert.equal((await api('GET', `/contacts/${marcus.id}`)).company.manager_name, 'Maya Chen');
 
-  // Deactivating a manager releases their accounts; with nobody else free they wait in the queue.
-  const leoAccounts = db.all("SELECT id FROM companies WHERE account_manager_id = ? AND stage = 'active'", leo.id).length;
-  assert.equal(leoAccounts, 1);
-  const res = await api('PATCH', `/team/${leo.id}`, { active: false });
-  assert.equal(res.released, 1);
-  assert.equal(res.redistributed, 0);
-  team = await api('GET', '/team');
-  assert.equal(team.accounts.filter((x) => !x.account_manager_id).length, 1);
+  // A free-mail customer converts from the contact page, with a manager in one step.
+  r = await api('POST', `/contacts/${dev.id}/convert`, { member_id: maya.id });
+  assert.equal(r.company.name, 'Dev Patel');
+  assert.equal(r.member.name, 'Maya Chen');
 
-  // Round robin rule, churn and reactivation.
-  await api('PUT', '/settings', { assignment_rule: 'round_robin' });
-  const zoe = await api('POST', '/team', { name: 'Zoe Park', email: 'zoe@kokallogistics.com', capacity: 10 });
-  const e = await api('POST', '/contacts', { email: 'ana@acme.co', first_name: 'Ana', company: 'Acme Co' });
-  r = await api('PATCH', `/contacts/${e.id}`, { status: 'customer' });
-  assert.ok(r.account.manager);
-  await api('POST', `/companies/${r.account.company_id}/stage`, { stage: 'churned' });
-  assert.equal((await api('GET', `/companies/${r.account.company_id}`)).stage, 'churned');
-  assert.equal((await api('GET', '/companies?stage=churned')).total, 1);
-  await api('POST', `/companies/${r.account.company_id}/stage`, { stage: 'active' });
-  assert.equal((await api('GET', `/companies/${r.account.company_id}`)).stage, 'active');
+  // Deactivating the manager: accounts wait for a new manager but stay active and blocked.
+  r = await api('PATCH', `/team/${maya.id}`, { active: false });
+  assert.equal(r.released, 2);
+  const team = await api('GET', '/team');
+  assert.equal(team.accounts.length, 2);
+  assert.ok(team.accounts.every((a) => !a.account_manager_id));
+  assert.equal((await api('POST', '/send', { contact_ids: [marcus.id], template_id: tpl2.id, account_id: acc.id, allow_repeat: true })).queued, 0);
+  await assert.rejects(api('POST', `/companies/${co.id}/assign`, { member_id: maya.id }), /inactive/);
 
-  // Manual rule: conversion leaves the account in the queue.
-  await api('PUT', '/settings', { assignment_rule: 'manual' });
-  const f = await api('POST', '/contacts', { email: 'kim@zeta.io', first_name: 'Kim', company: 'Zeta' });
-  r = await api('PATCH', `/contacts/${f.id}`, { status: 'customer' });
-  assert.equal(r.account.manager, null);
-  const conv = await api('POST', `/companies/${r.account.company_id}/convert`, { member_id: zoe.id });
-  assert.equal(conv.member.name, 'Zoe Park');
-  assert.equal((await api('GET', `/companies?manager=${zoe.id}&stage=active`)).items.some((x) => x.name === 'Zeta'), true);
+  // Stage filter and history.
+  assert.equal((await api('GET', '/companies?stage=active')).total, 2);
+  const hist = await api('GET', `/companies/${co.id}`);
+  assert.deepEqual(hist.assignments.map((a) => [a.member_name, !!a.ended_at]), [['Maya Chen', true]]);
 });

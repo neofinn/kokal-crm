@@ -16,7 +16,7 @@ import { renderEmail } from '../mail/render.js';
 import { pollAccount, pollAll } from '../mail/inbox.js';
 import { applyLabel, markContactStatus, sweep, LABELS } from '../mail/lifecycle.js';
 import { isEmail } from '../util.js';
-import { ROLES, STAGES, assignCompany, convertCompany, setStage, onContactConverted, autoAssignAll, deactivateMember, teamOverview, handoverEmail } from '../team.js';
+import { ROLES, STAGES, assignCompany, convertCompany, convertFromContact, setStage, releaseMember, teamOverview, handoverEmail } from '../team.js';
 
 export const api = express.Router();
 api.use(express.json({ limit: '5mb' }));
@@ -82,7 +82,8 @@ api.get('/contacts', (req, res) => {
   const offset = int(req.query.offset, 0);
   const order = SORTS[req.query.sort] || SORTS.recent;
   const total = get(`SELECT COUNT(*) n FROM contacts c LEFT JOIN companies co ON co.id = c.company_id ${sql}`, ...params).n;
-  const items = all(`SELECT c.*, co.name company_name, co.domain company_domain,
+  const items = all(`SELECT c.*, co.name company_name, co.domain company_domain, (co.stage = 'active' OR co.account_manager_id IS NOT NULL) managed,
+      (SELECT name FROM team_members tm WHERE tm.id = co.account_manager_id) manager_name,
       (SELECT label FROM messages m WHERE m.contact_id = c.id AND m.status != 'cancelled' ORDER BY m.status = 'queued', m.id DESC LIMIT 1) last_label
     FROM contacts c LEFT JOIN companies co ON co.id = c.company_id ${sql}
     ORDER BY ${order} LIMIT ? OFFSET ?`, ...params, limit, offset);
@@ -110,7 +111,8 @@ api.get('/contacts/:id', (req, res) => {
   res.json({
     ...c,
     extra: JSON.parse(c.extra || '{}'),
-    company: c.company_id ? get('SELECT * FROM companies WHERE id = ?', c.company_id) : null,
+    company: c.company_id ? get(`SELECT co.*, m.name manager_name, m.email manager_email FROM companies co
+      LEFT JOIN team_members m ON m.id = co.account_manager_id WHERE co.id = ?`, c.company_id) : null,
     messages: all(`SELECT m.id, m.subject, m.status, m.label, m.kind, m.to_email, m.scheduled_at, m.sent_at, m.first_opened_at, m.open_count,
                    m.click_count, m.replied_at, m.error, t.name template_name FROM messages m LEFT JOIN templates t ON t.id = m.template_id
                    WHERE m.contact_id = ? ORDER BY m.id DESC`, c.id),
@@ -157,12 +159,7 @@ api.patch('/contacts/:id', (req, res) => {
     run('INSERT OR IGNORE INTO suppressions (email, reason) VALUES (?, ?)', c.email, 'do_not_contact');
   }
   if (b.status === 'auto') { run("UPDATE contacts SET status = 'new' WHERE id = ?", id); markContactStatus(id); }
-  let account = null;
-  if (b.status === 'customer') {
-    const r = onContactConverted(id);
-    if (r) account = { company_id: r.company.id, company_name: r.company.name, converted: r.converted, manager: r.member ? { id: r.member.id, name: r.member.name } : null };
-  }
-  res.json({ ...get('SELECT * FROM contacts WHERE id = ?', id), account });
+  res.json(get('SELECT * FROM contacts WHERE id = ?', id));
 });
 
 api.post('/contacts/delete', (req, res) => {
@@ -223,8 +220,11 @@ api.patch('/companies/:id', (req, res) => {
 api.post('/companies/:id/convert', (req, res) => {
   try { res.json(convertCompany(int(req.params.id), { memberId: int(req.body?.member_id) || null, note: req.body?.note || null })); } catch (e) { res.status(400).json({ error: e.message }); }
 });
+api.post('/contacts/:id/convert', (req, res) => {
+  try { res.json(convertFromContact(int(req.params.id), { memberId: int(req.body?.member_id) || null, note: req.body?.note || null })); } catch (e) { res.status(400).json({ error: e.message }); }
+});
 api.post('/companies/:id/assign', (req, res) => {
-  try { res.json(assignCompany(int(req.params.id), int(req.body?.member_id) || null, { method: 'manual', note: req.body?.note || null })); } catch (e) { res.status(400).json({ error: e.message }); }
+  try { res.json(assignCompany(int(req.params.id), int(req.body?.member_id) || null, { note: req.body?.note || null })); } catch (e) { res.status(400).json({ error: e.message }); }
 });
 api.post('/companies/:id/stage', (req, res) => {
   try { res.json(setStage(int(req.params.id), req.body?.stage)); } catch (e) { res.status(400).json({ error: e.message }); }
@@ -245,8 +245,7 @@ api.post('/team', (req, res) => {
   if (get('SELECT id FROM team_members WHERE email = ?', b.email.trim())) return res.status(400).json({ error: 'That email is already on the team' });
   const r = run('INSERT INTO team_members (name, email, role, capacity) VALUES (?, ?, ?, ?)', b.name.trim(), b.email.trim(),
     ROLES[b.role] ? b.role : 'account_manager', Math.max(1, int(b.capacity, 25)));
-  const autoAssigned = getSettings().assignment_rule === 'manual' ? 0 : autoAssignAll().assigned;
-  res.json({ ...get('SELECT * FROM team_members WHERE id = ?', Number(r.lastInsertRowid)), auto_assigned: autoAssigned });
+  res.json(get('SELECT * FROM team_members WHERE id = ?', Number(r.lastInsertRowid)));
 });
 api.patch('/team/:id', (req, res) => {
   const id = int(req.params.id);
@@ -262,26 +261,17 @@ api.patch('/team/:id', (req, res) => {
   if ('capacity' in b) { sets.push('capacity = ?'); vals.push(Math.max(1, int(b.capacity, 25))); }
   if (sets.length) run(`UPDATE team_members SET ${sets.join(', ')} WHERE id = ?`, ...vals, id);
   let result = {};
-  if (b.active === false || b.active === 0) result = deactivateMember(id);
-  else if (b.active === true || b.active === 1) { run('UPDATE team_members SET active = 1 WHERE id = ?', id); }
-  if (ROLES[b.role] && b.role !== 'account_manager') {
-    // no longer an account manager: release their accounts
-    result = { ...result, ...deactivateMemberAccounts(id) };
-  }
+  if (b.active === false || b.active === 0) { run('UPDATE team_members SET active = 0 WHERE id = ?', id); result = releaseMember(id, 'manager deactivated'); }
+  else if (b.active === true || b.active === 1) run('UPDATE team_members SET active = 1 WHERE id = ?', id);
+  if (ROLES[b.role] && b.role !== 'account_manager') result = releaseMember(id, 'no longer an account manager');
   res.json({ ...get('SELECT * FROM team_members WHERE id = ?', id), ...result });
 });
-function deactivateMemberAccounts(id) {
-  const owned = all("SELECT id FROM companies WHERE account_manager_id = ? AND stage = 'active'", id);
-  for (const co of owned) assignCompany(co.id, null, { notify: false, note: 'role changed' });
-  return { released: owned.length, redistributed: getSettings().assignment_rule === 'manual' ? 0 : autoAssignAll().assigned };
-}
 api.delete('/team/:id', (req, res) => {
   const id = int(req.params.id);
-  const r = deactivateMember(id);
+  const r = releaseMember(id, 'manager removed');
   run('DELETE FROM team_members WHERE id = ?', id);
   res.json({ deleted: true, ...r });
 });
-api.post('/team/auto-assign', (req, res) => res.json(autoAssignAll()));
 
 // ---------------------------------------------------------------- lists
 api.get('/lists', (req, res) => {

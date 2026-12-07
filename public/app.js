@@ -243,7 +243,8 @@ async function openSendModal(target, count, label) {
         campaign_name: $('[name=campaign_name]', box).value || undefined, scheduled_at: sched ? new Date(sched).toISOString() : undefined,
       });
       closeModal();
-      toast(`Queued ${r.queued} email${r.queued === 1 ? '' : 's'}${r.skipped.length ? ` · skipped ${r.skipped.length}` : ''}`);
+      const managedSkips = r.skipped.filter((x) => /^active account/.test(x.reason)).length;
+      toast(`Queued ${r.queued} email${r.queued === 1 ? '' : 's'}${r.skipped.length ? ` · skipped ${r.skipped.length}` : ''}${managedSkips ? ` (${managedSkips} at active accounts, handled in Outlook)` : ''}`);
       if (r.campaign_id && r.queued) go(`#/campaign/${r.campaign_id}`);
     }).finally(() => { const b = $('#send-go'); if (b) b.disabled = false; }));
   });
@@ -357,7 +358,7 @@ async function renderContacts(query) {
         <td><input type="checkbox" class="sel" value="${c.id}" ${selected.has(c.id) ? 'checked' : ''}></td>
         <td><div class="who">${avatar(name(c))}<div><b>${esc(name(c))}</b><div class="sub">${esc(c.email)}</div></div></div></td>
         <td>${esc(c.title || '')}</td>
-        <td>${c.company_id ? `<a href="#/company/${c.company_id}">${esc(c.company_name)}</a><div class="sub">${esc(c.company_domain || '')}</div>` : '<span class="muted">—</span>'}</td>
+        <td>${c.company_id ? `<a href="#/company/${c.company_id}">${esc(c.company_name)}</a><div class="sub">${c.managed ? `Active account${c.manager_name ? ` · ${esc(c.manager_name)}` : ''}` : esc(c.company_domain || '')}</div>` : '<span class="muted">—</span>'}</td>
         <td>${badge(c.status)}</td><td>${badge(c.last_label)}</td>
         <td class="nowrap">${fmtDate(c.last_contacted_at)}</td></tr>`).join('')}</tbody></table>
       <div class="pager"><span class="muted small">${q.offset + 1}–${q.offset + data.items.length} of ${data.total}</span>
@@ -417,6 +418,7 @@ actions['add-contact'] = async () => {
 
 async function renderContact(id) {
   const c = await GET(`/contacts/${id}`);
+  const managedCo = !!c.company && (c.company.stage === 'active' || !!c.company.account_manager_id);
   const tl = [
     ...c.messages.map((m) => ({ at: m.sent_at || m.scheduled_at, html: `${badge(m.label)} <b>${esc(m.subject || m.template_name || '(queued)')}</b>
       <div class="small muted">${esc(LABEL_TEXT[m.kind] || m.kind)} to ${esc(m.to_email)} · ${m.status === 'queued' ? `scheduled ${fmtDate(m.scheduled_at)}` : m.status}
@@ -434,7 +436,10 @@ async function renderContact(id) {
     <div class="head"><a href="#/contacts"><svg><use href="#i-back"/></svg>Contacts</a></div>
     <div class="head">${avatar(name(c), 'lg')}<div><h1>${esc(name(c))}</h1><div class="muted">${esc([c.title, c.company?.name].filter(Boolean).join(' at ') || c.email)}</div></div>${badge(c.status)}<div class="spacer"></div>
       <select id="status-sel"><option value="">Set status…</option>${MANUAL_STATUSES.map((s) => `<option value="${s}">${LABEL_TEXT[s]}</option>`).join('')}<option value="auto">Automatic (from emails)</option></select>
-      <button class="btn primary" id="send-one">Send email</button></div>
+      ${managedCo ? outlookLinks(c.email) : '<button class="btn primary" id="send-one">Send email</button>'}</div>
+    ${managedCo ? managedNotice(c.company, name(c)) : ''}
+    ${!managedCo && c.status === 'customer' ? `<div class="notice">${esc(name(c))} is a customer. Convert ${esc(c.company?.name || 'them')} to an active account to hand them to an account manager.
+      <button class="btn sm" data-action="convert-contact" data-id="${c.id}" data-name="${esc(c.company?.name || name(c))}" style="margin-left:8px">Convert to active account</button></div>` : ''}
     ${c.suppressed ? `<div class="notice">This address is suppressed (${esc(c.suppressed.reason)}) and won't be emailed. <button class="link" id="unsuppress">Remove from suppression list</button></div>` : ''}
     ${c.returns_at ? `<div class="notice">Out of office — back on ${esc(c.returns_at)}.</div>` : ''}
     <div class="grid g3">
@@ -463,8 +468,8 @@ async function renderContact(id) {
         <div class="card"><h2>Notes</h2><textarea id="notes" style="min-height:90px;font-family:inherit">${esc(c.notes || '')}</textarea></div>
       </div>
     </div>`;
-  $('#send-one').addEventListener('click', () => openSendModal({ contact_ids: [c.id] }, 1, `${name(c)} <${c.email}>`));
-  $('#status-sel').addEventListener('change', (e) => run(async () => { if (!e.target.value) return; const r = await api('PATCH', `/contacts/${c.id}`, { status: e.target.value }); if (r.account) accountToast(r.account); else toast('Status updated'); route(); }));
+  $('#send-one')?.addEventListener('click', () => openSendModal({ contact_ids: [c.id] }, 1, `${name(c)} <${c.email}>`));
+  $('#status-sel').addEventListener('change', (e) => run(async () => { if (!e.target.value) return; await api('PATCH', `/contacts/${c.id}`, { status: e.target.value }); toast('Status updated'); route(); }));
   $('#notes').addEventListener('change', (e) => run(async () => { await api('PATCH', `/contacts/${c.id}`, { notes: e.target.value }); toast('Notes saved'); }));
   $('#unsuppress')?.addEventListener('click', () => run(async () => { await api('DELETE', `/suppressions/${encodeURIComponent(c.email)}`); route(); }));
   $('#edit-contact').addEventListener('click', () => editContact(c));
@@ -532,10 +537,13 @@ async function renderCompanies(query) {
 
 async function renderCompany(id) {
   const [co, team] = await Promise.all([GET(`/companies/${id}`), GET('/team')]);
+  const managedCo = co.stage === 'active' || !!co.account_manager_id;
   view.innerHTML = `
     <div class="head"><a href="#/companies"><svg><use href="#i-back"/></svg>Companies</a></div>
     <div class="head">${avatar(co.name, 'lg sq')}<div><h1>${esc(co.name)}</h1>${co.domain ? `<a class="muted" href="https://${esc(co.domain)}" target="_blank" rel="noopener">${esc(co.domain)}</a>` : ''}</div>
-      ${co.stage && co.stage !== 'lead' ? badge(co.stage) : ''}<div class="spacer"></div><button class="btn primary" id="send-co">Email everyone at ${esc(co.name)}</button></div>
+      ${co.stage && co.stage !== 'lead' ? badge(co.stage) : ''}<div class="spacer"></div>
+      ${managedCo ? outlookLinks(co.contacts.map((x) => x.email), 'Email them in Outlook') : `<button class="btn primary" id="send-co">Email everyone at ${esc(co.name)}</button>`}</div>
+    ${managedCo ? managedNotice(co) : ''}
     <div class="grid g3">
       <div>
         <div class="card"><h2>People (${co.contacts.length})</h2>
@@ -561,7 +569,7 @@ async function renderCompany(id) {
     route();
   }));
   $$('tr.click').forEach((tr) => tr.addEventListener('click', (e) => { if (!e.target.closest('input')) go(`#/contact/${tr.dataset.id}`); }));
-  $('#send-co').addEventListener('click', () => {
+  $('#send-co')?.addEventListener('click', () => {
     const sel = $$('.sel').filter((x) => x.checked).map((x) => Number(x.value));
     const ids = sel.length ? sel : co.contacts.map((c) => c.id);
     openSendModal({ contact_ids: ids }, ids.length, sel.length ? `Selected people at ${co.name}` : `Everyone at ${co.name}`);
@@ -570,9 +578,8 @@ async function renderCompany(id) {
 }
 
 
-// ------------------------------------------------------------------ team & account assignment
+// ------------------------------------------------------------------ team & account assignment (manual)
 const ROLE_TEXT = { account_manager: 'Account manager', sales: 'Sales', admin: 'Admin' };
-const RULE_TEXT = { least_loaded: 'Least loaded first', round_robin: 'Round robin', manual: 'Manual (I choose)' };
 const managerOptions = (members, current, blank = 'Unassigned') => `<option value="">${esc(blank)}</option>${members
   .filter((m) => m.active && m.role === 'account_manager').map((m) => `<option value="${m.id}" ${m.id === current ? 'selected' : ''}>${esc(m.name)} (${m.load}/${m.capacity})</option>`).join('')}`;
 const loadBar = (m) => {
@@ -580,11 +587,14 @@ const loadBar = (m) => {
   const col = p >= 100 ? 'var(--red)' : p >= 80 ? 'var(--amber)' : 'var(--accent)';
   return `<div class="load"><span style="width:${p}%;background:${col}"></span></div><div class="sub">${m.load} of ${m.capacity} accounts</div>`;
 };
-function accountToast(acc) {
-  if (!acc) return;
-  toast(acc.manager ? `${acc.company_name} is an active account, assigned to ${acc.manager.name}`
-    : `${acc.company_name} is an active account. No account manager is free: assign one on the Team page.`);
-}
+// Managed accounts are emailed from the account manager's own mailbox, not from Kokal.
+const outlookLinks = (emails, label = 'Email in Outlook') => {
+  const to = [].concat(emails).filter(Boolean).join(';');
+  return `<a class="btn primary" href="mailto:${esc(to.replace(/;/g, ','))}"><svg><use href="#i-send"/></svg>${esc(label)}</a>
+    <a class="btn" href="https://outlook.office.com/mail/deeplink/compose?to=${encodeURIComponent(to)}" target="_blank" rel="noopener">Outlook on the web</a>`;
+};
+const managedNotice = (co, who = 'this company') => `<div class="notice lock"><b>Active account${co.manager_name || co.manager?.name ? `, handled by ${esc(co.manager_name || co.manager.name)}` : ''}.</b>
+  Kokal no longer emails ${esc(who)}: no campaigns, follow-ups or automatic replies. Write from your own Outlook mailbox instead.</div>`;
 
 async function renderTeam() {
   const t = await GET('/team');
@@ -593,17 +603,23 @@ async function renderTeam() {
   const byId = Object.fromEntries(t.members.map((m) => [m.id, m]));
   const cap = ams.reduce((a, m) => a + m.capacity, 0);
   view.innerHTML = `
-    <div class="head"><div><h1>Team</h1><div class="muted">Converted leads become active accounts and go to an account manager.</div></div><div class="spacer"></div>
+    <div class="head"><div><h1>Team</h1><div class="muted">Active accounts and the account managers who look after them.</div></div><div class="spacer"></div>
       <button class="btn primary" data-action="add-member"><svg><use href="#i-user"/></svg>Add team member</button></div>
     <div class="tiles">
       <div class="tile hl"><div class="l">Active accounts</div><div class="v">${t.accounts.length}</div></div>
-      <div class="tile"><div class="l">Unassigned</div><div class="v" style="${unassigned.length ? 'color:var(--red)' : ''}">${unassigned.length}</div></div>
+      <div class="tile"><div class="l">Waiting for a manager</div><div class="v" style="${unassigned.length ? 'color:var(--red)' : ''}">${unassigned.length}</div></div>
       <div class="tile"><div class="l">Account managers</div><div class="v">${ams.length}</div></div>
       <div class="tile"><div class="l">Capacity used</div><div class="v">${cap ? Math.round(((t.accounts.length - unassigned.length) / cap) * 100) : 0}%</div></div>
     </div>
-    ${!ams.length ? '<div class="notice">Add at least one account manager. Until then, converted accounts wait in the unassigned queue.</div>' : ''}
     <div class="grid g3">
       <div>
+        <div class="card"><div class="head"><h2 style="margin:0">Active accounts</h2></div>
+          ${t.accounts.length ? `<div class="table-wrap"><table><thead><tr><th>Account</th><th>Converted</th><th>Account manager</th></tr></thead><tbody>
+          ${t.accounts.map((a) => `<tr><td><div class="who">${avatar(a.name, 'sq')}<div><a href="#/company/${a.id}"><b>${esc(a.name)}</b></a><div class="sub">${esc(a.domain || '')} · ${a.contacts} contact${a.contacts === 1 ? '' : 's'}</div></div></div></td>
+            <td class="nowrap">${fmtDate(a.converted_at)}</td>
+            <td><select class="assign-sel" data-id="${a.id}" aria-label="Account manager for ${esc(a.name)}" style="${a.account_manager_id ? '' : 'border-color:var(--red)'}">${managerOptions(t.members, a.account_manager_id, 'Choose a manager…')}</select></td></tr>`).join('')}
+          </tbody></table></div>` : '<div class="empty">No active accounts yet. Open a company (or a customer contact) and press <b>Convert to active account</b>.</div>'}
+        </div>
         <div class="card"><div class="head"><h2 style="margin:0">People</h2></div>
           ${t.members.length ? `<div class="table-wrap"><table><thead><tr><th>Member</th><th>Load</th><th>Last 30 days</th><th></th></tr></thead><tbody>
           ${t.members.map((m) => `<tr><td><div class="who">${avatar(m.name)}<div><b>${esc(m.name)}</b>${m.active ? '' : ' <span class="badge">inactive</span>'}<div class="sub">${esc(ROLE_TEXT[m.role] || m.role)} · ${esc(m.email)}</div></div></div></td>
@@ -611,57 +627,50 @@ async function renderTeam() {
             <td>${m.assigned_30d} assigned</td>
             <td class="nowrap"><button class="btn sm" data-action="edit-member" data-id="${m.id}">Edit</button>
               <a class="btn sm" href="#/companies?manager=${m.id}&stage=active">Accounts</a></td></tr>`).join('')}
-          </tbody></table></div>` : '<div class="empty">No team members yet.</div>'}
-        </div>
-        <div class="card"><div class="head"><h2 style="margin:0">Active accounts</h2><div class="spacer"></div>
-          ${unassigned.length && ams.length ? `<button class="btn" data-action="auto-assign">Auto-assign ${unassigned.length} unassigned</button>` : ''}</div>
-          ${t.accounts.length ? `<div class="table-wrap"><table><thead><tr><th>Account</th><th>Converted</th><th>Account manager</th></tr></thead><tbody>
-          ${t.accounts.map((a) => `<tr><td><div class="who">${avatar(a.name, 'sq')}<div><a href="#/company/${a.id}"><b>${esc(a.name)}</b></a><div class="sub">${esc(a.domain || '')} · ${a.contacts} contact${a.contacts === 1 ? '' : 's'}</div></div></div></td>
-            <td class="nowrap">${fmtDate(a.converted_at)}</td>
-            <td><select class="assign-sel" data-id="${a.id}" aria-label="Account manager for ${esc(a.name)}" style="${a.account_manager_id ? '' : 'border-color:var(--red)'}">${managerOptions(t.members, a.account_manager_id)}</select></td></tr>`).join('')}
-          </tbody></table></div>` : '<div class="empty">No active accounts yet. Mark a contact as <b>Customer</b>, or open a company and press <b>Convert to active account</b>.</div>'}
+          </tbody></table></div>` : '<div class="empty">No team members yet. Add your account managers first.</div>'}
         </div>
       </div>
       <div>
-        <div class="card"><h2>Assignment rules</h2>
-          <form class="form" id="rules">
-            <label>When a lead becomes an active account<select name="assignment_rule">${Object.entries(RULE_TEXT).map(([k, v]) => `<option value="${k}" ${t.rule === k ? 'selected' : ''}>${v}</option>`).join('')}</select></label>
-            <p class="muted small" style="margin:0">Least loaded gives it to the manager with the most free capacity. Round robin takes turns. Managers at capacity are skipped. Manual leaves it in the unassigned queue for you.</p>
-            <label class="check"><input type="checkbox" name="notify_account_manager" ${t.notify ? 'checked' : ''}> Email the account manager a handover (contacts, latest reply, link)</label>
-            <button class="btn primary">Save rules</button>
+        <div class="card"><h2>How it works</h2>
+          <ol class="steps">
+            <li>When a lead buys, open the company and press <b>Convert to active account</b>.</li>
+            <li>Choose the account manager, there or here. Nothing is assigned automatically.</li>
+            <li>From that moment Kokal sends the company <b>nothing</b>, and anything still queued to them is cancelled. The manager writes from their own Outlook.</li>
+          </ol>
+          <form class="form" id="rules" style="margin-top:14px">
+            <label class="check"><input type="checkbox" name="notify_account_manager" ${t.notify ? 'checked' : ''}> Email the manager a handover note when I assign them an account (it goes to the manager only)</label>
+            <button class="btn">Save</button>
           </form></div>
         <div class="card"><h2>Recent assignments</h2>
           ${t.history.length ? `<ul class="timeline">${t.history.map((h) => `<li><div class="small muted">${fmtDate(h.assigned_at)}</div>
             <div><a href="#/company/${h.company_id}"><b>${esc(h.company_name)}</b></a> → ${esc(h.member_name || 'removed member')}
-            <div class="small muted">${h.method === 'auto' ? 'automatic' : 'manual'}${h.note ? ` · ${esc(h.note)}` : ''}${h.ended_at ? ` · ended ${fmtDate(h.ended_at)}` : ''}</div></div></li>`).join('')}</ul>`
+            <div class="small muted">${h.note ? esc(h.note) : 'assigned'}${h.ended_at ? ` · ended ${fmtDate(h.ended_at)}` : ''}</div></div></li>`).join('')}</ul>`
     : '<p class="muted">Nothing assigned yet.</p>'}</div>
       </div>
     </div>`;
   $$('.assign-sel').forEach((sel) => sel.addEventListener('change', () => run(async () => {
     const r = await api('POST', `/companies/${sel.dataset.id}/assign`, { member_id: sel.value ? Number(sel.value) : null });
-    toast(r.member ? `${r.company.name} assigned to ${r.member.name}` : `${r.company.name} unassigned`);
+    toast(r.member ? `${r.company.name} assigned to ${r.member.name}` : `${r.company.name} is waiting for a manager`);
     renderTeam();
   })));
   $('#rules').addEventListener('submit', (e) => run(async () => {
     e.preventDefault();
-    const f = e.target;
-    await api('PUT', '/settings', { assignment_rule: f.assignment_rule.value, notify_account_manager: f.notify_account_manager.checked ? '1' : '0' });
-    toast('Assignment rules saved');
+    await api('PUT', '/settings', { notify_account_manager: e.target.notify_account_manager.checked ? '1' : '0' });
+    toast('Saved');
   }));
   actions['edit-member'] = (el) => memberModal(byId[el.dataset.id]);
 }
 actions['add-member'] = () => memberModal(null);
-actions['auto-assign'] = () => run(async () => { const r = await api('POST', '/team/auto-assign'); toast(`Assigned ${r.assigned} account${r.assigned === 1 ? '' : 's'}`); renderTeam(); });
 
 function memberModal(m) {
   modal(`<h2>${m ? `Edit ${esc(m.name)}` : 'Add team member'}</h2>
     <form class="form" id="mf">
       <div class="row"><label>Name<input name="name" required value="${esc(m?.name || '')}"></label>
-        <label>Email<input name="email" type="email" required value="${esc(m?.email || '')}"></label></div>
+        <label>Email (their Outlook address)<input name="email" type="email" required value="${esc(m?.email || '')}"></label></div>
       <div class="row"><label>Role<select name="role">${Object.entries(ROLE_TEXT).map(([k, v]) => `<option value="${k}" ${(m?.role || 'account_manager') === k ? 'selected' : ''}>${v}</option>`).join('')}</select></label>
-        <label>Max active accounts<input name="capacity" type="number" min="1" value="${m?.capacity ?? 25}"></label></div>
-      ${m ? `<label class="check"><input type="checkbox" name="active" ${m.active ? 'checked' : ''}> Active (can receive accounts)</label>
-        <p class="muted small" style="margin:0">Deactivating ${esc(m.name)} moves their ${m.load} account${m.load === 1 ? '' : 's'} back to the queue and reassigns them by your rule.</p>` : ''}
+        <label>Target max accounts<input name="capacity" type="number" min="1" value="${m?.capacity ?? 25}"></label></div>
+      ${m ? `<label class="check"><input type="checkbox" name="active" ${m.active ? 'checked' : ''}> Active</label>
+        <p class="muted small" style="margin:0">Deactivating ${esc(m.name)} moves their ${m.load} account${m.load === 1 ? '' : 's'} to “waiting for a manager”. The accounts stay active, and Kokal still won't email them.</p>` : ''}
     </form>
     <div class="modal-actions">${m ? '<button class="btn danger" id="m-del" style="margin-right:auto">Remove</button>' : ''}
       <button class="btn" data-action="close-modal">Cancel</button><button class="btn primary" id="m-save">${m ? 'Save' : 'Add'}</button></div>`, (box) => {
@@ -672,58 +681,71 @@ function memberModal(m) {
       if (m) body.active = f.active.checked;
       const r = await api(m ? 'PATCH' : 'POST', m ? `/team/${m.id}` : '/team', body);
       closeModal();
-      const moved = (r.redistributed || r.auto_assigned || 0);
-      toast(`${m ? 'Saved' : `${r.name} added`}${moved ? ` · ${moved} account${moved === 1 ? '' : 's'} assigned` : ''}${r.released && !r.redistributed ? ` · ${r.released} back in the queue` : ''}`);
+      toast(`${m ? 'Saved' : `${r.name} added`}${r.released ? ` · ${r.released} account${r.released === 1 ? '' : 's'} now waiting for a manager` : ''}`);
       renderTeam();
     }));
     $('#m-del', box)?.addEventListener('click', () => {
       const b = $('#m-del', box);
       if (b.dataset.armed !== '1') { b.dataset.armed = '1'; b.textContent = `Click again to remove ${m.name}`; return; }
-      run(async () => { const r = await api('DELETE', `/team/${m.id}`); closeModal(); toast(`Removed${r.released ? ` · ${r.released} account${r.released === 1 ? '' : 's'} reassigned or queued` : ''}`); renderTeam(); });
+      run(async () => { const r = await api('DELETE', `/team/${m.id}`); closeModal(); toast(`Removed${r.released ? ` · ${r.released} account${r.released === 1 ? '' : 's'} waiting for a manager` : ''}`); renderTeam(); });
     });
   });
 }
 
 function accountCard(co, team) {
   const stage = co.stage || 'lead';
-  if (stage === 'lead') {
-    return `<div class="card acct"><h2>Account</h2><p class="muted" style="margin-top:0">This company is a lead. When they buy, convert it to an active account and it goes to an account manager.</p>
-      <button class="btn primary" data-action="convert-co" data-id="${co.id}">Convert to active account</button></div>`;
+  const managed = stage === 'active' || co.account_manager_id;
+  if (!managed) {
+    return `<div class="card acct"><div class="head" style="margin-bottom:10px"><h2 style="margin:0">Account</h2>${badge(stage)}</div>
+      <p class="muted" style="margin-top:0">${stage === 'churned' ? 'This customer churned. Kokal can email them again.' : 'A lead. Kokal can send it outreach and follow-ups.'}
+      When they become a customer, convert it and choose an account manager.</p>
+      <button class="btn primary" data-action="convert-co" data-id="${co.id}" data-name="${esc(co.name)}">${stage === 'churned' ? 'Reactivate account' : 'Convert to active account'}</button></div>`;
   }
   const m = co.manager;
   return `<div class="card acct"><div class="head" style="margin-bottom:10px"><h2 style="margin:0">Account</h2>${badge(stage)}</div>
-    ${stage === 'active' ? `<div class="who" style="margin-bottom:12px">${m ? `${avatar(m.name)}<div><b>${esc(m.name)}</b><div class="sub">Account manager · <a href="mailto:${esc(m.email)}">${esc(m.email)}</a></div></div>`
-    : '<div class="notice" style="margin:0;flex:1">No account manager yet.</div>'}</div>
-    <label class="small muted" for="co-am">${m ? 'Reassign to' : 'Assign to'}</label>
-    <select id="co-am" style="width:100%;margin:4px 0 12px">${managerOptions(team.members, m?.id)}</select>` : ''}
+    <div class="who" style="margin-bottom:12px">${m ? `${avatar(m.name)}<div><b>${esc(m.name)}</b><div class="sub">Account manager · <a href="mailto:${esc(m.email)}">${esc(m.email)}</a></div></div>`
+    : '<div class="notice" style="margin:0;flex:1">Waiting for an account manager.</div>'}</div>
+    <label class="small muted" for="co-am">${m ? 'Change account manager' : 'Assign to'}</label>
+    <select id="co-am" style="width:100%;margin:4px 0 12px">${managerOptions(team.members, m?.id, m ? 'Remove manager' : 'Choose a manager…')}</select>
     <dl class="kv small"><dt>Converted</dt><dd>${fmtDate(co.converted_at) || '—'}</dd>
       ${co.assignments.length ? `<dt>History</dt><dd>${co.assignments.slice(0, 4).map((a) => `${esc(a.member_name || 'removed member')} · ${fmtDate(a.assigned_at)}${a.ended_at ? '' : ' (current)'}`).join('<br>')}</dd>` : ''}</dl>
     <div class="toolbar" style="margin:14px 0 0">
-      ${stage === 'active' ? `<button class="btn sm" data-action="stage-co" data-id="${co.id}" data-stage="churned">Mark churned</button>${m ? `<button class="btn sm" data-action="handover" data-id="${co.id}">Handover email</button>` : ''}`
-    : `<button class="btn sm primary" data-action="stage-co" data-id="${co.id}" data-stage="active">Reactivate</button>`}
+      ${stage === 'active' ? '<button class="btn sm" data-action="stage-co" data-stage="churned">Mark churned</button>' : ''}
+      ${m ? `<button class="btn sm" data-action="handover" data-id="${co.id}">Handover note</button>` : ''}
     </div></div>`;
 }
-actions['convert-co'] = (el) => run(async () => {
+async function convertModal({ companyId, contactId, name: label }) {
   const team = await GET('/team');
   const ams = team.members.filter((m) => m.active && m.role === 'account_manager');
-  modal(`<h2>Convert to active account</h2>
-    <p class="muted">The company moves from lead to active account and gets an account manager${team.notify ? ', who receives a handover email' : ''}.</p>
-    <div class="form"><label>Account manager<select id="cv-m"><option value="">Automatic: ${esc(RULE_TEXT[team.rule === 'manual' ? 'least_loaded' : team.rule])}</option>
-      ${ams.map((m) => `<option value="${m.id}">${esc(m.name)} (${m.load}/${m.capacity})</option>`).join('')}</select></label>
-      ${ams.length ? '' : '<div class="notice" style="margin:0">No account managers yet: the account will wait in the unassigned queue. <a href="#/team">Add one on the Team page</a>.</div>'}</div>
+  modal(`<h2>Convert ${esc(label)} to an active account</h2>
+    <div class="form">
+      <label>Account manager<select id="cv-m"><option value="">Assign later</option>
+        ${ams.map((m) => `<option value="${m.id}">${esc(m.name)} (${m.load}/${m.capacity})</option>`).join('')}</select></label>
+      ${ams.length ? '' : '<div class="notice" style="margin:0">No account managers yet. <a href="#/team">Add them on the Team page</a>, or assign later.</div>'}
+      <div class="notice lock" style="margin:0"><b>Kokal will stop emailing ${esc(label)}.</b> Anything still queued to their contacts is cancelled, and no campaigns,
+        follow-ups or automatic replies will reach them. Their account manager writes from Outlook.</div>
+    </div>
     <div class="modal-actions"><button class="btn" data-action="close-modal">Cancel</button><button class="btn primary" id="cv-go">Convert</button></div>`, (box) => {
     $('#cv-go', box).addEventListener('click', () => run(async () => {
-      const r = await api('POST', `/companies/${el.dataset.id}/convert`, { member_id: Number($('#cv-m', box).value) || null });
+      const body = { member_id: Number($('#cv-m', box).value) || null };
+      const r = await api('POST', contactId ? `/contacts/${contactId}/convert` : `/companies/${companyId}/convert`, body);
       closeModal();
-      accountToast({ company_name: r.company.name, manager: r.member });
+      toast(`${r.company.name} is an active account${r.member ? `, handled by ${r.member.name}` : ''}${r.cancelled ? ` · ${r.cancelled} queued email${r.cancelled === 1 ? '' : 's'} cancelled` : ''}`);
       route();
     }));
   });
+}
+actions['convert-co'] = (el) => run(() => convertModal({ companyId: el.dataset.id, name: el.dataset.name }));
+actions['convert-contact'] = (el) => run(() => convertModal({ contactId: el.dataset.id, name: el.dataset.name }));
+actions['stage-co'] = (el) => run(async () => {
+  const id = parseHash().path.split('/').pop();
+  await api('POST', `/companies/${id}/stage`, { stage: el.dataset.stage });
+  toast('Marked as churned');
+  route();
 });
-actions['stage-co'] = (el) => run(async () => { await api('POST', `/companies/${el.dataset.id}/stage`, { stage: el.dataset.stage }); toast(el.dataset.stage === 'churned' ? 'Marked as churned' : 'Account reactivated'); route(); });
 actions.handover = (el) => run(async () => {
   const h = await GET(`/companies/${el.dataset.id}/handover-preview`);
-  modal(`<h2>Handover email</h2><p class="muted small">Sent automatically to the account manager when an account is assigned to them (if enabled under Team → Assignment rules).</p>
+  modal(`<h2>Handover note</h2><p class="muted small">Goes to the account manager only (not to the customer) when you assign them, if switched on under Team.</p>
     <div class="preview"><div class="subj">${esc(h.subject)}</div><iframe sandbox style="width:100%;border:0;height:360px" srcdoc="${esc(h.html)}"></iframe></div>
     <div class="modal-actions"><button class="btn" data-action="close-modal">Close</button></div>`);
 });
