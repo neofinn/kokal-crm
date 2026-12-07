@@ -6,7 +6,8 @@
   "scripts": {
     "start": "node --disable-warning=ExperimentalWarning src/server.js",
     "dev": "node --disable-warning=ExperimentalWarning --watch src/server.js",
-    "test": "node --disable-warning=ExperimentalWarning --test \"test/**/*.test.js\""
+    "test": "node --disable-warning=ExperimentalWarning --test \"test/**/*.test.js\"",
+    "build:testbench": "node testbench/build.mjs"
   },
   "repository": {
     "type": "git",
@@ -28,6 +29,8 @@
     "nodemailer": "^10.6.4"
   },
   "devDependencies": {
+    "esbuild": "^0.28.2",
+    "postal-mime": "^4.2.1",
     "smtp-server": "^3.21.9"
   },
   "type": "module",

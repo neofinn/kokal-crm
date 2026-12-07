@@ -23,6 +23,10 @@ out of office, left the company, bounced, blocked, unsubscribed**.
 | | • **Left the company**: the contact is marked and the person named as their replacement is contacted instead. |
 | | • **Bounce / blocked**: hard bounces (`5.1.1` and similar) and spam or policy blocks (`5.7.x`, Spamhaus and so on) are labelled and the address is suppressed. *Delayed* notices are ignored. |
 | | • **Unsubscribe** ("remove me", "stop emailing"): the address is suppressed. |
+| **Sending speed** | Each mailbox has its own speed settings: a random gap between emails, a sending window (hours, days, time zone), a daily maximum, a **warm-up** ramp, and **hourly caps per recipient provider** (Microsoft, Google, other), found with an MX lookup. The **Outlook-safe** preset is the default. If Outlook or Gmail throttles (`4.7.500`, `S3150`, `5.7.708`, quota errors), the mailbox **pauses itself** and the email stays queued. A high bounce rate pauses it too. The form shows warnings and how long 1,000 emails would take. |
+| **Mailbox rotation** | "Rotate across all outreach mailboxes" spreads a send over every mailbox, keeping each recipient company on the same one. With *Protect main domain* on, mailboxes on your main domain are never used for outreach. |
+| **Domains** | Suggests outreach **subdomains** (`hello.yourco.com`) and **lookalike domains** (`getyourco.com`, with an availability check). Kokal generates the SPF, DKIM, DMARC, MX and tracking records for Microsoft 365, Google Workspace or any SMTP server. It creates the DKIM key itself for SMTP, checks DNS and domain blocklists, gives each domain a health score, and can create the records in Cloudflare with one click. |
+| **SMTP + IMAP** | Each mailbox has SMTP for sending and IMAP for reading replies. The IMAP host is filled in from the provider, the same login can be reused, and **Test SMTP + IMAP now** checks both before you save. |
 | **Time-based labels** | After *N* days an email that was never opened becomes **Ignored**, and one that was opened but never answered becomes **Opened, no reply**. You can change *N* in Settings. |
 | **Dashboard** | Open, reply and bounce rates, where every email stands, a 30-day chart, and the latest responses. |
 
@@ -76,6 +80,13 @@ docker run -d -p 3000:3000 -v kokal-data:/app/data -e ADMIN_PASSWORD=... -e PUBL
 **Deliverability checklist**: set up SPF, DKIM and DMARC for your sending domain. Warm up new mailboxes and start at
 about 20–50 emails a day. Keep the per-minute limit low, and keep the unsubscribe link switched on.
 
+## Test bench
+
+`npm run build:testbench` builds `testbench/dist/index.html`. This single file runs Kokal's real reply classifier, pacing rules and domain planner in a browser. You can paste a raw reply to see what Kokal would do, simulate a campaign at a given speed, test an SMTP error message, or plan DNS for a sending domain. It sends no email.
+
+* Subdomains get their own SPF, DKIM and reputation, but mailbox providers still link some reputation to the parent domain. Lookalike domains isolate it completely.
+* With Microsoft 365, every sending domain needs real mailboxes in your tenant. Kokal cannot create them.
+
 ## Development
 
 ```bash
@@ -91,11 +102,15 @@ src/
   mail/
     render.js          template variables, tracking links, unsubscribe footer
     sender.js          SMTP via nodemailer
-    queue.js           one-click enqueue + throttled sending worker
+    queue.js           one-click enqueue, rotation, paced sending worker
+    pacing.js          speed presets, send windows, warm-up, provider caps, throttle detection
+    mx.js              recipient provider lookup (MX, cached)
     inbox.js           IMAP polling, matching replies to sent emails, automatic follow-up actions
     classify.js        reply / auto-reply / out-of-office / left-company / bounce / blocked / unsubscribe detection
     lifecycle.js       outreach labels and contact status
+  domains/             subdomain/lookalike planner, DNS records, DKIM, checks, Cloudflare
   routes/              REST API, tracking pixel, click redirect, unsubscribe pages
 public/                single-page UI (vanilla JS, no build step)
 test/                  node:test suites + sample emails
+testbench/             in-browser test bench (build with npm run build:testbench)
 ```
