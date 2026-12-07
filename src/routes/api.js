@@ -1,0 +1,448 @@
+import express from 'express';
+import multer from 'multer';
+import { ImapFlow } from 'imapflow';
+import { all, get, run, tx, getSettings, setSettings, logEvent } from '../db.js';
+import { encrypt, decrypt, token } from '../crypto.js';
+import { parseSpreadsheet } from '../import/parse.js';
+import { detectMapping, FIELDS } from '../import/columns.js';
+import { importRows, upsertContact, mapRow } from '../import/importer.js';
+import { enqueue, processQueue } from '../mail/queue.js';
+import { verifyAccount, transportFor } from '../mail/sender.js';
+import { renderEmail } from '../mail/render.js';
+import { pollAccount, pollAll } from '../mail/inbox.js';
+import { applyLabel, markContactStatus, sweep, LABELS } from '../mail/lifecycle.js';
+import { isEmail } from '../util.js';
+
+export const api = express.Router();
+api.use(express.json({ limit: '5mb' }));
+
+const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 50 * 1024 * 1024 } });
+const wrap = (fn) => (req, res, next) => Promise.resolve(fn(req, res, next)).catch(next);
+const int = (v, d = null) => (v === undefined || v === null || v === '' || isNaN(Number(v)) ? d : Number(v));
+
+// ---------------------------------------------------------------- dashboard
+api.get('/stats', (req, res) => {
+  const byLabel = Object.fromEntries(all("SELECT label, COUNT(*) n FROM messages WHERE status != 'cancelled' GROUP BY label").map((r) => [r.label, r.n]));
+  const sent = get("SELECT COUNT(*) n FROM messages WHERE sent_at IS NOT NULL").n;
+  const opened = get('SELECT COUNT(*) n FROM messages WHERE first_opened_at IS NOT NULL').n;
+  const replied = get('SELECT COUNT(*) n FROM messages WHERE replied_at IS NOT NULL').n;
+  const bounced = get("SELECT COUNT(*) n FROM messages WHERE label IN ('bounced','blocked')").n;
+  const daily = all(`SELECT date(sent_at) d, COUNT(*) sent, SUM(first_opened_at IS NOT NULL) opened, SUM(replied_at IS NOT NULL) replied
+                     FROM messages WHERE sent_at >= date('now','-29 days') GROUP BY date(sent_at) ORDER BY d`);
+  res.json({
+    contacts: get('SELECT COUNT(*) n FROM contacts').n,
+    companies: get('SELECT COUNT(*) n FROM companies').n,
+    contacts_by_status: Object.fromEntries(all('SELECT status, COUNT(*) n FROM contacts GROUP BY status').map((r) => [r.status, r.n])),
+    queued: get("SELECT COUNT(*) n FROM messages WHERE status IN ('queued','sending')").n,
+    sent, opened, replied, bounced,
+    open_rate: sent ? opened / sent : 0,
+    reply_rate: sent ? replied / sent : 0,
+    bounce_rate: sent ? bounced / sent : 0,
+    by_label: byLabel,
+    daily,
+    recent_inbound: all(`SELECT i.*, c.full_name contact_name FROM inbound i LEFT JOIN contacts c ON c.id = i.contact_id
+                         ORDER BY i.id DESC LIMIT 8`),
+    accounts: all('SELECT id, name, from_email, imap_host, imap_last_check, imap_error, active FROM mail_accounts'),
+  });
+});
+
+// ---------------------------------------------------------------- contacts
+const SORTS = {
+  recent: 'c.id DESC', name: 'lower(c.full_name), lower(c.email)', company: 'lower(co.name), lower(c.full_name)',
+  status: 'c.status, c.id DESC', last_contacted: 'c.last_contacted_at DESC NULLS LAST',
+};
+
+function contactFilter(q) {
+  const where = [];
+  const params = [];
+  if (q.q) {
+    where.push('(c.email LIKE ? OR c.full_name LIKE ? OR c.title LIKE ? OR co.name LIKE ? OR co.domain LIKE ?)');
+    const like = `%${q.q}%`;
+    params.push(like, like, like, like, like);
+  }
+  if (q.status) {
+    const statuses = String(q.status).split(',');
+    where.push(`c.status IN (${statuses.map(() => '?').join(',')})`);
+    params.push(...statuses);
+  }
+  if (q.company_id) { where.push('c.company_id = ?'); params.push(int(q.company_id)); }
+  if (q.list_id) { where.push('c.id IN (SELECT contact_id FROM list_contacts WHERE list_id = ?)'); params.push(int(q.list_id)); }
+  if (q.never_contacted === '1' || q.never_contacted === true) where.push("c.id NOT IN (SELECT contact_id FROM messages WHERE status IN ('queued','sending','sent') AND contact_id IS NOT NULL)");
+  return { sql: where.length ? `WHERE ${where.join(' AND ')}` : '', params };
+}
+
+api.get('/contacts', (req, res) => {
+  const { sql, params } = contactFilter(req.query);
+  const limit = Math.min(500, int(req.query.limit, 50));
+  const offset = int(req.query.offset, 0);
+  const order = SORTS[req.query.sort] || SORTS.recent;
+  const total = get(`SELECT COUNT(*) n FROM contacts c LEFT JOIN companies co ON co.id = c.company_id ${sql}`, ...params).n;
+  const items = all(`SELECT c.*, co.name company_name, co.domain company_domain,
+      (SELECT label FROM messages m WHERE m.contact_id = c.id AND m.status != 'cancelled' ORDER BY m.id DESC LIMIT 1) last_label
+    FROM contacts c LEFT JOIN companies co ON co.id = c.company_id ${sql}
+    ORDER BY ${order} LIMIT ? OFFSET ?`, ...params, limit, offset);
+  res.json({ items, total });
+});
+
+api.get('/contacts.csv', (req, res) => {
+  const { sql, params } = contactFilter(req.query);
+  const rows = all(`SELECT c.first_name, c.last_name, c.email, c.title, c.phone, c.mobile, c.linkedin, c.city, c.country,
+      co.name company, co.domain company_domain, c.status, c.last_contacted_at
+    FROM contacts c LEFT JOIN companies co ON co.id = c.company_id ${sql} ORDER BY c.id`, ...params);
+  const cols = ['first_name', 'last_name', 'email', 'title', 'phone', 'mobile', 'linkedin', 'city', 'country', 'company', 'company_domain', 'status', 'last_contacted_at'];
+  const esc = (v) => {
+    let s = String(v ?? '');
+    if (/^[=+\-@]/.test(s)) s = `'${s}`; // spreadsheet formula injection
+    return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+  };
+  res.set({ 'Content-Type': 'text/csv; charset=utf-8', 'Content-Disposition': 'attachment; filename="kokal-contacts.csv"' });
+  res.send([cols.join(','), ...rows.map((r) => cols.map((c) => esc(r[c])).join(','))].join('\n'));
+});
+
+api.get('/contacts/:id', (req, res) => {
+  const c = get('SELECT * FROM contacts WHERE id = ?', int(req.params.id));
+  if (!c) return res.status(404).json({ error: 'Not found' });
+  res.json({
+    ...c,
+    extra: JSON.parse(c.extra || '{}'),
+    company: c.company_id ? get('SELECT * FROM companies WHERE id = ?', c.company_id) : null,
+    messages: all(`SELECT m.id, m.subject, m.status, m.label, m.kind, m.to_email, m.scheduled_at, m.sent_at, m.first_opened_at, m.open_count,
+                   m.click_count, m.replied_at, m.error, t.name template_name FROM messages m LEFT JOIN templates t ON t.id = m.template_id
+                   WHERE m.contact_id = ? ORDER BY m.id DESC`, c.id),
+    events: all('SELECT * FROM events WHERE contact_id = ? ORDER BY id DESC LIMIT 100', c.id),
+    inbound: all('SELECT * FROM inbound WHERE contact_id = ? ORDER BY id DESC', c.id),
+    lists: all('SELECT l.id, l.name FROM lists l JOIN list_contacts lc ON lc.list_id = l.id WHERE lc.contact_id = ?', c.id),
+    referred_by: c.referred_by_contact_id ? get('SELECT id, full_name, email FROM contacts WHERE id = ?', c.referred_by_contact_id) : null,
+    referrals: all('SELECT id, full_name, email, status FROM contacts WHERE referred_by_contact_id = ?', c.id),
+    suppressed: get('SELECT * FROM suppressions WHERE email = ?', c.email) || null,
+  });
+});
+
+api.post('/contacts', (req, res) => {
+  const b = req.body || {};
+  if (!isEmail(b.email)) return res.status(400).json({ error: 'A valid email is required' });
+  const mapping = {};
+  const row = {};
+  for (const f of FIELDS) {
+    const key = f.split('.')[1];
+    const val = f.startsWith('company.') ? b[`company_${key}`] ?? (key === 'name' ? b.company : undefined) : b[key];
+    if (val) { mapping[f] = f; row[f] = val; }
+  }
+  const mapped = mapRow(row, mapping);
+  const r = upsertContact(mapped, { source: 'manual', overwrite: true });
+  if (r.error) return res.status(400).json({ error: r.error });
+  if (int(b.list_id)) run('INSERT OR IGNORE INTO list_contacts (list_id, contact_id) VALUES (?, ?)', int(b.list_id), r.id);
+  let send = null;
+  if (int(b.send_template_id)) send = enqueue({ contactIds: [r.id], templateId: int(b.send_template_id), accountId: int(b.account_id) });
+  res.json({ ...r, send });
+});
+
+const EDITABLE_CONTACT = ['first_name', 'last_name', 'full_name', 'title', 'department', 'seniority', 'phone', 'mobile', 'linkedin',
+  'twitter', 'website', 'city', 'state', 'country', 'location', 'notes', 'status', 'company_id'];
+api.patch('/contacts/:id', (req, res) => {
+  const id = int(req.params.id);
+  const b = req.body || {};
+  const keys = EDITABLE_CONTACT.filter((k) => k in b);
+  if (keys.length) {
+    run(`UPDATE contacts SET ${keys.map((k) => `${k} = ?`).join(', ')}, updated_at = datetime('now') WHERE id = ?`, ...keys.map((k) => b[k] === '' ? null : b[k]), id);
+  }
+  if ('status' in b) logEvent('status_changed', { contactId: id, detail: `manually set to ${b.status}` });
+  if (b.status === 'do_not_contact') {
+    const c = get('SELECT email FROM contacts WHERE id = ?', id);
+    run('INSERT OR IGNORE INTO suppressions (email, reason) VALUES (?, ?)', c.email, 'do_not_contact');
+  }
+  if (b.status === 'auto') { run("UPDATE contacts SET status = 'new' WHERE id = ?", id); markContactStatus(id); }
+  res.json(get('SELECT * FROM contacts WHERE id = ?', id));
+});
+
+api.post('/contacts/delete', (req, res) => {
+  const ids = (req.body?.ids || []).map(Number).filter(Boolean);
+  tx(() => ids.forEach((id) => run('DELETE FROM contacts WHERE id = ?', id)));
+  // tidy up companies that no longer have contacts and were created by import
+  run('DELETE FROM companies WHERE id NOT IN (SELECT company_id FROM contacts WHERE company_id IS NOT NULL) AND notes IS NULL');
+  res.json({ deleted: ids.length });
+});
+
+// ---------------------------------------------------------------- companies
+api.get('/companies', (req, res) => {
+  const where = req.query.q ? 'WHERE co.name LIKE ? OR co.domain LIKE ? OR co.industry LIKE ?' : '';
+  const like = `%${req.query.q || ''}%`;
+  const params = req.query.q ? [like, like, like] : [];
+  const limit = Math.min(500, int(req.query.limit, 50));
+  const offset = int(req.query.offset, 0);
+  const total = get(`SELECT COUNT(*) n FROM companies co ${where}`, ...params).n;
+  const items = all(`SELECT co.*,
+      (SELECT COUNT(*) FROM contacts c WHERE c.company_id = co.id) contacts,
+      (SELECT COUNT(*) FROM contacts c WHERE c.company_id = co.id AND c.status IN ('replied','interested','meeting_booked','customer')) replied,
+      (SELECT COUNT(*) FROM contacts c WHERE c.company_id = co.id AND c.status IN ('opened','clicked','opened_no_reply')) opened,
+      (SELECT COUNT(*) FROM contacts c WHERE c.company_id = co.id AND c.status NOT IN ('new','queued')) contacted,
+      (SELECT MAX(last_contacted_at) FROM contacts c WHERE c.company_id = co.id) last_contacted_at
+    FROM companies co ${where} ORDER BY contacts DESC, lower(co.name) LIMIT ? OFFSET ?`, ...params, limit, offset);
+  res.json({ items, total });
+});
+
+api.get('/companies/:id', (req, res) => {
+  const co = get('SELECT * FROM companies WHERE id = ?', int(req.params.id));
+  if (!co) return res.status(404).json({ error: 'Not found' });
+  res.json({
+    ...co,
+    contacts: all(`SELECT c.*, (SELECT label FROM messages m WHERE m.contact_id = c.id AND m.status != 'cancelled' ORDER BY m.id DESC LIMIT 1) last_label
+                   FROM contacts c WHERE c.company_id = ? ORDER BY c.full_name`, co.id),
+    inbound: all('SELECT i.*, c.full_name contact_name FROM inbound i JOIN contacts c ON c.id = i.contact_id WHERE c.company_id = ? ORDER BY i.id DESC LIMIT 50', co.id),
+    events: all(`SELECT e.*, c.full_name contact_name, c.email FROM events e JOIN contacts c ON c.id = e.contact_id
+                 WHERE c.company_id = ? ORDER BY e.id DESC LIMIT 100`, co.id),
+  });
+});
+
+api.patch('/companies/:id', (req, res) => {
+  const cols = ['name', 'website', 'industry', 'size', 'location', 'linkedin', 'phone', 'description', 'notes'];
+  const b = req.body || {};
+  const keys = cols.filter((k) => k in b);
+  if (keys.length) run(`UPDATE companies SET ${keys.map((k) => `${k} = ?`).join(', ')}, updated_at = datetime('now') WHERE id = ?`, ...keys.map((k) => b[k]), int(req.params.id));
+  res.json(get('SELECT * FROM companies WHERE id = ?', int(req.params.id)));
+});
+
+// ---------------------------------------------------------------- lists
+api.get('/lists', (req, res) => {
+  res.json(all(`SELECT l.*, COUNT(lc.contact_id) contacts,
+      SUM(c.status NOT IN ('new','queued')) contacted
+    FROM lists l LEFT JOIN list_contacts lc ON lc.list_id = l.id LEFT JOIN contacts c ON c.id = lc.contact_id
+    GROUP BY l.id ORDER BY l.id DESC`));
+});
+api.patch('/lists/:id', (req, res) => {
+  if (req.body?.name) run('UPDATE lists SET name = ? WHERE id = ?', req.body.name, int(req.params.id));
+  res.json({ ok: true });
+});
+api.delete('/lists/:id', (req, res) => {
+  run('DELETE FROM lists WHERE id = ?', int(req.params.id));
+  res.json({ ok: true });
+});
+api.post('/lists/:id/add', (req, res) => {
+  const ids = (req.body?.ids || []).map(Number);
+  tx(() => ids.forEach((id) => run('INSERT OR IGNORE INTO list_contacts (list_id, contact_id) VALUES (?, ?)', int(req.params.id), id)));
+  res.json({ ok: true });
+});
+
+// ---------------------------------------------------------------- import
+const uploads = new Map(); // upload_id -> { headers, rows, filename, at }
+
+api.post('/import/preview', upload.single('file'), wrap(async (req, res) => {
+  if (!req.file) return res.status(400).json({ error: 'No file uploaded' });
+  const { headers, rows } = await parseSpreadsheet(req.file.buffer, req.file.originalname);
+  if (!rows.length) return res.status(400).json({ error: 'No data rows found in the file' });
+  for (const [k, v] of uploads) if (Date.now() - v.at > 3600e3) uploads.delete(k);
+  const id = token(8);
+  uploads.set(id, { headers, rows, filename: req.file.originalname, at: Date.now() });
+  const mapping = detectMapping(headers);
+  const withEmail = rows.filter((r) => mapRow(r, mapping).email).length;
+  res.json({ upload_id: id, filename: req.file.originalname, headers, mapping, fields: FIELDS, total: rows.length, with_email: withEmail, sample: rows.slice(0, 5) });
+}));
+
+api.post('/import/commit', (req, res) => {
+  const b = req.body || {};
+  const up = uploads.get(b.upload_id);
+  if (!up) return res.status(400).json({ error: 'Upload expired, please upload the file again' });
+  const mapping = b.mapping || detectMapping(up.headers);
+  const result = importRows(up.rows, mapping, { listName: b.list_name, sourceFile: up.filename, overwrite: !!b.overwrite });
+  uploads.delete(b.upload_id);
+  // One-click: email the newly added contacts right away.
+  if (int(b.send_template_id)) {
+    const ids = b.send_to === 'all' ? result.contact_ids : result.new_contact_ids;
+    try {
+      result.send = ids.length ? enqueue({ contactIds: ids, templateId: int(b.send_template_id), accountId: int(b.account_id), listId: result.list_id })
+        : { queued: 0, skipped: [] };
+    } catch (e) { result.send = { error: e.message }; }
+  }
+  res.json(result);
+});
+
+// ---------------------------------------------------------------- templates
+api.get('/templates', (req, res) => {
+  res.json(all(`SELECT t.*, (SELECT COUNT(*) FROM messages m WHERE m.template_id = t.id AND m.sent_at IS NOT NULL) sent,
+      (SELECT COUNT(*) FROM messages m WHERE m.template_id = t.id AND m.first_opened_at IS NOT NULL) opened,
+      (SELECT COUNT(*) FROM messages m WHERE m.template_id = t.id AND m.replied_at IS NOT NULL) replied
+    FROM templates t ORDER BY t.id DESC`));
+});
+api.post('/templates', (req, res) => {
+  const { name, subject, body } = req.body || {};
+  if (!name || !subject || !body) return res.status(400).json({ error: 'Name, subject and body are required' });
+  const r = run('INSERT INTO templates (name, subject, body) VALUES (?, ?, ?)', name, subject, body);
+  res.json(get('SELECT * FROM templates WHERE id = ?', Number(r.lastInsertRowid)));
+});
+api.put('/templates/:id', (req, res) => {
+  const { name, subject, body } = req.body || {};
+  run("UPDATE templates SET name = ?, subject = ?, body = ?, updated_at = datetime('now') WHERE id = ?", name, subject, body, int(req.params.id));
+  res.json(get('SELECT * FROM templates WHERE id = ?', int(req.params.id)));
+});
+api.delete('/templates/:id', (req, res) => {
+  run('DELETE FROM templates WHERE id = ?', int(req.params.id));
+  res.json({ ok: true });
+});
+api.post('/templates/preview', (req, res) => {
+  const b = req.body || {};
+  const tpl = int(b.template_id) ? get('SELECT * FROM templates WHERE id = ?', int(b.template_id)) : { subject: b.subject || '', body: b.body || '' };
+  const contact = int(b.contact_id) ? get('SELECT * FROM contacts WHERE id = ?', int(b.contact_id))
+    : get('SELECT * FROM contacts ORDER BY id DESC LIMIT 1') || { first_name: 'Alex', last_name: 'Sample', full_name: 'Alex Sample', email: 'alex@example.com', title: 'Head of Operations' };
+  const company = contact?.company_id ? get('SELECT * FROM companies WHERE id = ?', contact.company_id) : { name: 'Example Co', domain: 'example.com' };
+  const account = int(b.account_id) ? get('SELECT * FROM mail_accounts WHERE id = ?', int(b.account_id)) : get('SELECT * FROM mail_accounts WHERE active = 1 ORDER BY id LIMIT 1');
+  const out = renderEmail({ template: tpl, contact, company, account: account || {}, token: 'preview', settings: { ...getSettings(), track_opens: '0', track_clicks: '0' } });
+  res.json({ ...out, to: contact?.email });
+});
+
+// ---------------------------------------------------------------- mail accounts
+const ACCOUNT_COLS = ['name', 'from_name', 'from_email', 'reply_to', 'smtp_host', 'smtp_port', 'smtp_secure', 'smtp_user',
+  'imap_host', 'imap_port', 'imap_secure', 'imap_user', 'imap_mailbox', 'per_minute', 'daily_limit', 'signature', 'active'];
+const publicAccount = (a) => a && ({ ...a, smtp_pass: a.smtp_pass ? '••••••••' : '', imap_pass: a.imap_pass ? '••••••••' : '' });
+
+function accountValues(b) {
+  const vals = {};
+  for (const k of ACCOUNT_COLS) if (k in b) vals[k] = ['smtp_port', 'imap_port', 'per_minute', 'daily_limit'].includes(k) ? int(b[k]) : ['smtp_secure', 'imap_secure', 'active'].includes(k) ? (b[k] ? 1 : 0) : (b[k] || null);
+  if (b.smtp_pass && b.smtp_pass !== '••••••••') vals.smtp_pass = encrypt(b.smtp_pass);
+  if (b.imap_pass && b.imap_pass !== '••••••••') vals.imap_pass = encrypt(b.imap_pass);
+  return vals;
+}
+
+api.get('/accounts', (req, res) => res.json(all('SELECT * FROM mail_accounts ORDER BY id').map(publicAccount)));
+api.post('/accounts', (req, res) => {
+  const v = accountValues(req.body || {});
+  if (!v.from_email || !v.smtp_host) return res.status(400).json({ error: 'From email and SMTP host are required' });
+  v.name ||= v.from_email;
+  const keys = Object.keys(v);
+  const r = run(`INSERT INTO mail_accounts (${keys.join(', ')}) VALUES (${keys.map(() => '?').join(', ')})`, ...keys.map((k) => v[k]));
+  res.json(publicAccount(get('SELECT * FROM mail_accounts WHERE id = ?', Number(r.lastInsertRowid))));
+});
+api.put('/accounts/:id', (req, res) => {
+  const v = accountValues(req.body || {});
+  const keys = Object.keys(v);
+  if (keys.length) run(`UPDATE mail_accounts SET ${keys.map((k) => `${k} = ?`).join(', ')} WHERE id = ?`, ...keys.map((k) => v[k]), int(req.params.id));
+  res.json(publicAccount(get('SELECT * FROM mail_accounts WHERE id = ?', int(req.params.id))));
+});
+api.delete('/accounts/:id', (req, res) => {
+  run('DELETE FROM mail_accounts WHERE id = ?', int(req.params.id));
+  res.json({ ok: true });
+});
+api.post('/accounts/:id/test', wrap(async (req, res) => {
+  const a = get('SELECT * FROM mail_accounts WHERE id = ?', int(req.params.id));
+  if (!a) return res.status(404).json({ error: 'Not found' });
+  const out = { smtp: null, imap: null };
+  try { await verifyAccount(a); out.smtp = 'ok'; } catch (e) { out.smtp = e.message; }
+  if (a.imap_host) {
+    const client = new ImapFlow({ host: a.imap_host, port: a.imap_port || 993, secure: !!a.imap_secure, logger: false,
+      auth: { user: a.imap_user || a.smtp_user, pass: decrypt(a.imap_pass || a.smtp_pass) } });
+    try { await client.connect(); await client.mailboxOpen(a.imap_mailbox || 'INBOX', { readOnly: true }); out.imap = 'ok'; } catch (e) { out.imap = e.responseText || e.message; }
+    try { await client.logout(); } catch { /* ignore */ }
+  } else out.imap = 'not configured (reply / bounce detection disabled)';
+  res.json(out);
+}));
+api.post('/accounts/:id/send-test', wrap(async (req, res) => {
+  const a = get('SELECT * FROM mail_accounts WHERE id = ?', int(req.params.id));
+  const to = req.body?.to;
+  if (!a || !isEmail(to)) return res.status(400).json({ error: 'Valid "to" address required' });
+  const info = await transportFor(a).sendMail({
+    from: { name: a.from_name || '', address: a.from_email }, to, subject: 'Kokal CRM test email',
+    text: `This is a test from Kokal CRM using the "${a.name}" account. If you got this, sending works.`,
+  });
+  res.json({ ok: true, response: info.response });
+}));
+api.post('/accounts/:id/poll', wrap(async (req, res) => {
+  const a = get('SELECT * FROM mail_accounts WHERE id = ?', int(req.params.id));
+  res.json(await pollAccount(a));
+}));
+
+// ---------------------------------------------------------------- sending
+// One-click send: to explicit contact ids, a whole list, a company, or "everything matching this filter".
+api.post('/send', wrap(async (req, res) => {
+  const b = req.body || {};
+  let ids = (b.contact_ids || []).map(Number).filter(Boolean);
+  if (!ids.length && b.filter) {
+    const { sql, params } = contactFilter(b.filter);
+    ids = all(`SELECT c.id FROM contacts c LEFT JOIN companies co ON co.id = c.company_id ${sql}`, ...params).map((r) => r.id);
+  }
+  if (!ids.length) return res.status(400).json({ error: 'No contacts selected' });
+  try {
+    const r = enqueue({
+      contactIds: ids, templateId: int(b.template_id), accountId: int(b.account_id), campaignName: b.campaign_name,
+      listId: int(b.filter?.list_id), allowRepeat: !!b.allow_repeat,
+      scheduledAt: b.scheduled_at ? new Date(b.scheduled_at).toISOString().replace('T', ' ').slice(0, 19) : null,
+    });
+    processQueue().catch(() => {});
+    res.json(r);
+  } catch (e) { res.status(400).json({ error: e.message }); }
+}));
+
+api.get('/campaigns', (req, res) => {
+  res.json(all(`SELECT ca.*, t.name template_name, a.from_email,
+      COUNT(m.id) total,
+      SUM(m.status = 'queued') queued,
+      SUM(m.sent_at IS NOT NULL) sent,
+      SUM(m.first_opened_at IS NOT NULL) opened,
+      SUM(m.first_clicked_at IS NOT NULL) clicked,
+      SUM(m.replied_at IS NOT NULL) replied,
+      SUM(m.label = 'auto_reply') auto_reply,
+      SUM(m.label IN ('bounced','blocked')) bounced,
+      SUM(m.label = 'unsubscribed') unsubscribed,
+      SUM(m.label = 'ignored') ignored,
+      SUM(m.label = 'opened_no_reply') opened_no_reply,
+      SUM(m.status = 'failed') failed
+    FROM campaigns ca LEFT JOIN messages m ON m.campaign_id = ca.id LEFT JOIN templates t ON t.id = ca.template_id
+    LEFT JOIN mail_accounts a ON a.id = ca.account_id GROUP BY ca.id ORDER BY ca.id DESC LIMIT 200`));
+});
+api.get('/campaigns/:id/messages', (req, res) => {
+  const where = ['m.campaign_id = ?'];
+  const params = [int(req.params.id)];
+  if (req.query.label) { where.push('m.label = ?'); params.push(req.query.label); }
+  res.json(all(`SELECT m.id, m.to_email, m.subject, m.status, m.label, m.kind, m.scheduled_at, m.sent_at, m.first_opened_at, m.open_count,
+      m.click_count, m.replied_at, m.error, c.id contact_id, c.full_name, co.name company_name
+    FROM messages m LEFT JOIN contacts c ON c.id = m.contact_id LEFT JOIN companies co ON co.id = c.company_id
+    WHERE ${where.join(' AND ')} ORDER BY m.id`, ...params));
+});
+api.post('/campaigns/:id/cancel', (req, res) => {
+  const n = run("UPDATE messages SET status='cancelled', label='cancelled', error='Cancelled by user' WHERE campaign_id = ? AND status = 'queued'", int(req.params.id)).changes;
+  for (const r of all('SELECT DISTINCT contact_id FROM messages WHERE campaign_id = ?', int(req.params.id))) if (r.contact_id) markContactStatus(r.contact_id);
+  res.json({ cancelled: n });
+});
+
+api.get('/messages/:id', (req, res) => {
+  const m = get('SELECT * FROM messages WHERE id = ?', int(req.params.id));
+  if (!m) return res.status(404).json({ error: 'Not found' });
+  res.json({ ...m, events: all('SELECT * FROM events WHERE message_id = ? ORDER BY id', m.id), inbound: all('SELECT * FROM inbound WHERE message_id = ? ORDER BY id', m.id) });
+});
+api.post('/messages/:id/label', (req, res) => {
+  const label = req.body?.label;
+  if (!LABELS.includes(label)) return res.status(400).json({ error: 'Unknown label' });
+  applyLabel(int(req.params.id), label, { force: true, detail: 'set manually' });
+  res.json({ ok: true });
+});
+
+// ---------------------------------------------------------------- inbox
+api.get('/inbound', (req, res) => {
+  const where = req.query.classification ? 'WHERE i.classification = ?' : '';
+  const params = req.query.classification ? [req.query.classification] : [];
+  res.json(all(`SELECT i.*, c.full_name contact_name, c.email contact_email, co.name company_name, co.id company_id
+    FROM inbound i LEFT JOIN contacts c ON c.id = i.contact_id LEFT JOIN companies co ON co.id = c.company_id
+    ${where} ORDER BY i.id DESC LIMIT 300`, ...params));
+});
+api.post('/inbox/poll', wrap(async (req, res) => res.json(await pollAll())));
+
+// ---------------------------------------------------------------- suppressions & settings
+api.get('/suppressions', (req, res) => res.json(all('SELECT * FROM suppressions ORDER BY created_at DESC')));
+api.post('/suppressions', (req, res) => {
+  const emails = String(req.body?.emails || '').split(/[\s,;]+/).filter(isEmail);
+  tx(() => emails.forEach((e) => run('INSERT OR IGNORE INTO suppressions (email, reason) VALUES (?, ?)', e.toLowerCase(), req.body?.reason || 'manual')));
+  res.json({ added: emails.length });
+});
+api.delete('/suppressions/:email', (req, res) => {
+  run('DELETE FROM suppressions WHERE email = ?', req.params.email);
+  const c = get('SELECT id FROM contacts WHERE email = ?', req.params.email);
+  if (c) { run("UPDATE contacts SET status = 'new' WHERE id = ?", c.id); markContactStatus(c.id); }
+  res.json({ ok: true });
+});
+
+api.get('/settings', (req, res) => res.json(getSettings()));
+api.put('/settings', (req, res) => res.json(setSettings(req.body || {})));
+api.post('/maintenance/sweep', (req, res) => res.json(sweep()));
+
+api.use((err, req, res, next) => {
+  console.error('[api]', err);
+  res.status(err.status || 500).json({ error: err.message || 'Server error' });
+});

@@ -1,0 +1,38 @@
+{
+  "name": "kokal-crm",
+  "version": "1.0.0",
+  "description": "Kokal CRM — outreach CRM: import leads, group by company, one-click SMTP email, reply/open/bounce/auto-reply tracking",
+  "main": "src/server.js",
+  "scripts": {
+    "start": "node --disable-warning=ExperimentalWarning src/server.js",
+    "dev": "node --disable-warning=ExperimentalWarning --watch src/server.js",
+    "test": "node --disable-warning=ExperimentalWarning --test \"test/**/*.test.js\""
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/neofinn/kokal-crm.git"
+  },
+  "license": "UNLICENSED",
+  "bugs": {
+    "url": "https://github.com/neofinn/kokal-crm/issues"
+  },
+  "homepage": "https://github.com/neofinn/kokal-crm#readme",
+  "dependencies": {
+    "chrono-node": "^2.10.3",
+    "csv-parse": "^7.0.3",
+    "exceljs": "^4.4.0",
+    "express": "^5.3.0",
+    "imapflow": "^2.12.2",
+    "mailparser": "^3.15.2",
+    "multer": "^2.5.0",
+    "nodemailer": "^10.6.4"
+  },
+  "devDependencies": {
+    "smtp-server": "^3.21.9"
+  },
+  "type": "module",
+  "private": true,
+  "engines": {
+    "node": ">=22.5"
+  }
+}
