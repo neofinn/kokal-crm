@@ -17,8 +17,12 @@ out of office, left the company, bounced, blocked, unsubscribed**.
 * **Only real questions reach your Outlook.** Replies are sorted automatically: replied, out of office, bounced,
   unsubscribed and so on. Replies from a person that need an answer are forwarded to your Outlook. Everything
   else stays in Kokal.
-* **Safe sending.** Each sending subdomain warms up on its own, from 10 emails a day to 120, on weekdays during
-  office hours. Kokal pauses a sender by itself if receiving servers push back or bounces rise.
+* **Safe sending.** Each sending subdomain warms up on its own, from 10 emails a day to 120. Kokal pauses a sender
+  by itself if receiving servers push back or bounces rise.
+* **Sending hours in each company's own time zone.** Set a start and end time and a first and last day (Monday to
+  Friday, or Sunday to Thursday for the Gulf). Kokal works out each company's time zone from its office location,
+  or its website's country domain, and every email arrives in that company's working day. You can change any
+  company's time zone on its page.
 * **Big imports are quick.** An Excel or CSV file of 1,000 contacts imports in under a second, and 20,000 in a few
   seconds. Contacts are cleaned up, de-duplicated and grouped by company.
 * **DNS made simple.** Type your domain in **Email setup**. Kokal lists every DNS record, checks them, and gives
@@ -96,7 +100,7 @@ harder. **Email setup** shows these numbers for the count you pick.
 | | • **Left the company**: the contact is marked and the person named as their replacement is contacted instead. |
 | | • **Bounce / blocked**: hard bounces (`5.1.1` and similar) and spam or policy blocks (`5.7.x`, Spamhaus and so on) are labelled and the address is suppressed. *Delayed* notices are ignored. |
 | | • **Unsubscribe** ("remove me", "stop emailing"): the address is suppressed. |
-| **Sending speed** | Each mailbox has its own speed settings: a random gap between emails, a sending window (hours, days, time zone), a daily maximum, a **warm-up** ramp, and **hourly caps per recipient provider** (Microsoft, Google, other), found with an MX lookup. The **Outlook-safe** preset is the default. If Outlook or Gmail throttles (`4.7.500`, `S3150`, `5.7.708`, quota errors), the mailbox **pauses itself** and the email stays queued. A high bounce rate pauses it too. The form shows warnings and how long 1,000 emails would take. |
+| **Sending speed** | Each mailbox has its own speed settings: a random gap between emails, a daily maximum, a **warm-up** ramp, and **hourly caps per recipient provider** (Microsoft, Google, other), found with an MX lookup. The **Outlook-safe** preset is the default. If Outlook or Gmail throttles (`4.7.500`, `S3150`, `5.7.708`, quota errors), the mailbox **pauses itself** and the email stays queued. A high bounce rate pauses it too. The form shows warnings and how long 1,000 emails would take. |
 | **Mailbox rotation** | "Rotate across all outreach mailboxes" spreads a send over every mailbox, keeping each recipient company on the same one. With *Protect main domain* on, mailboxes on your main domain are never used for outreach. |
 | **Email setup** | Type your main domain and choose how many sending subdomains (1–8; the screen shows the daily capacity and how long 1,000 emails take). Kokal is the mail server: it creates the senders, DKIM keys and the SPF, DKIM, DMARC, MX and reply-inbox records, checks DNS, reverse DNS, port 25 and blocklists, and gives the records as a copyable list or a printable **PDF**. |
 | **Built-in mail server** | Senders created in Email setup need no login: Kokal delivers directly and receives replies itself. |
@@ -194,7 +198,7 @@ src/
     receive.js         the reply inbox: files replies and bounces, forwards human replies
     inbound-server.js  receive-only SMTP server for the reply domain
     queue.js           one-click enqueue, rotation, paced sending worker
-    pacing.js          speed presets, send windows, warm-up, provider caps, throttle detection
+    pacing.js          speed presets, sending hours, warm-up, provider caps, throttle detection
     mx.js              recipient provider lookup (MX, cached)
     inbox.js           IMAP polling (hand-added mailboxes), matching replies to sent emails, automatic follow-up actions
     classify.js        reply / auto-reply / out-of-office / left-company / bounce / blocked / unsubscribe detection

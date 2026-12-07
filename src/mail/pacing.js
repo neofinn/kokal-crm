@@ -120,6 +120,73 @@ export function inSendWindow(account, now = new Date()) {
   return start <= end ? minutes >= start && minutes <= end : minutes >= start || minutes <= end;
 }
 
+// ---- Sending hours (the "shift"): outreach to a company goes out only in its office hours,
+// on its working days, in its own time zone.
+
+/** Days from first to last, wrapping past Saturday: (1, 5) → Mon–Fri, (0, 4) → Sun–Thu, (6, 2) → Sat–Tue. */
+export function shiftDays(first, last) {
+  const a = ((Number(first) % 7) + 7) % 7, b = ((Number(last) % 7) + 7) % 7;
+  const out = [];
+  for (let d = a; ; d = (d + 1) % 7) { out.push(d); if (d === b || out.length === 7) break; }
+  return out;
+}
+
+/** The shift from settings: { start, end, days, byRecipient, tz } (tz is the fallback zone). */
+export function shiftFrom(s = {}, fallbackTz = 'UTC') {
+  return {
+    start: s.shift_start || '09:00', end: s.shift_end || '17:00',
+    days: shiftDays(s.shift_first_day ?? 1, s.shift_last_day ?? 5),
+    byRecipient: String(s.shift_by_recipient ?? '1') !== '0',
+    tz: s.shift_timezone || fallbackTz || 'UTC',
+  };
+}
+
+/** Minutes in one shift (an overnight shift such as 22:00–06:00 wraps; the same start and end is all day). */
+export function shiftMinutes(shift) {
+  const a = hm(shift.start, '09:00'), b = hm(shift.end, '17:00');
+  return b > a ? b - a : 1440 - a + b;
+}
+
+/** Is `now` inside the shift in time zone `tz`? An overnight shift belongs to the day it starts. */
+export function inShift(shift, tz, now = new Date()) {
+  const { day, minutes } = localClock(now, tz || 'UTC');
+  const a = hm(shift.start, '09:00'), b = hm(shift.end, '17:00');
+  if (a === b) return shift.days.includes(day);
+  if (b > a) return shift.days.includes(day) && minutes >= a && minutes < b;
+  return (shift.days.includes(day) && minutes >= a) || (shift.days.includes((day + 6) % 7) && minutes < b);
+}
+
+/** When the shift next opens in `tz`: `now` itself when it is open now. */
+export function nextShiftOpening(shift, tz, now = new Date()) {
+  if (!shift.days.length || inShift(shift, tz, now)) return now;
+  const { day, minutes } = localClock(now, tz || 'UTC');
+  const a = hm(shift.start, '09:00');
+  const base = Math.floor(now.getTime() / 60e3) * 60e3;
+  for (let d = 0; d <= 7; d++) {
+    if (!shift.days.includes((day + d) % 7)) continue;
+    const ahead = d * 1440 + a - minutes;
+    if (ahead <= 0) continue;
+    // Daylight-saving changes can move the opening by an hour: step until it is really open.
+    for (const fix of [0, 60, -60, 120]) {
+      const t = new Date(base + (ahead + fix) * 60e3);
+      if (t > now && inShift(shift, tz, t)) return t;
+    }
+  }
+  return now;
+}
+
+/**
+ * When an email to someone in `tz` may go out: `notBefore` if that is inside their shift, else a
+ * natural-looking moment early in their next shift (a random part of its first quarter, at most
+ * 90 minutes in), so a batch doesn't all land on the stroke of 9.
+ */
+export function scheduleInShift(shift, tz, notBefore = new Date(), rnd = Math.random) {
+  const open = nextShiftOpening(shift, tz, notBefore);
+  if (open.getTime() === notBefore.getTime()) return notBefore;
+  const spread = Math.min(90, Math.floor(shiftMinutes(shift) / 4));
+  return new Date(open.getTime() + Math.floor(rnd() * spread) * 60e3);
+}
+
 /** Random gap before the next email, in ms. Never faster than per_minute allows. */
 export function nextDelayMs(account, rnd = Math.random) {
   const floor = 60 / Math.max(1, Number(account.per_minute) || 1);

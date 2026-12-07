@@ -529,3 +529,17 @@ label.check > span { flex: 1; }
   .plan-box { grid-template-columns: minmax(0, 1fr); }
   .plan-box b { font-size: 19px; }
 }
+
+/* ---------------------------------------------------------------- sending hours */
+.choice { display: grid; gap: 8px; }
+.choice label.check { align-items: flex-start; padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; }
+.choice label.check:has(input:checked) { border-color: var(--accent); background: var(--accent-2); }
+.choice label.check input { margin-top: 3px; }
+.zone-table { width: 100%; border-collapse: collapse; }
+.zone-table th { text-align: left; color: var(--muted); font-weight: 600; font-size: 13px; padding: 8px 12px 8px 0; }
+.zone-table td { border-top: 1px solid var(--line-2); padding: 10px 12px 10px 0; }
+.zone-table .r { text-align: right; }
+.card .table-wrap:has(.zone-table) { border: 0; }
+.form label .hint { font-weight: 400; }
+.form .choice label.check > input[type=radio] { width: 18px; height: 18px; min-height: 0; flex: none; accent-color: var(--accent-btn); }
+.choice label.check > span { flex: 1; color: var(--text); font-weight: 400; }

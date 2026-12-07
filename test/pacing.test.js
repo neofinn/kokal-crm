@@ -101,6 +101,7 @@ before(async () => {
   });
   await new Promise((r) => smtp.listen(0, '127.0.0.1', r));
   db = await import('../src/db.js');
+  db.setSettings({ shift_start: '00:00', shift_end: '00:00', shift_first_day: '0', shift_last_day: '6' }); // send at any hour in tests
   queue = await import('../src/mail/queue.js');
   api = await import('../src/domains/domains.js');
 });

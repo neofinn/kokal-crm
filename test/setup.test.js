@@ -32,6 +32,7 @@ before(async () => {
   process.env.KOKAL_MX_OVERRIDE = `127.0.0.1:${internet.server.address().port}`;
   const { createApp } = await import('../src/server.js');
   db = await import('../src/db.js');
+  db.setSettings({ shift_start: '00:00', shift_end: '00:00', shift_first_day: '0', shift_last_day: '6' }); // send at any hour in tests
   queue = await import('../src/mail/queue.js');
   setup = await import('../src/setup.js');
   classify = await import('../src/mail/classify.js');

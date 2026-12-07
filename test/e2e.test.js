@@ -31,6 +31,7 @@ before(async () => {
   await new Promise((r) => smtp.listen(0, '127.0.0.1', r));
   const { createApp } = await import('../src/server.js');
   db = await import('../src/db.js');
+  db.setSettings({ shift_start: '00:00', shift_end: '00:00', shift_first_day: '0', shift_last_day: '6' }); // send at any hour in tests
   queue = await import('../src/mail/queue.js');
   inbox = await import('../src/mail/inbox.js');
   lifecycle = await import('../src/mail/lifecycle.js');
@@ -85,7 +86,7 @@ test('import → group by company → one-click send → tracking → auto-reply
   assert.equal(prev.mapping['Organisation'], 'company.name');
   assert.equal(prev.mapping['Job Title'], 'contact.title');
   // the preview says what will be saved: 5 people, 1 without email, 1 repeat, companies acme.com, beta.io (gmail is no company)
-  assert.deepEqual(prev.summary, { rows: 7, new: 5, existing: 0, companies: 2, no_email: 1, repeats: 1, suppressed: 0 });
+  assert.deepEqual(prev.summary, { rows: 7, new: 5, existing: 0, companies: 2, no_email: 1, repeats: 1, suppressed: 0, with_timezone: 0 });
   db.run("INSERT INTO suppressions (email, reason) VALUES ('pat@gmail.com', 'test')");
   const noEmailCol = { ...prev.mapping, 'E-mail Address': 'ignore' };
   assert.equal((await api('POST', '/api/import/summary', { upload_id: prev.upload_id, mapping: noEmailCol })).no_email, 7);

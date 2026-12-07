@@ -29,6 +29,7 @@ before(async () => {
   await new Promise((r) => smtp.listen(0, '127.0.0.1', r));
   const { createApp } = await import('../src/server.js');
   db = await import('../src/db.js');
+  db.setSettings({ shift_start: '00:00', shift_end: '00:00', shift_first_day: '0', shift_last_day: '6' }); // send at any hour in tests
   queue = await import('../src/mail/queue.js');
   server = createApp().listen(0, '127.0.0.1');
   await new Promise((r) => server.once('listening', r));

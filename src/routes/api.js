@@ -8,9 +8,10 @@ import { parseSpreadsheet } from '../import/parse.js';
 import { detectMapping, FIELDS } from '../import/columns.js';
 import { importRows, upsertContact, mapRow, summarizeImport } from '../import/importer.js';
 import nodemailer from 'nodemailer';
-import { enqueue, processQueue, resetPacing, estimate, outreachAccounts, isMainAccount, mainAccount } from '../mail/queue.js';
+import { enqueue, processQueue, resetPacing, estimate, outreachAccounts, isMainAccount, mainAccount, currentShift, companyTimeZone } from '../mail/queue.js';
+import { isTimeZone } from '../timezones.js';
 import { overview as setupOverview, setupDomain, connectMainMailbox, checkServer, sendTest, dnsText, MAIL_HOSTS } from '../setup.js';
-import { SPEED_PRESETS, simulate, speedWarnings, dailyAllowance } from '../mail/pacing.js';
+import { SPEED_PRESETS, simulate, speedWarnings, dailyAllowance, inShift, nextShiftOpening } from '../mail/pacing.js';
 import { createDomain, getDomain, listDomains, checkDomain, availability, pushToCloudflare } from '../domains/domains.js';
 import { suggestSubdomains, suggestLookalikes, normaliseDomain } from '../domains/plan.js';
 import { transportFor, sendManualReply } from '../mail/sender.js';
@@ -227,6 +228,7 @@ api.get('/companies', (req, res) => {
 });
 
 api.get('/companies/:id', (req, res) => {
+  if (get('SELECT 1 FROM companies WHERE id = ? AND timezone IS NULL', int(req.params.id))) companyTimeZone(int(req.params.id));
   const co = get('SELECT * FROM companies WHERE id = ?', int(req.params.id));
   if (!co) return res.status(404).json({ error: 'Not found' });
   res.json({
@@ -247,6 +249,17 @@ api.patch('/companies/:id', (req, res) => {
   const b = req.body || {};
   const keys = cols.filter((k) => k in b);
   if (keys.length) run(`UPDATE companies SET ${keys.map((k) => `${k} = ?`).join(', ')}, updated_at = datetime('now') WHERE id = ?`, ...keys.map((k) => b[k]), int(req.params.id));
+  // Time zone: pick one by hand, or send '' to have it worked out again from the location.
+  if ('timezone' in b) {
+    if (b.timezone && !isTimeZone(b.timezone)) return res.status(400).json({ error: `"${b.timezone}" is not a time zone. Use one like Europe/Berlin.` });
+    run('UPDATE companies SET timezone = ?, timezone_from = ? WHERE id = ?', b.timezone || null, b.timezone ? 'manual' : null, int(req.params.id));
+    if (!b.timezone) companyTimeZone(int(req.params.id));
+    // Emails already waiting for this company follow the new zone.
+    run(`UPDATE messages SET recipient_tz = NULL WHERE status = 'queued' AND contact_id IN (SELECT id FROM contacts WHERE company_id = ?)`, int(req.params.id));
+  } else if ('location' in b) {
+    const co = get('SELECT timezone_from FROM companies WHERE id = ?', int(req.params.id));
+    if (co && co.timezone_from !== 'manual') { run('UPDATE companies SET timezone = NULL WHERE id = ?', int(req.params.id)); companyTimeZone(int(req.params.id)); }
+  }
   res.json(get('SELECT * FROM companies WHERE id = ?', int(req.params.id)));
 });
 
@@ -643,6 +656,8 @@ const setupView = () => { const ov = setupOverview(); return { ...ov, dns_text: 
 api.get('/setup', (req, res) => res.json(setupView()));
 api.post('/setup/domains', wrap(async (req, res) => {
   const b = req.body || {};
+  // The browser's time zone is the office's, until it is set in Settings → Sending hours.
+  if (isTimeZone(b.timezone) && !getSettings().shift_timezone) setSettings({ shift_timezone: b.timezone });
   try {
     await setupDomain({ mainDomain: b.main_domain, count: b.count, senderName: b.sender_name, mailboxName: b.mailbox_name,
       serverIp: b.server_ip, forwardTo: b.forward_to, timezone: b.timezone });
@@ -684,7 +699,32 @@ api.put('/settings', (req, res) => {
   const b = { ...(req.body || {}) };
   if (b.cloudflare_api_token === MASK) delete b.cloudflare_api_token;
   if ('primary_domain' in b) b.primary_domain = normaliseDomain(b.primary_domain);
+  const bad = shiftError(b);
+  if (bad) return res.status(400).json({ error: bad });
   res.json(publicSettings(setSettings(b)));
+});
+
+/** Plain message for invalid sending hours, or null. */
+function shiftError(b) {
+  for (const k of ['shift_start', 'shift_end']) if (k in b && !/^([01]\d|2[0-3]):[0-5]\d$/.test(String(b[k]))) return 'Use a time like 09:00 for the sending hours';
+  for (const k of ['shift_first_day', 'shift_last_day']) if (k in b && !/^[0-6]$/.test(String(b[k]))) return 'Pick the first and last sending day';
+  if (b.shift_timezone && !isTimeZone(b.shift_timezone)) return `"${b.shift_timezone}" is not a time zone. Use one like Asia/Kolkata or Europe/London.`;
+  return null;
+}
+
+// Sending hours, with where your companies are and when each of those places is next open.
+api.get('/shift', (req, res) => {
+  const s = getSettings();
+  const shift = currentShift(s);
+  const zones = all("SELECT timezone tz, COUNT(*) n FROM companies WHERE timezone IS NOT NULL AND timezone != '' GROUP BY timezone ORDER BY n DESC");
+  const unknown = get("SELECT COUNT(*) n FROM companies WHERE timezone IS NULL OR timezone = ''").n;
+  const now = new Date();
+  res.json({
+    ...shift, office_tz: shift.tz, settings_tz: s.shift_timezone || '',
+    zones: zones.slice(0, 8).map((z) => ({ ...z, open: inShift(shift, z.tz, now), next: nextShiftOpening(shift, z.tz, now).toISOString() })),
+    zone_count: zones.length, unknown,
+    waiting: get("SELECT COUNT(*) n FROM messages WHERE status = 'queued' AND scheduled_at > datetime('now')").n,
+  });
 });
 
 // ---------------------------------------------------------------- sending domains

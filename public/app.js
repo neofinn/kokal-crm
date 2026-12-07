@@ -457,6 +457,19 @@ async function templates(force) { if (force || !cache.templates) cache.templates
 async function accounts(force) { if (force || !cache.accounts) cache.accounts = await GET('/accounts'); return cache.accounts; }
 async function lists(force) { if (force || !cache.lists) cache.lists = await GET('/lists'); return cache.lists; }
 
+// ------------------------------------------------------------------ sending hours
+const DAY_NAMES = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+const BROWSER_TZ = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
+const ALL_TZ = (() => { try { return Intl.supportedValuesOf('timeZone'); } catch { return [BROWSER_TZ]; } })();
+const zoneName = (tz) => String(tz || '').split('/').pop().replace(/_/g, ' ');
+const clockIn = (tz, d = new Date()) => { try { return d.toLocaleTimeString(undefined, { timeZone: tz, hour: 'numeric', minute: '2-digit' }); } catch { return ''; } };
+/** "Monday to Friday, 09:00–17:00, in each company's own time zone" */
+function shiftText(sh) {
+  const days = sh.days.length === 7 ? 'Every day' : sh.days.length === 1 ? DAY_NAMES[sh.days[0]] : `${DAY_NAMES[sh.days[0]]} to ${DAY_NAMES[sh.days.at(-1)]}`;
+  const hours = sh.start === sh.end ? 'at any hour' : `${sh.start}–${sh.end}`;
+  return `${days}, ${hours}, ${sh.byRecipient ? 'in each company\'s own time zone' : `${zoneName(sh.tz)} time`}`;
+}
+
 // ------------------------------------------------------------------ send modal (one click send)
 /**
  * target: { contact_ids: [...] } or { filter: {...} }, count: number of recipients, label: description.
@@ -480,8 +493,9 @@ async function openSendModal(target, count, label) {
       <label class="hidden" id="sched-at">Send at<input type="datetime-local" name="scheduled_at"></label>
       <div><h3>Preview</h3><div class="preview" id="send-preview">…</div></div>
       <p class="small" id="send-est"></p>
+      <p class="plan-note small" id="send-hours"></p>
       <p class="muted small">Contacts who bounced, unsubscribed or already received this template are skipped automatically.
-      Emails go out gradually, at human-like gaps, inside each mailbox's sending hours and warm-up limit.</p>
+      Emails go out gradually, at human-like gaps, within each subdomain's warm-up limit.</p>
     </div>
     <div class="modal-actions">
       <button class="btn" data-action="close-modal">Cancel</button>
@@ -499,6 +513,7 @@ async function openSendModal(target, count, label) {
       $('#send-est').innerHTML = r.estimate ? `Estimated to finish <b>${new Date(r.estimate.finish).toLocaleString([], { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })}</b> (about ${r.estimate.days} day${r.estimate.days > 1 ? 's' : ''}) using ${r.accounts} mailbox${r.accounts > 1 ? 'es' : ''}.` : '';
     });
     est();
+    GET('/shift').then((sh) => { $('#send-hours').innerHTML = `Sending hours: <b>${esc(shiftText(sh))}</b>. Anyone outside them now gets the email when their office opens. <a href="#/settings" data-action="to-hours">Change</a>`; }).catch(() => {});
     $('[name=account_id]', box).addEventListener('change', () => { preview(); est(); });
     $('[name=schedule]', box).addEventListener('change', (e) => $('#sched-at').classList.toggle('hidden', !e.target.checked));
     preview();
@@ -512,7 +527,7 @@ async function openSendModal(target, count, label) {
       });
       closeModal();
       const managedSkips = r.skipped.filter((x) => /^active account/.test(x.reason)).length;
-      toast(`Queued ${r.queued} email${r.queued === 1 ? '' : 's'}${r.skipped.length ? ` · skipped ${r.skipped.length}` : ''}${managedSkips ? ` (${managedSkips} at active accounts, handled in Outlook)` : ''}`);
+      toast(`Queued ${r.queued} email${r.queued === 1 ? '' : 's'}${r.later ? ` · ${r.later} wait for their office hours` : ''}${r.skipped.length ? ` · skipped ${r.skipped.length}` : ''}${managedSkips ? ` (${managedSkips} at active accounts, handled in Outlook)` : ''}`);
       if (r.campaign_id && r.queued) go(`#/campaign/${r.campaign_id}`);
     }).finally(() => { const b = $('#send-go'); if (b) b.disabled = false; }));
   });
@@ -855,6 +870,10 @@ async function renderCompany(id) {
         <form class="form" id="co-form">
           ${[['name', 'Name'], ['website', 'Website'], ['industry', 'Industry'], ['size', 'Employees'], ['location', 'Location'], ['phone', 'Phone'], ['linkedin', 'LinkedIn']]
     .map(([k, l]) => `<label>${l}<input name="${k}" value="${esc(co[k] || '')}"></label>`).join('')}
+          <label>Time zone<input name="timezone" list="all-tz" value="${esc(co.timezone || '')}" placeholder="Not known: uses your office's" spellcheck="false" autocapitalize="off">
+            <span class="small muted hint">${co.timezone ? `Their time now: <b>${esc(clockIn(co.timezone))}</b> · ${esc({ city: 'found from the city', state: 'found from the state', country: 'found from the country', website: 'found from the website', manual: 'set by hand' }[co.timezone_from] || '')}. Emails go out in their office hours.` : 'Add a location, or pick a time zone, so emails arrive in their office hours.'}
+            ${co.timezone_from === 'manual' ? ' Clear it to work it out from the location again.' : ''}</span></label>
+          <datalist id="all-tz">${ALL_TZ.map((z) => `<option value="${z}">`).join('')}</datalist>
           <label>Description<textarea name="description" style="min-height:70px;font-family:inherit">${esc(co.description || '')}</textarea></label>
           <label>Notes<textarea name="notes" style="min-height:70px;font-family:inherit">${esc(co.notes || '')}</textarea></label>
           <button class="btn primary">Save</button>
@@ -871,7 +890,15 @@ async function renderCompany(id) {
     const ids = sel.length ? sel : co.contacts.map((c) => c.id);
     openSendModal({ contact_ids: ids }, ids.length, sel.length ? `Selected people at ${co.name}` : `Everyone at ${co.name}`);
   });
-  $('#co-form').addEventListener('submit', (e) => run(async () => { e.preventDefault(); await api('PATCH', `/companies/${co.id}`, Object.fromEntries(new FormData(e.target))); toast('Saved'); }));
+  $('#co-form').addEventListener('submit', (e) => run(async () => {
+    e.preventDefault();
+    const b = Object.fromEntries(new FormData(e.target));
+    b.timezone = b.timezone.trim();
+    if (b.timezone === (co.timezone || '')) delete b.timezone;   // unchanged: a new location can still update it
+    const r = await api('PATCH', `/companies/${co.id}`, b);
+    toast(r.timezone ? `Saved · their time zone: ${zoneName(r.timezone)}` : 'Saved');
+    route();
+  }));
 }
 
 
@@ -1147,7 +1174,8 @@ async function preview(file) {
     const row = (v, l) => `<div class="sum-row"><span>${l}</span><b class="num">${v.toLocaleString()}</b></div>`;
     $('#imp-sum').innerHTML = !sum ? '' : row(sum.new, 'New contacts') + (sum.existing ? row(sum.existing, `Already in ${APP}: empty fields filled`) : '')
       + row(sum.companies, 'Companies (grouped by website)') + (sum.no_email ? row(sum.no_email, 'Skipped: no email address') : '')
-      + (sum.repeats ? row(sum.repeats, 'Repeats in the file (merged)') : '') + (sum.suppressed ? row(sum.suppressed, 'Never emailed: unsubscribed or bounced before') : '');
+      + (sum.repeats ? row(sum.repeats, 'Repeats in the file (merged)') : '') + (sum.suppressed ? row(sum.suppressed, 'Never emailed: unsubscribed or bounced before') : '')
+      + (sum.with_timezone !== undefined ? row(sum.with_timezone, 'Time zone found (for sending hours)') : '');
     const n = sum ? sum.new + sum.existing : p.with_email;
     $('#do-import').textContent = `Import ${n.toLocaleString()} ${n === 1 ? 'contact' : 'contacts'}`;
     showEst();
@@ -1156,7 +1184,7 @@ async function preview(file) {
     if (!$('#send-now').checked || !sum) return;
     const count = $('#imp-who').value === 'all' ? sum.new + sum.existing : sum.new;
     const r = await GET(`/send/estimate?count=${count}&account_id=${$('#imp-acc').value}`);
-    $('#imp-est').innerHTML = r.estimate ? `At today's warm-up pace, ${count.toLocaleString()} ${count === 1 ? 'email takes' : 'emails take'} about <b>${r.estimate.days} working ${r.estimate.days === 1 ? 'day' : 'days'}</b>. Replies show up in the Inbox.` : 'Nothing new to email.';
+    $('#imp-est').innerHTML = r.estimate ? `At today's warm-up pace, ${count.toLocaleString()} ${count === 1 ? 'email takes' : 'emails take'} about <b>${r.estimate.days} working ${r.estimate.days === 1 ? 'day' : 'days'}</b>, each sent in the company's office hours. Replies show up in the Inbox.` : 'Nothing new to email.';
   });
   showSum();
   $$('select[data-h]').forEach((s) => s.addEventListener('change', () => run(async () => {
@@ -1660,6 +1688,26 @@ async function renderSettings() {
       <form class="form" id="pwf"><div class="row"><label>Current password<input type="password" name="current" autocomplete="current-password" required></label>
         <label>New password<input type="password" name="password" autocomplete="new-password" minlength="8" required></label></div>
         <div><button class="btn">Change password</button></div></form></div>` : ''}
+    <div class="card" id="hours"><div class="card-head"><h2>Sending hours</h2><span class="muted small">B2B email lands best in office hours</span></div>
+      <p class="small muted">Outreach goes out only inside these hours and days. ${APP} works out each company's time zone from its office location (or its website's country), so a company in New York and one in Dubai each hear from you in their own working day.</p>
+      <form class="form" id="shf">
+        <div class="row">
+          <label>Start<input type="time" name="shift_start" value="${esc(s.shift_start)}" required></label>
+          <label>End<input type="time" name="shift_end" value="${esc(s.shift_end)}" required></label>
+          <label>First day<select name="shift_first_day">${DAY_NAMES.map((d, i) => `<option value="${i}" ${String(i) === s.shift_first_day ? 'selected' : ''}>${d}</option>`).join('')}</select></label>
+          <label>Last day<select name="shift_last_day">${DAY_NAMES.map((d, i) => `<option value="${i}" ${String(i) === s.shift_last_day ? 'selected' : ''}>${d}</option>`).join('')}</select></label>
+        </div>
+        <div class="choice">
+          <label class="check"><input type="radio" name="shift_by_recipient" value="1" ${s.shift_by_recipient !== '0' ? 'checked' : ''}> <span><b>In each company's own time zone</b> (recommended)<br><span class="muted small">Found from the office location. Companies with no location get your office's.</span></span></label>
+          <label class="check"><input type="radio" name="shift_by_recipient" value="0" ${s.shift_by_recipient === '0' ? 'checked' : ''}> <span><b>In your office's time zone, for everyone</b><br><span class="muted small">For lists all in one country.</span></span></label>
+        </div>
+        <label>Your office's time zone<input name="shift_timezone" list="all-tz" value="${esc(s.shift_timezone || BROWSER_TZ)}" spellcheck="false" autocapitalize="off"></label>
+        <datalist id="all-tz">${ALL_TZ.map((z) => `<option value="${z}">`).join('')}</datalist>
+        <p class="plan-note small" id="sh-sum"></p>
+        <div><button class="btn primary">Save sending hours</button></div>
+      </form>
+      <div id="sh-zones"></div>
+    </div>
     <div class="card"><div class="head"><h2 style="margin:0">Mailboxes</h2><div class="spacer"></div><a class="btn primary" href="#/setup">Email setup</a><button class="btn" id="add-acc">Add one by hand</button></div>
       <p class="small muted">Senders are created in <a href="#/setup">Email setup</a> from your main domain: no passwords, no server names. Edit one here only to change its speed, hours or signature.</p>
       ${accs.filter((a) => a.paused).map((a) => `<div class="notice"><b>${esc(a.from_email)} is paused</b> until ${fmtDate(a.paused_until)}: ${esc(a.pause_reason || '')}
@@ -1669,7 +1717,7 @@ async function renderSettings() {
         <td class="small">${a.direct || a.inbox ? '' + APP + ' mail server' : `${esc(a.smtp_host)}:${a.smtp_port}`}</td>
         <td class="small">${a.imap_host ? `${esc(a.imap_host)}<div class="sub">${a.imap_error ? `<span class="err">${esc(a.imap_error)}</span>` : a.imap_last_check ? `checked ${fmtDate(a.imap_last_check)}` : 'not checked yet'}</div>` : a.direct || a.inbox ? '<span class="sub">' + APP + ' reply inbox</span>' : a.main ? '<span class="sub">not read</span>' : '<span class="err">not set — no reply detection</span>'}</td>
         <td class="small">${a.min_delay_sec}–${a.max_delay_sec}s gaps · ${a.allowance_today}/day today${Number(a.warmup_enabled) && a.allowance_today < a.daily_limit ? ` (warming up to ${a.daily_limit})` : ''}
-          <div class="sub">${esc(a.window_start)}–${esc(a.window_end)} ${esc(a.timezone)}</div>${a.warnings.length ? `<div class="sub err">${a.warnings.length} speed warning${a.warnings.length > 1 ? 's' : ''}</div>` : ''}</td>
+${a.warnings.length ? `<div class="sub err">${a.warnings.length} speed warning${a.warnings.length > 1 ? 's' : ''}</div>` : ''}</td>
         <td class="nowrap" style="text-align:right"><button class="btn sm" data-action="test-acc" data-id="${a.id}">Test</button>
           <button class="btn sm" data-action="test-send" data-id="${a.id}">Send test</button>
           <button class="btn sm" data-action="edit-acc" data-id="${a.id}">Edit</button>
@@ -1726,7 +1774,47 @@ async function renderSettings() {
     toast('Settings saved');
   }));
   $('#sup-btn').addEventListener('click', () => run(async () => { const r = await api('POST', '/suppressions', { emails: $('#sup-add').value }); toast(`Added ${r.added}`); route(); }));
+  wireShift();
+  if (location.hash.includes('hours')) $('#hours').scrollIntoView();
 }
+
+/** Settings → Sending hours: a live summary while editing, and where your companies are right now. */
+function wireShift() {
+  const f = $('#shf');
+  const cur = () => {
+    const b = Object.fromEntries(new FormData(f));
+    const days = [];
+    for (let d = Number(b.shift_first_day); ; d = (d + 1) % 7) { days.push(d); if (d === Number(b.shift_last_day) || days.length === 7) break; }
+    return { start: b.shift_start, end: b.shift_end, days, byRecipient: b.shift_by_recipient !== '0', tz: b.shift_timezone || BROWSER_TZ };
+  };
+  const sum = () => {
+    const sh = cur();
+    $('#sh-sum').innerHTML = `Emails go out <b>${esc(shiftText(sh))}</b>.${sh.start === sh.end ? ' The same start and end time means all day.' : ''}
+      ${sh.start > sh.end && sh.start !== sh.end ? ' This is an overnight shift: it ends the next morning.' : ''}`;
+  };
+  f.addEventListener('input', sum);
+  sum();
+  f.addEventListener('submit', (e) => run(async () => {
+    e.preventDefault();
+    await api('PUT', '/settings', Object.fromEntries(new FormData(f)));
+    toast('Sending hours saved. Emails already waiting follow the new hours.');
+    zones();
+  }));
+  const zones = () => run(async () => {
+    const sh = await GET('/shift');
+    const when = (iso) => { const d = new Date(iso); return d.toDateString() === new Date().toDateString() ? clockIn(BROWSER_TZ, d) : d.toLocaleString(undefined, { weekday: 'short', hour: 'numeric', minute: '2-digit' }); };
+    $('#sh-zones').innerHTML = !sh.zones.length ? '<p class="small muted">Where your companies are shows here once contacts are imported.</p>' : `
+      <h3 style="margin-top:18px">Where your companies are</h3>
+      <div class="table-wrap"><table class="zone-table"><thead><tr><th>Time zone</th><th class="r">Companies</th><th>Their time now</th><th>Sending</th></tr></thead><tbody>
+      ${sh.zones.map((z) => `<tr><td data-l="Time zone"><b>${esc(zoneName(z.tz))}</b><div class="sub">${esc(z.tz)}</div></td><td class="r" data-l="Companies">${z.n.toLocaleString()}</td>
+        <td data-l="Their time now">${esc(clockIn(z.tz))}</td>
+        <td data-l="Sending">${z.open ? '<span class="badge b-replied">open now</span>' : `<span class="badge">opens ${esc(when(z.next))} your time</span>`}</td></tr>`).join('')}
+      </tbody></table></div>
+      <p class="small muted">${sh.zone_count > sh.zones.length ? `And ${sh.zone_count - sh.zones.length} more time zones. ` : ''}${sh.unknown ? `${sh.unknown.toLocaleString()} ${sh.unknown === 1 ? 'company has' : 'companies have'} no location yet: they get ${esc(zoneName(sh.office_tz))} hours until you add one on the company page. ` : ''}${sh.waiting ? `${sh.waiting.toLocaleString()} ${sh.waiting === 1 ? 'email is' : 'emails are'} waiting for office hours.` : ''}</p>`;
+  });
+  zones();
+}
+actions['to-hours'] = () => { closeModal(); go('#/settings?hours=1'); };
 actions.unsup = (el) => run(async () => { await api('DELETE', `/suppressions/${encodeURIComponent(el.dataset.email)}`); route(); });
 actions['edit-acc'] = async (el) => accountForm((await accounts()).find((a) => String(a.id) === el.dataset.id));
 actions['del-acc'] = (el) => run(async () => { if (confirm('Delete this account? Queued emails will move to another account.')) { await api('DELETE', `/accounts/${el.dataset.id}`); route(); } });
@@ -1797,13 +1885,14 @@ async function accountForm(a) {
         <label>Start at / day<input name="warmup_start" type="number" min="1" value="${esc(sp.warmup_start)}"></label>
         <label>Add per day<input name="warmup_increment" type="number" min="0" value="${esc(sp.warmup_increment)}"></label>
       </div>
-      <div class="row">
+      <p class="small muted">Sending hours are the same for every sender: <a href="#/settings?hours=1" data-action="to-hours">Settings → Sending hours</a>.</p>
+      <div class="row hidden">
         <label>Send between<input name="window_start" type="time" value="${esc(sp.window_start || '08:00')}"></label>
         <label>and<input name="window_end" type="time" value="${esc(sp.window_end || '17:30')}"></label>
         <label>Time zone<input name="timezone" value="${esc(tz)}" list="tzs"></label>
       </div>
       <datalist id="tzs">${['UTC', 'Europe/London', 'Europe/Berlin', 'America/New_York', 'America/Chicago', 'America/Los_Angeles', 'Asia/Kolkata', 'Asia/Dubai', 'Asia/Singapore', 'Australia/Sydney'].map((z) => `<option value="${z}">`).join('')}</datalist>
-      <div class="chips" id="days">${DAYS.map((d, i) => `<label class="check chip" style="font-family:inherit"><input type="checkbox" value="${i}" ${days.includes(String(i)) ? 'checked' : ''}> ${d}</label>`).join('')}</div>
+      <div class="chips hidden" id="days">${DAYS.map((d, i) => `<label class="check chip" style="font-family:inherit"><input type="checkbox" value="${i}" ${days.includes(String(i)) ? 'checked' : ''}> ${d}</label>`).join('')}</div>
       <div class="notice hidden" id="speed-warn"></div>
       <p class="small" id="speed-est"></p>
 

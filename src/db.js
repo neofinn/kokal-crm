@@ -246,6 +246,10 @@ addColumn('inbound', 'body', 'TEXT');
 addColumn('inbound', 'references_hdr', 'TEXT');
 addColumn('inbound', 'handled_at', 'TEXT');
 addColumn('inbound', 'handled_how', 'TEXT');   // kokal | outlook | done
+// Sending hours: each email goes out inside the recipient company's office hours, in its own time zone.
+addColumn('companies', 'timezone', 'TEXT');           // IANA zone, e.g. Europe/Berlin
+addColumn('companies', 'timezone_from', 'TEXT');      // city | state | country | website | manual
+addColumn('messages', 'recipient_tz', 'TEXT');
 db.exec(`
 CREATE TABLE IF NOT EXISTS manual_replies (
   id INTEGER PRIMARY KEY,
@@ -330,6 +334,13 @@ const DEFAULT_SETTINGS = {
   cloudflare_api_token: '',        // optional: lets the domain wizard create DNS records for you
   bounce_pause_rate: '0.08',       // auto-pause an account when >8% of its last 50 emails bounced
   notify_account_manager: '1',     // email the account manager a handover when an account is assigned to them
+  // Sending hours (the "shift"): outreach goes out only between these times on these days.
+  shift_start: '09:00',
+  shift_end: '17:00',
+  shift_first_day: '1',            // 0 = Sunday … 6 = Saturday; Monday to Friday by default
+  shift_last_day: '5',             // the range wraps, so Sunday (0) to Thursday (4) works for the Gulf
+  shift_by_recipient: '1',         // 1: in each company's own time zone (from its office location); 0: all in shift_timezone
+  shift_timezone: '',              // your office's time zone: used when a company's is unknown (set from the browser)
 };
 
 export function getSettings() {

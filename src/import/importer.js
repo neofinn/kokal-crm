@@ -3,6 +3,7 @@ import {
   extractEmails, isEmail, emailDomain, domainFromUrl, FREE_DOMAINS, companyNameKey,
   companyNameFromDomain, splitName, titleCase,
 } from '../util.js';
+import { guessTimeZone } from '../timezones.js';
 
 const CONTACT_COLS = ['first_name', 'last_name', 'full_name', 'title', 'department', 'seniority', 'phone', 'mobile',
   'linkedin', 'twitter', 'website', 'city', 'state', 'country', 'location', 'notes'];
@@ -89,6 +90,14 @@ export function upsertContact({ contact, company = {}, extra = {}, email }, { so
   if (!isEmail(email)) return { error: 'missing or invalid email' };
   return tx(() => {
     const comp = resolveCompany(company, email);
+    // Sending hours follow the company's own time zone: work it out from the office location now.
+    if (comp.id) {
+      const co = get('SELECT timezone, location, website, domain FROM companies WHERE id = ?', comp.id);
+      if (!co.timezone) {
+        const g = guessTimeZone({ city: contact.city, state: contact.state, country: contact.country, location: co.location || contact.location, website: co.website || co.domain });
+        if (g) run('UPDATE companies SET timezone = ?, timezone_from = ? WHERE id = ?', g.tz, g.from, comp.id);
+      }
+    }
     const existing = get('SELECT * FROM contacts WHERE email = ?', email);
     if (existing) {
       const updates = {};
@@ -146,7 +155,7 @@ export function importRows(rows, mapping, { listName, sourceFile = null, overwri
  * rows skipped for no email, repeats in the file, and addresses that will never be emailed (suppressed).
  */
 export function summarizeImport(rows, mapping) {
-  const out = { rows: rows.length, new: 0, existing: 0, companies: 0, no_email: 0, repeats: 0, suppressed: 0 };
+  const out = { rows: rows.length, new: 0, existing: 0, companies: 0, no_email: 0, repeats: 0, suppressed: 0, with_timezone: 0 };
   const emails = new Set();
   const companies = new Set();
   for (const row of rows) {
@@ -158,6 +167,8 @@ export function summarizeImport(rows, mapping) {
     const ed = emailDomain(email);
     const key = domainFromUrl(m.company.website) || (ed && !FREE_DOMAINS.has(ed) ? ed : null) || companyNameKey(m.company.name);
     if (key) companies.add(key);
+    const c = m.contact;
+    if (guessTimeZone({ city: c.city, state: c.state, country: c.country, location: m.company.location || c.location, website: m.company.website, email })) out.with_timezone++;
   }
   const list = [...emails];
   for (let i = 0; i < list.length; i += 500) {
