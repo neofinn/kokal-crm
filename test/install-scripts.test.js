@@ -1,0 +1,39 @@
+// The one-line installers and the AI install commands stay consistent with each other.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import { execFileSync } from 'node:child_process';
+
+const read = (f) => fs.readFileSync(new URL(`../${f}`, import.meta.url), 'utf8');
+
+test('the install scripts are valid bash', () => {
+  for (const f of ['get.sh', 'ai-install.sh', 'install.sh', 'deploy/install.sh', 'deploy/update.sh', 'deploy/backup.sh']) {
+    execFileSync('bash', ['-n', new URL(`../${f}`, import.meta.url).pathname]);
+  }
+});
+
+test('the AI install prompt has every placeholder ai-install.sh fills in, and no others', () => {
+  const prompt = read('deploy/ai-install-prompt.txt');
+  const used = new Set(prompt.match(/\{\{\w+\}\}/g));
+  assert.deepEqual([...used].sort(), ['{{CRM}}', '{{DIR}}', '{{DOMAIN}}']);
+  const sh = read('ai-install.sh');
+  for (const p of used) assert.ok(sh.includes(`s#${p}#`), `ai-install.sh fills ${p}`);
+  assert.match(prompt, /install\.sh \{\{CRM\}\}/);
+  assert.match(prompt, /AGENTS\.md/);
+});
+
+test('every /install-kokal command points at the same prompt and explains its placeholders', () => {
+  for (const f of ['.claude/commands/install-kokal.md', '.github/prompts/install-kokal.prompt.md', '.cursor/commands/install-kokal.md']) {
+    const s = read(f);
+    assert.ok(s.includes('deploy/ai-install-prompt.txt'), f);
+    for (const p of ['{{CRM}}', '{{DOMAIN}}', '{{DIR}}']) assert.ok(s.includes(p), `${f} explains ${p}`);
+  }
+  assert.match(read('.claude/commands/install-kokal.md'), /\$ARGUMENTS/);
+  assert.match(read('.github/prompts/install-kokal.prompt.md'), /\$\{input:crm/);
+});
+
+test('ai-install.sh downloads with get.sh and only downloads', () => {
+  const sh = read('ai-install.sh');
+  assert.match(sh, /get\.sh" \| .*KOKAL_DOWNLOAD_ONLY=1 bash/);
+  assert.match(read('get.sh'), /KOKAL_DOWNLOAD_ONLY:-\}" = 1 \]; then .*exit 0/);
+});

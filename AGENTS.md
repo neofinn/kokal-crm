@@ -33,6 +33,9 @@ Follow [INSTALL.md](INSTALL.md). In short:
 5. Hand over the setup code (`grep SETUP_CODE deploy/.env`) and the next steps in INSTALL.md under "After installing". The
    user finishes setup in the browser: company, branding, first admin, then Email setup.
 
+The task you were given may come from `ai-install.sh` or an `/install-kokal` command. Both use
+`deploy/ai-install-prompt.txt`, so follow that prompt's steps.
+
 Updating an existing install: run the `get.sh` line again without the address, or `sudo bash deploy/update.sh` if the files were replaced by hand. Both back up first.
 
 ## Don't

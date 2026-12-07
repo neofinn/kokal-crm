@@ -14,6 +14,12 @@ On a fresh Ubuntu VPS, after pointing `crm.yourcompany.com` and `mail.yourcompan
 curl -fsSL https://raw.githubusercontent.com/neofinn/kokal-crm/main/get.sh | sudo bash -s crm.yourcompany.com
 ```
 
+Or let an AI agent (Claude Code or Codex) do the whole install, checks included:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/neofinn/kokal-crm/main/ai-install.sh | sudo bash -s crm.yourcompany.com
+```
+
 Then open `https://crm.yourcompany.com` and enter the setup code the installer prints. To update later, run the
 same line without the address. Full guide, with other ways to install and using an AI agent:
 **[INSTALL.md](INSTALL.md)**.

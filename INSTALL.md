@@ -41,16 +41,25 @@ curl -fsSL https://raw.githubusercontent.com/neofinn/kokal-crm/main/get.sh | sud
 
 Your settings and data are kept, and a backup is taken first.
 
-### Or let an AI agent do it
+### Or let an AI agent install it
 
-In **Claude Code**, **Codex**, **VS Code (Copilot agent)** or **Cursor**, connected to your server, say:
+Paste this on the server instead of the command in step 3:
 
-```text
-Install Kokal CRM (https://github.com/neofinn/kokal-crm) on this server for crm.yourcompany.com.
-Follow its INSTALL.md and AGENTS.md, tell me if a DNS record is missing, and give me the setup code at the end.
+```bash
+curl -fsSL https://raw.githubusercontent.com/neofinn/kokal-crm/main/ai-install.sh | sudo bash -s crm.yourcompany.com
 ```
 
-[How to connect an agent to your server](#with-an-ai-agent-step-by-step).
+It downloads Kokal and installs **Claude Code** if needed (add ` codex` at the end to use OpenAI Codex
+instead). Then it starts the agent with the job already written. The agent:
+* checks the server and your DNS;
+* tells you exactly which record is missing, if any;
+* runs the installer and checks that it works;
+* gives you the setup code.
+
+You sign in to the agent once and approve each command.
+
+Already have the code open in **Claude Code**, **VS Code (Copilot)** or **Cursor**? Type `/install-kokal`
+(in Claude Code, `/install-kokal crm.yourcompany.com`). [More about installing with an AI](#with-an-ai-agent-step-by-step).
 
 ---
 
@@ -154,19 +163,33 @@ apt-get install -y unzip && unzip kokal-crm-*.zip && cd kokal-crm && sudo bash i
 The agent runs commands **as root on your server**. Read what it proposes before you approve. Never paste
 passwords or API keys into the chat.
 
-**On the server, in a terminal** (`ssh root@YOUR_SERVER_IP`):
+**The one-line way** (on the server, `ssh root@YOUR_SERVER_IP`):
 
-* Claude Code: `curl -fsSL https://claude.ai/install.sh | bash`, then `claude`.
-* Codex CLI: install Node.js first (see [Without Docker](#without-docker-nodejs--systemd--caddy), step 1),
-  then `npm install -g @openai/codex`, then `codex`.
+```bash
+curl -fsSL https://raw.githubusercontent.com/neofinn/kokal-crm/main/ai-install.sh | sudo bash -s crm.yourcompany.com          # Claude Code
+curl -fsSL https://raw.githubusercontent.com/neofinn/kokal-crm/main/ai-install.sh | sudo bash -s crm.yourcompany.com codex    # OpenAI Codex
+```
+
+`ai-install.sh` downloads the code to `/opt/kokal-crm`, installs the agent if it's missing, and starts it there
+with the task in [`deploy/ai-install-prompt.txt`](deploy/ai-install-prompt.txt), filled in with your address.
+Claude Code needs a Claude account; Codex needs a ChatGPT account or an OpenAI API key.
 
 **From VS Code or Cursor on your computer:**
 1. Install the **Remote - SSH** extension.
 2. Press **F1 → Remote-SSH: Connect to Host…** and enter `root@YOUR_SERVER_IP`.
-3. Open your agent: Copilot Chat in **Agent** mode, the Claude Code or Codex extension, or Cursor's Agent.
+3. In the server's terminal, get the code:
+   `curl -fsSL https://raw.githubusercontent.com/neofinn/kokal-crm/main/get.sh | sudo KOKAL_DOWNLOAD_ONLY=1 bash`.
+   Then **File → Open Folder… → /opt/kokal-crm**.
+4. Run the ready-made command in your agent:
 
-Then paste the prompt from [the top of this page](#or-let-an-ai-agent-do-it). The agent fetches the repository
-and runs the same installer. [`AGENTS.md`](AGENTS.md) tells it how to check its work and what never to touch.
+| Agent | Type | Lives in |
+|---|---|---|
+| Claude Code (terminal or extension) | `/install-kokal crm.yourcompany.com` | `.claude/commands/install-kokal.md` |
+| GitHub Copilot Chat (Agent mode) | `/install-kokal`, then enter the address | `.github/prompts/install-kokal.prompt.md` |
+| Cursor Agent | `/install-kokal crm.yourcompany.com` | `.cursor/commands/install-kokal.md` |
+| Codex, or any other agent | paste the contents of `deploy/ai-install-prompt.txt` with your address filled in | |
+
+All of them follow the same steps, and [`AGENTS.md`](AGENTS.md) tells them how to check their work and what never to touch.
 
 ### Docker, step by step
 
