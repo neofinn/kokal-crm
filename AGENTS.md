@@ -1,0 +1,67 @@
+# Notes for AI coding agents
+
+Kokal CRM is a self-hosted outreach CRM. Each company runs its own copy on its own server, under its own domain.
+It is its own mail server: it sends email directly to recipients' servers on port 25, and receives replies and
+bounces on port 25. Node.js 22.5+, Express, SQLite through `node:sqlite`, and a plain-JS front end in `public/`
+with no build step.
+
+## Installing it on a server (the usual task)
+
+Follow [INSTALL.md](INSTALL.md). In short:
+
+1. **Check first, then report:**
+   * Ubuntu/Debian, with root access;
+   * at least 1 GB of free memory and 5 GB of disk;
+   * outgoing port 25 open: `timeout 8 bash -c '</dev/tcp/gmail-smtp-in.l.google.com/25'`;
+   * the public IP: `curl -4 -fsS https://api.ipify.org`;
+   * whether `crm.<domain>` and `mail.<domain>` resolve to that IP: `dig +short A crm.<domain> @1.1.1.1`.
+2. If a DNS record is missing, tell the user the exact record (type, name, value) and wait. You can't add DNS
+   records for them. Reverse DNS (PTR) is set in their VPS provider's panel: tell them, don't guess.
+3. Install with the installer, from the repository root: `sudo bash install.sh crm.<domain>`. It installs Docker,
+   opens ports 22/80/443/25 with ufw, writes `deploy/.env`, starts the app behind Caddy (HTTPS), and schedules
+   backups. It's safe to run again. Prefer it over doing the steps by hand. Use INSTALL.md section B or C only
+   if the user asks, or the installer can't run (no apt, no Docker).
+4. **Verify:**
+   * `cd deploy && docker compose ps` shows `kokal` and `caddy` running;
+   * `curl -fsS https://crm.<domain>/api/brand` returns JSON;
+   * `ss -ltn | grep ':25 '` shows port 25 listening.
+
+   If HTTPS fails, it's almost always DNS: check `docker compose logs caddy`.
+5. Hand over the setup code (`grep SETUP_CODE deploy/.env`) and the next steps in INSTALL.md sections 2–3. The
+   user finishes setup in the browser: company, branding, first admin, then Email setup.
+
+Updating an existing install: `sudo bash deploy/update.sh`. It backs up first, then rebuilds and restarts.
+
+## Don't
+
+* Print, rewrite or commit `deploy/.env`, except to read `SETUP_CODE`.
+  * `APP_SECRET` encrypts stored passwords. Changing it breaks them.
+* Delete the `kokal-data` Docker volume, `/var/lib/kokal-crm` or `/var/backups/kokal`, or run
+  `docker compose down -v`. That's the company's data.
+* Open the SQLite databases for writing while the app runs.
+* Turn off the firewall, or open ports other than 22, 80, 443 and 25.
+* Put the app behind shared hosting or cPanel: it needs root, Docker or a long-running Node process, and port 25.
+* Raise the sending speed or turn off warm-up to "fix" slow sending. Slow sending is deliberate: it protects
+  the new IP and subdomains.
+* Set `KOKAL_NO_AUTH=1` on a public server. It turns off sign-in, for local development only.
+
+## Working on the code
+
+```bash
+npm install
+npm test                     # all tests (node:test), a few seconds
+KOKAL_NO_AUTH=1 npm start    # local, no sign-in, http://localhost:3000
+npm run build:demo           # the in-browser demo, in demo/dist
+npm run package              # the zip given to companies, in dist/ (packs the last commit)
+```
+
+* `src/server.js`: the app and its background workers (send queue, inbox, sweeps).
+* `src/platform.js` and `src/routes/auth.js`: first-run setup, branding, sign-up, sign-in and users.
+* `src/setup.js`: Email setup (domain in, DNS records out, checks).
+* `src/mail/*`: direct sending (`direct.js`), the reply inbox (`inbound-server.js`, `receive.js`), reply
+  classification and pacing.
+* `src/import/*`: CSV and Excel import.
+* `public/app.js`: the whole UI. `public/dnspdf.js` builds the DNS settings PDF.
+* `deploy/`: the installer, Docker Compose, Caddy, backups and updates.
+
+Keep tests passing. Add a test with each behaviour change. User-facing text is plain, short and specific.

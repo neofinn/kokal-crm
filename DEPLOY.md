@@ -1,5 +1,8 @@
 # Installing on your own server
 
+> The full guide, with the other ways to install (Docker by hand, without Docker, with an AI agent), is
+> **[INSTALL.md](INSTALL.md)**. This page is the walk-through for kokallogistics.com on Hostinger.
+
 Every company runs its own copy of the CRM on its own server, with its own name, colour and logo. You receive
 the code as a zip (`kokal-crm-<version>.zip`, made with `npm run package`); the installer does the rest.
 

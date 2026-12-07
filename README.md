@@ -6,6 +6,10 @@ sending subdomains of your domain, receives every reply and bounce in one built-
 over IMAP), and labels every email automatically: **replied, opened, clicked, ignored, opened with no reply,
 out of office, left the company, bounced, blocked, unsubscribed**.
 
+**Install it on your own server:** see **[INSTALL.md](INSTALL.md)**. It covers four ways: one command
+(`sudo bash install.sh crm.yourcompany.com`), Docker step by step, Node.js without Docker, or letting an AI
+coding agent (Claude Code, Codex, VS Code Copilot, Cursor) do it with a ready-made prompt.
+
 ## What it does
 
 | Area | Behaviour |
