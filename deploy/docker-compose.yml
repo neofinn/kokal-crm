@@ -9,10 +9,14 @@ services:
       HOST: 0.0.0.0
       PORT: 3000
       DATA_DIR: /app/data
+      # Kokal's reply inbox: replies and bounces for reply.<your domain> arrive on port 25.
+      INBOUND_SMTP_PORT: 2525
     volumes:
       - kokal-data:/app/data
     expose:
       - "3000"
+    ports:
+      - "25:2525"
 
   caddy:
     image: caddy:2.8.4-alpine

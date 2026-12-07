@@ -1,8 +1,9 @@
 # Kokal CRM
 
 Outreach CRM: upload a CSV or Excel sheet of leads, have them cleaned up and grouped by company, and email
-any contact, company, list or your whole database in one click through your own SMTP mailbox. Kokal then reads
-your inbox over IMAP and labels every email automatically: **replied, opened, clicked, ignored, opened with no reply,
+any contact, company, list or your whole database in one click. Kokal is its own mail server: it sends from
+sending subdomains of your domain, receives every reply and bounce in one built-in reply inbox (or reads a mailbox
+over IMAP), and labels every email automatically: **replied, opened, clicked, ignored, opened with no reply,
 out of office, left the company, bounced, blocked, unsubscribed**.
 
 ## What it does
@@ -16,7 +17,7 @@ out of office, left the company, bounced, blocked, unsubscribed**.
 | **Safe sending** | Emails go through a queue with per-account **per-minute and daily limits**. Bounced, blocked and unsubscribed addresses are suppressed automatically. A template is never sent twice to the same person. Transient SMTP errors are retried. |
 | **Personalisation** | `{{first_name}}`, `{{company}}`, `{{title}}`… plus any imported column. `{{first_name\|there}}` gives a fallback. |
 | **Tracking** | Open pixel, click tracking (redirects only to links that were in the email), an unsubscribe link, and the one-click `List-Unsubscribe` headers that Gmail and Yahoo require. |
-| **Reply detection (IMAP)** | Every 2 minutes Kokal reads the inbox and matches each message to the email it answers, using the `Message-ID` and `In-Reply-To` headers or the bounce report. It then classifies the message: |
+| **Reply detection** | Replies arrive at Kokal's own reply inbox (or, for a mailbox you connect by hand, Kokal reads it over IMAP every 2 minutes). Kokal matches each message to the email it answers, using the `Message-ID` and `In-Reply-To` headers or the bounce report. It then classifies the message: |
 | | • **Reply**, with positive or negative sentiment. The contact is set to *Interested* or *Not interested* and any pending follow-ups are cancelled. |
 | | • **Out of office**: Kokal reads the **return date** ("back on Monday 15th", "until Dec 18", "from 1 to 10 Jan") and **schedules a follow-up for the day after the person returns**, sent as a reply in the same thread. |
 | | • **Alternate contact** ("for urgent matters contact Jane Doe, jane@acme.com"): Jane is **added to the same company profile** and emailed. `{{referred_by_name}}` lets your template say who referred you. |
@@ -26,7 +27,8 @@ out of office, left the company, bounced, blocked, unsubscribed**.
 | **Sending speed** | Each mailbox has its own speed settings: a random gap between emails, a sending window (hours, days, time zone), a daily maximum, a **warm-up** ramp, and **hourly caps per recipient provider** (Microsoft, Google, other), found with an MX lookup. The **Outlook-safe** preset is the default. If Outlook or Gmail throttles (`4.7.500`, `S3150`, `5.7.708`, quota errors), the mailbox **pauses itself** and the email stays queued. A high bounce rate pauses it too. The form shows warnings and how long 1,000 emails would take. |
 | **Mailbox rotation** | "Rotate across all outreach mailboxes" spreads a send over every mailbox, keeping each recipient company on the same one. With *Protect main domain* on, mailboxes on your main domain are never used for outreach. |
 | **Domains** | Suggests outreach **subdomains** (`hello.yourco.com`) and **lookalike domains** (`getyourco.com`, with an availability check). Kokal generates the SPF, DKIM, DMARC, MX and tracking records for Microsoft 365, Google Workspace or any SMTP server. It creates the DKIM key itself for SMTP, checks DNS and domain blocklists, gives each domain a health score, and can create the records in Cloudflare with one click. |
-| **SMTP + IMAP** | Each mailbox has SMTP for sending and IMAP for reading replies. The IMAP host is filled in from the provider, the same login can be reused, and **Test SMTP + IMAP now** checks both before you save. |
+| **Built-in mail server** | Senders created in Email setup need no login: Kokal delivers directly and receives replies itself. |
+| **SMTP + IMAP (optional)** | A mailbox added by hand has SMTP for sending and IMAP for reading replies. The IMAP host is filled in from the provider, the same login can be reused, and **Test SMTP + IMAP now** checks both before you save. |
 | **Team & account managers** | Converting a lead is a **manual** step. Press **Convert to active account** on the company page, or on a customer's contact page, and pick the account manager there or later on the Team tab. Nothing is assigned automatically. From that moment Kokal **never emails that company again**: anything queued to its contacts is cancelled, new sends skip them, and a check at send time cancels anything that slips through. The company and contact pages switch to **Email in Outlook** buttons instead. The Team tab shows each manager's accounts against a target, the accounts waiting for a manager, and assignment history. An optional handover note goes to the manager only. |
 | **Time-based labels** | After *N* days an email that was never opened becomes **Ignored**, and one that was opened but never answered becomes **Opened, no reply**. You can change *N* in Settings. |
 | **Dashboard** | Open, reply and bounce rates, where every email stands, a 30-day chart, and the latest responses. |
@@ -38,7 +40,7 @@ out of office, left the company, bounced, blocked, unsubscribed**.
 * **Open tracking is approximate.** Apple Mail Privacy Protection and some corporate scanners load images automatically.
   Kokal flags opens that happen within seconds of sending as bot opens, but some false opens will remain. Replies and clicks are reliable signals.
 * Open and click tracking only work if `PUBLIC_URL` is a public address that recipients' mail clients can reach.
-* Reply, auto-reply and bounce detection need IMAP access to the mailbox you send from.
+* Reply, auto-reply and bounce detection need either the built-in reply inbox (port 25 reachable) or IMAP access to the mailbox you send from.
 
 ## Going live
 
@@ -54,8 +56,7 @@ cp .env.example .env        # set ADMIN_PASSWORD and PUBLIC_URL
 npm start                   # http://localhost:3000
 ```
 
-1. **Settings → Add account**: choose Gmail, Outlook, Zoho or custom, then enter the SMTP and IMAP details and click **Test**.
-   *Gmail/Workspace*: use an [App Password](https://myaccount.google.com/apppasswords). *Microsoft 365*: SMTP AUTH must be enabled for the mailbox.
+1. **Email setup**: type your main domain, add the DNS records it lists, press **Check everything** (see below). Or add an SMTP mailbox by hand in **Settings → Add account**.
 2. **Templates → New template**.
 3. **Import**: drop your file, check the column mapping, and optionally tick *Email the contacts as soon as they're saved*.
 4. Or open **Contacts** and click **Send to all**, or open a **List** and click **Send to whole list**.
@@ -106,11 +107,14 @@ src/
   import/              spreadsheet parsing, column detection, dedupe/enrich, company grouping
   mail/
     render.js          template variables, tracking links, unsubscribe footer
-    sender.js          SMTP via nodemailer
+    sender.js          builds and sends each email (DKIM, Reply-To, bounce address)
+    direct.js          Kokal's own outgoing mail server: MX lookup, delivery on port 25
+    receive.js         the reply inbox: files replies and bounces, forwards human replies
+    inbound-server.js  receive-only SMTP server for the reply domain
     queue.js           one-click enqueue, rotation, paced sending worker
     pacing.js          speed presets, send windows, warm-up, provider caps, throttle detection
     mx.js              recipient provider lookup (MX, cached)
-    inbox.js           IMAP polling, matching replies to sent emails, automatic follow-up actions
+    inbox.js           IMAP polling (hand-added mailboxes), matching replies to sent emails, automatic follow-up actions
     classify.js        reply / auto-reply / out-of-office / left-company / bounce / blocked / unsubscribe detection
     lifecycle.js       outreach labels and contact status
   team.js              manual lead → active account conversion, account-manager assignment, CRM email block, handover note
@@ -127,11 +131,15 @@ testbench/             in-browser test bench (build with npm run build:testbench
 
 ## Email setup in one step
 
-Open **Email setup**, type your main domain (e.g. `kokallogistics.com`) and pick who hosts your email. Kokal:
+Kokal is its own mail server: no mailboxes to create, no SMTP passwords. Open **Email setup** and type your main domain (e.g. `kokallogistics.com`). Kokal:
 
-1. picks 2–6 sending subdomains (`go.`, `hi.`, …) and lists every DNS record for them (SPF, DKIM, DMARC, MX), with the host names your DNS editor asks for and a "Copy all records" button;
-2. after you create one mailbox per subdomain (same password for all), connects them with one password: SMTP and IMAP servers come from the provider;
-3. optionally connects your main-domain mailbox, used only to send your manual replies.
+1. picks 2–6 sending subdomains (`go.`, `hi.`, …) and creates a sender on each (`hello@go.kokallogistics.com`);
+2. lists every DNS record, with the host names your DNS editor asks for and a "Copy all records" button: SPF, DKIM, DMARC and MX for each subdomain, plus `mail.` (A, and the reverse DNS to set at the VPS) and `reply.` (MX, SPF, DKIM, DMARC). Nothing on the main domain itself changes, so Outlook / Microsoft 365 keeps working as it is;
+3. checks the records, reverse DNS, outgoing port 25 and IP blocklists, and sends a test email.
+
+**Sending.** Each email goes straight from the server to the recipient's mail server (MX lookup, port 25, STARTTLS when offered), DKIM-signed for its subdomain. The bounce address is `bounce+<id>@reply.<domain>`, so every bounce is tied to the exact email.
+
+**One reply inbox.** Every email has the same Reply-To, `replies@reply.<domain>`. That domain's MX is Kokal, which receives the replies and bounces itself on port 25 (`INBOUND_SMTP_PORT`, mapped by the deploy kit; it accepts mail only for its own domains and never relays). Human replies can also be forwarded to your Outlook address, with Reply-To set to the prospect. Optionally connect your main mailbox to answer from inside Kokal.
 
 **The main domain never sends outreach.** Mailboxes on it are refused for campaigns, and anything queued on one is moved to a subdomain. Sending rotates across the subdomains by default: each new company goes to the mailbox with the most room left today (warm-up aware), and everyone at one company hears from the same sender.
 

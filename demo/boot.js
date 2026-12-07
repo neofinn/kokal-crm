@@ -2,7 +2,7 @@
 // start the in-browser Kokal server, then load the real UI.
 import initSqlJs from 'sql.js/dist/sql-wasm-browser.js';
 
-const KEY = 'kokal-demo-v2';
+const KEY = 'kokal-demo-v3';
 const idb = (() => {
   const open = () => new Promise((res, rej) => { const r = indexedDB.open('kokal-demo', 1); r.onupgradeneeded = () => r.result.createObjectStore('kv'); r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); });
   const tx = async (mode, fn) => { const d = await open(); return new Promise((res, rej) => { const t = d.transaction('kv', mode); const q = fn(t.objectStore('kv')); t.oncomplete = () => res(q?.result); t.onerror = () => rej(t.error); }); };

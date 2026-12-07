@@ -1,7 +1,8 @@
 # Going live on kokallogistics.com (Hostinger)
 
-Kokal needs an always-on server: it sends through SMTP, reads replies over IMAP every 2 minutes, and serves the
-open-tracking pixel, click links and unsubscribe pages. A Hostinger **VPS** (KVM 1 is enough) is the simplest home.
+Kokal needs an always-on server: it is its own mail server (it sends every email itself and receives the replies
+and bounces), and it serves the open-tracking pixel, click links and unsubscribe pages. A Hostinger **VPS**
+(KVM 1 is enough) is the simplest home: unlike Hostinger's web and cloud hosting, a VPS may use port 25.
 The CRM will live at **https://crm.kokallogistics.com**.
 
 ## 1. Server (about 10 minutes)
@@ -31,32 +32,42 @@ The CRM will live at **https://crm.kokallogistics.com**.
 Update later with `git pull && cd deploy && docker compose up -d --build`. Data lives in the `kokal-data` Docker
 volume. Back it up with `docker compose cp kokal:/app/data ./backup`.
 
-## 2. Mailboxes for outreach
+## 2. Email (no mailboxes to create)
 
-Keep cold email **off `kokallogistics.com` itself**: that is where your invoices and customer email live.
-If outreach from it gets marked as spam, that everyday email starts landing in junk too.
+Your main email stays on Microsoft 365 / Outlook, and its DNS records stay as they are. Kokal never sends
+outreach from `kokallogistics.com` itself.
 
-* **Best:** register one or two lookalike domains in Hostinger (Kokal → **Domains → Suggest sending domains**
-  checks which are free, e.g. `getkokallogistics.com`, `kokallogisticshq.com`). Point their website at your main
-  site, and add **Hostinger Email** with 2–3 mailboxes each (`alex@`, `sam@`…).
-* **Or** a subdomain such as `outreach.kokallogistics.com`, if your email plan lets you add it as its own email domain.
+1. In Kokal open **Email setup**, type `kokallogistics.com`, choose how many sending subdomains you want (3 is a
+   good start) and, if you like, the Outlook address replies should be forwarded to.
+2. Kokal lists every DNS record. **Add** them where `kokallogistics.com`'s DNS is hosted; don't change the
+   records already there. They are all on new names:
 
-Domains that use Hostinger nameservers get their MX, SPF and DKIM records automatically. In Kokal, open
-**Domains → Add a sending domain**, choose **Hostinger Email**, and press **Check DNS**: it verifies SPF, the three
-`hostingermail-a/b/c` DKIM records, MX and DMARC, and checks the domain against spam blocklists. Add the DMARC TXT
-record it shows (start with `p=none`).
+   | Name | What it is |
+   |---|---|
+   | `mail` (A) | this server, as a mail server |
+   | `reply` (MX, SPF, DKIM, DMARC) | the one reply inbox: every email says Reply-To `replies@reply.kokallogistics.com` |
+   | each sending subdomain (SPF, DKIM, DMARC, MX) | where outreach is sent from |
 
-Then in **Settings → Add account** choose **Hostinger Email**. Kokal fills in `smtp.hostinger.com:465` and
-`imap.hostinger.com:993`; enter the mailbox address and password, and press **Test SMTP + IMAP now**.
+3. In hPanel → **VPS → Settings → Reverse DNS (PTR)**, set the server IP's name to `mail.kokallogistics.com`.
+   Outlook and Gmail reject or junk mail from servers without it.
+4. Back in Kokal press **Check everything**: it checks every record, reverse DNS, outgoing port 25 and whether the
+   server's IP is on a spam blocklist. Then **Send test email** to your own Gmail or Outlook and reply to it: the
+   reply should appear in Kokal's **Inbox**.
+
+How replies reach you: everything sent to `reply.kokallogistics.com` arrives at this server on port 25
+(the deploy kit maps it). Kokal files each reply, bounce and out-of-office under the email it answers, flags
+questions as **Needs reply**, and forwards human replies to your Outlook address if you gave one. Press
+**Reply** in Outlook and you answer the prospect directly from your main mailbox.
 
 ## 3. Sending safely
 
-* New mailboxes: keep the **Outlook-safe** speed preset with warm-up on (it starts at 10 a day, adds 5 a day, and
-  stops at 120 per mailbox). Hostinger also enforces its own per-plan sending limits; Kokal pauses a mailbox if
-  the server starts refusing.
+* A new server IP and new subdomains have no reputation yet. Every sender starts at 10 emails a day, adds 5 a day
+  and stops at 120, inside office hours. Keep it that way for the first weeks; Kokal pauses a subdomain if
+  receiving servers start refusing it.
+* Check **Email setup** now and then: a blocklisted IP or a missing reverse DNS hurts every subdomain at once.
 * Fill in **Settings → Your company name** and **Postal address**: they go in the email footer, which anti-spam laws
   (CAN-SPAM, GDPR/PECR) require.
-* Use **Rotate across all outreach mailboxes** when sending to a whole list.
+* Leave the sender on **All sending subdomains, spread evenly** (the default).
 
 ## Not on a VPS?
 

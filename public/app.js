@@ -1058,96 +1058,120 @@ async function renderSetup() {
   const ov = await GET('/setup');
   const tz = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
   const hasDomains = ov.subdomains.length > 0;
-  const connected = ov.subdomains.filter((d) => d.account).length;
+  const srv = ov.server;
+  const ck = srv.check;
+  const checkOf = (d) => Object.fromEntries((d?.last_check?.checks || []).map((c) => [`${c.type}:${c.name}`, c]));
+  const srvChk = checkOf({ last_check: srv.last_check });
+  if (ck?.ptr) srvChk[`PTR:${srv.ip}`] = { status: ck.ptr.ok ? 'ok' : ck.ptr.found.length ? 'different' : 'missing' };
   const recRow = (r, c) => `<tr><td>${r.type}</td><td><code>${esc(r.host)}</code><div class="sub">${esc(r.name)}</div></td>
     <td class="small" style="max-width:420px"><code style="overflow-wrap:anywhere">${r.priority != null ? `${r.priority} ` : ''}${esc(r.value)}</code><div class="sub">${esc(r.purpose)}</div></td>
     <td>${c ? `<span class="badge ${c.status === 'ok' ? 'b-replied' : 'b-bounced'}">${STATUS_TEXT[c.status]}</span>` : '<span class="muted small">not checked</span>'}</td>
-    <td><button class="btn sm" data-action="copy" data-v="${esc(r.value)}">Copy</button></td></tr>`;
+    <td>${r.panel ? '' : `<button class="btn sm" data-action="copy" data-v="${esc(r.value)}">Copy</button>`}</td></tr>`;
+  const recTable = (recs, chk) => `<div class="table-wrap"><table><thead><tr><th>Type</th><th>Host</th><th>Value</th><th>Status</th><th></th></tr></thead><tbody>
+    ${recs.map((r) => recRow(r, chk[`${r.type}:${r.name}`])).join('')}</tbody></table></div>`;
+  const allOk = (recs, chk) => recs.length && recs.every((r) => chk[`${r.type}:${r.name}`]?.status === 'ok');
+  const state = (ok, bad, text) => `<span class="badge ${ok ? 'b-replied' : bad ? 'b-bounced' : ''}">${esc(text)}</span>`;
+  const sending = ov.subdomains.filter((d) => d.account);
+
   view.innerHTML = `<div class="head"><h1>Email setup</h1><span class="muted">your main domain in, every setting out</span></div>
-    <div class="notice lock">Kokal never sends outreach from <b>${esc(ov.main_domain || 'your main domain')}</b>. It sends from ${hasDomains ? ov.subdomains.length : 'a few'} sending subdomains and spreads the emails evenly across them, so no subdomain gets overheated and your main email stays clean. Replies that need you come to the Inbox, and you answer them from your main domain.</div>
+    <div class="notice lock">Kokal has its own mail server. It sends from ${hasDomains ? ov.subdomains.length : 'a few'} sending subdomains, spread evenly so none gets overheated, and never from <b>${esc(ov.main_domain || 'your main domain')}</b>. Your Outlook mail on ${esc(ov.main_domain || 'the main domain')} and its DNS records stay as they are. Every email has the same reply address, <b>${esc(srv.reply_to || 'replies@reply.your-domain')}</b>, so all replies and bounces come back to one inbox, here in Kokal.</div>
 
     <div class="card setup-step"><h2><span class="step-n">1</span>Your domain</h2>
       <form class="form" id="s1"><div class="row">
         <label>Main domain<input name="main_domain" required value="${esc(ov.main_domain)}" placeholder="kokallogistics.com" autocapitalize="off" spellcheck="false"></label>
-        <label>Your email is hosted by<select name="provider">${Object.entries(ov.providers).map(([k, v]) => `<option value="${k}" ${ov.provider === k ? 'selected' : ''}>${esc(v)}</option>`).join('')}</select></label>
-      </div><div class="row">
         <label>Sending subdomains<select name="count">${[2, 3, 4, 5, 6].map((n) => `<option ${Math.max(ov.subdomains.length, 3) === n ? 'selected' : ''}>${n}</option>`).join('')}</select></label>
+      </div><div class="row">
         <label>Sender name (what people see)<input name="sender_name" value="${esc(ov.sender_name)}" placeholder="Kokal Logistics"></label>
+        <label>Forward replies to (optional)<input name="forward_to" type="email" value="${esc(srv.forward_to)}" placeholder="you@${esc(ov.main_domain || 'kokallogistics.com')}"></label>
       </div>
+      <details class="sd"><summary class="small muted">More options</summary><div class="row">
+        <label>Sender address before @<input name="mailbox_name" value="${esc(ov.mailbox_name)}"></label>
+        <label>Server IP <span class="muted small">(found automatically)</span><input name="server_ip" value="${esc(srv.ip)}" placeholder="72.61.10.20" inputmode="decimal"></label>
+      </div></details>
       <div><button class="btn primary">${hasDomains ? 'Update' : 'Show my DNS settings'}</button></div></form>
-      <p class="small muted">Each subdomain warms up on its own: about 10 emails a day at first, rising to 120 a day, inside office hours. More subdomains means more email per day without pushing any one of them.</p>
+      <p class="small muted">No mailboxes to create and no passwords. Each subdomain warms up on its own: about 10 emails a day at first, rising to 120 a day, inside office hours.</p>
     </div>
 
-    ${hasDomains ? `<div class="card setup-step"><h2><span class="step-n">2</span>Add the sending subdomains and their DNS records</h2>
-      <ol class="steps">${ov.steps.map((t) => `<li>${esc(t)}</li>`).join('')}</ol>
-      <div class="toolbar"><button class="btn" data-action="copy" data-v="${esc(ov.dns_text)}">Copy all records</button><button class="btn" id="s-check">Check DNS and mailboxes</button><span class="small muted" id="s-check-out"></span></div>
+    ${hasDomains ? `<div class="card setup-step"><h2><span class="step-n">2</span>Add these DNS records</h2>
+      <ol class="steps">
+        <li>Open the DNS editor for <b>${esc(ov.main_domain)}</b> (wherever its nameservers point: Hostinger, Microsoft, or another host).</li>
+        <li><b>Add</b> the records below. Don't edit or delete any record that's already there: those run your Outlook mail.</li>
+        <li>In Hostinger hPanel, open your VPS → Settings → <b>Reverse DNS (PTR)</b> and set it to <code>${esc(srv.mail_host)}</code>.</li>
+      </ol>
+      <div class="toolbar"><button class="btn" data-action="copy" data-v="${esc(ov.dns_text)}">Copy all records</button><button class="btn" id="s-check">Check everything</button><span class="small muted" id="s-check-out"></span></div>
+      <details class="sd" ${allOk(srv.records, srvChk) ? '' : 'open'}><summary class="sd-head"><b>Mail server and reply inbox</b> ${allOk(srv.records, srvChk) ? '<span class="badge b-replied">all records found</span>' : ''}<span class="muted small">${esc(srv.mail_host)} · ${esc(srv.ip || 'IP not known yet')}</span></summary>
+        ${srv.ip ? '' : '<p class="err small">Kokal couldn\'t find this server\'s IP. Enter it under “More options” in step 1 (Hostinger hPanel → VPS → Overview).</p>'}
+        ${recTable(srv.records, srvChk)}</details>
       ${ov.subdomains.map((d) => {
-    const chk = Object.fromEntries((d.last_check?.checks || []).map((c) => [`${c.type}:${c.name}`, c]));
-    const allOk = d.records.every((r) => chk[`${r.type}:${r.name}`]?.status === 'ok');
-    return `<details class="sd" ${allOk ? '' : 'open'}><summary class="sd-head"><b>${esc(d.domain)}</b> ${allOk ? '<span class="badge b-replied">all records found</span>' : d.health != null ? healthBadge(d.health) : ''}<span class="muted small">mailbox ${esc(d.mailbox)}</span></summary>
-        <div class="table-wrap"><table><thead><tr><th>Type</th><th>Host</th><th>Value</th><th>Status</th><th></th></tr></thead><tbody>
-        ${d.records.map((r) => recRow(r, chk[`${r.type}:${r.name}`])).join('')}</tbody></table></div></details>`;
+    const chk = checkOf(d);
+    const ok = allOk(d.records, chk);
+    return `<details class="sd" ${ok ? '' : 'open'}><summary class="sd-head"><b>${esc(d.domain)}</b> ${ok ? '<span class="badge b-replied">all records found</span>' : d.health != null ? healthBadge(d.health) : ''}<span class="muted small">sends as ${esc(d.mailbox)}</span></summary>
+        ${recTable(d.records, chk)}</details>`;
   }).join('')}
       <p class="small muted">“Host” is what your DNS editor asks for (relative to ${esc(ov.main_domain)}). DNS changes usually show within an hour.</p>
     </div>
 
-    <div class="card setup-step"><h2><span class="step-n">3</span>Connect the mailboxes</h2>
-      <p>Create ${ov.subdomains.length === 1 ? 'this mailbox' : `these ${ov.subdomains.length} mailboxes`} with your email provider, all with the same password:</p>
-      <ul class="mailbox-list">${ov.subdomains.map((d) => `<li><code>${esc(d.mailbox)}</code> ${d.account ? '<span class="badge b-replied">connected</span>' : '<span class="badge">not connected</span>'}</li>`).join('')}</ul>
-      <form class="form" id="s3" autocomplete="off">
-        <div class="row">
-          <label>Mailbox password${connected ? ' (leave empty to keep it)' : ''}<input name="password" type="password" autocomplete="new-password" ${connected === ov.subdomains.length ? '' : connected ? '' : 'required'}></label>
-          <label>Mailbox name<input name="mailbox_name" value="${esc((ov.subdomains[0]?.mailbox || 'hello@').split('@')[0])}" ${connected ? 'disabled' : ''}></label>
-        </div>
-        <h3>Your main mailbox, for answering replies <span class="muted small">(optional)</span></h3>
-        <p class="small muted">Used only when you press <b>Send reply</b> in the Inbox. Never for outreach, and Kokal doesn't read it. Skip it if you'll always answer in Outlook.</p>
-        <div class="row">
-          <label>Email on ${esc(ov.main_domain)}<input name="main_email" type="email" value="${esc(ov.main_mailbox?.email || '')}" placeholder="you@${esc(ov.main_domain)}"></label>
-          <label>Its password${ov.main_mailbox ? ' (leave empty to keep it)' : ''}<input name="main_password" type="password" autocomplete="new-password"></label>
-        </div>
-        <div><button class="btn primary">${connected ? 'Save and test' : 'Connect and test'}</button></div>
-      </form>
-      <div id="s3-out"></div>
+    <div class="card setup-step"><h2><span class="step-n">3</span>Check the server and send a test</h2>
+      <div class="table-wrap"><table><tbody>
+        <tr><td>Outgoing port 25</td><td>${!ck ? state(false, false, 'not checked') : ck.port25 === 'ok' ? state(true, false, 'open') : state(false, true, ck.port25 === 'blocked' ? 'blocked' : 'error')}</td>
+          <td class="small muted">${ck?.port25 && ck.port25 !== 'ok' ? (ck.port25 === 'blocked' ? 'This server can\'t reach other mail servers. Open outgoing port 25 in the VPS firewall (Hostinger VPS allows it).' : esc(ck.port25)) : 'Kokal hands each email straight to the recipient\'s mail server.'}</td></tr>
+        <tr><td>Reverse DNS</td><td>${!ck?.ptr ? state(false, false, 'not checked') : ck.ptr.ok ? state(true, false, 'OK') : state(false, true, ck.ptr.found[0] || 'not set')}</td>
+          <td class="small muted">Must be <code>${esc(srv.mail_host)}</code>. Outlook and Gmail reject or junk mail from servers without it.</td></tr>
+        <tr><td>IP blocklists</td><td>${!ck?.blocklists ? state(false, false, 'not checked') : ck.blocklists.length ? state(false, true, `listed on ${ck.blocklists.length}`) : state(true, false, 'clean')}</td>
+          <td class="small muted">${ck?.blocklists?.length ? `Listed on ${esc(ck.blocklists.join(', '))}. Ask for delisting on each site before sending.` : 'A listed IP gets mail rejected no matter how good the domain is.'}</td></tr>
+        <tr><td>Reply inbox</td><td>${srv.inbound_port ? state(true, false, 'listening') : state(false, true, 'off')}</td>
+          <td class="small muted">${srv.inbound_port ? `Receives mail for ${esc(srv.reply_domain)} on port 25.` : 'Start Kokal with the deploy kit (it maps port 25) so replies and bounces can arrive.'}</td></tr>
+      </tbody></table></div>
+      <form class="form" id="s-test" style="margin-top:14px"><div class="row">
+        <label>Send a test to<input name="to" type="email" required placeholder="you@gmail.com"></label>
+        <label>From<select name="account_id">${sending.map((d) => `<option value="${d.account.id}">${esc(d.mailbox)}</option>`).join('')}</select></label>
+      </div><div><button class="btn primary" ${sending.length ? '' : 'disabled'}>Send test email</button></div></form>
+      <div id="s-test-out" class="small"></div>
+      <details class="sd"><summary class="small muted">Answer replies from inside Kokal (optional)</summary>
+        <p class="small muted">Without this, the Inbox opens each reply in Outlook for you. To press <b>Send reply</b> in Kokal instead, connect your main mailbox. It's used only for those replies and never read. Microsoft 365 turns off password sign-in for SMTP by default from the end of December 2026; your admin can turn it back on for this mailbox.</p>
+        <form class="form" id="s-main" autocomplete="off"><div class="row">
+          <label>Email on ${esc(ov.main_domain)}<input name="email" type="email" value="${esc(ov.main_mailbox?.email || '')}" placeholder="you@${esc(ov.main_domain)}"></label>
+          <label>Password${ov.main_mailbox ? ' (leave empty to keep it)' : ''}<input name="password" type="password" autocomplete="new-password"></label>
+          <label>Hosted by<select name="provider">${Object.entries(ov.main_providers).map(([k, v]) => `<option value="${k}">${esc(v)}</option>`).join('')}</select></label>
+        </div><div><button class="btn">Connect and test</button></div></form>
+        <div id="s-main-out" class="small"></div></details>
     </div>` : ''}
 
-    ${connected ? `<div class="card"><h2>Sending today</h2><div class="table-wrap"><table><thead><tr><th>Subdomain mailbox</th><th>DNS</th><th>Sent today</th><th>Queued</th><th>Status</th></tr></thead><tbody>
-      ${ov.subdomains.filter((d) => d.account).map((d) => `<tr><td><b>${esc(d.mailbox)}</b></td><td>${healthBadge(d.health)}</td>
+    ${sending.length ? `<div class="card"><h2>Sending today</h2><div class="table-wrap"><table><thead><tr><th>Sender</th><th>DNS</th><th>Sent today</th><th>Queued</th><th>Status</th></tr></thead><tbody>
+      ${sending.map((d) => `<tr><td><b>${esc(d.mailbox)}</b></td><td>${healthBadge(d.health)}</td>
         <td>${d.account.sent_today} of ${d.account.allowance}<div class="load"><span style="width:${Math.min(100, (d.account.sent_today / Math.max(1, d.account.allowance)) * 100)}%;background:var(--accent)"></span></div></td>
         <td>${d.account.queued}</td>
-        <td class="small">${d.account.paused ? `<span class="badge b-bounced">paused</span> ${esc(d.account.pause_reason || '')}` : d.account.imap_error ? `<span class="err">Can't read replies: ${esc(d.account.imap_error)}</span>` : '<span class="badge b-replied">ready</span>'}</td></tr>`).join('')}
-      </tbody></table></div>${ov.main_mailbox ? `<p class="small">Manual replies go out from <b>${esc(ov.main_mailbox.email)}</b>.</p>` : ''}</div>` : ''}`;
+        <td class="small">${d.account.paused ? `<span class="badge b-bounced">paused</span> ${esc(d.account.pause_reason || '')}` : '<span class="badge b-replied">ready</span>'}</td></tr>`).join('')}
+      </tbody></table></div><p class="small">Replies go to <b>${esc(srv.reply_to)}</b>${srv.forward_to ? ` and are forwarded to <b>${esc(srv.forward_to)}</b>` : ''}.${ov.main_mailbox ? ` Manual replies from Kokal go out from <b>${esc(ov.main_mailbox.email)}</b>.` : ''}</p></div>` : ''}`;
 
   $('#s1').addEventListener('submit', (e) => run(async () => {
     e.preventDefault();
-    await api('POST', '/setup/domains', Object.fromEntries(new FormData(e.target)));
+    const b = Object.fromEntries(new FormData(e.target));
+    b.timezone = tz;
+    await api('POST', '/setup/domains', b);
     toast('DNS settings ready'); cache.accounts = null; route();
   }));
-  const showTests = (tests, el) => {
-    el.innerHTML = `<div class="table-wrap" style="margin-top:12px"><table><thead><tr><th>Mailbox</th><th>Sending</th><th>Reading replies</th></tr></thead><tbody>
-      ${Object.entries(tests).map(([email, t]) => `<tr><td>${esc(email)}</td><td class="${t.smtp === 'ok' ? 'ok' : 'err'} small">${t.smtp === 'ok' ? 'Connected' : esc(t.smtp)}</td>
-      <td class="${t.imap === 'ok' ? 'ok' : /^not used/.test(t.imap) ? 'muted' : 'err'} small">${t.imap === 'ok' ? 'Connected' : esc(t.imap)}</td></tr>`).join('')}</tbody></table></div>
-      ${Object.values(tests).some((t) => t.smtp !== 'ok') ? '<p class="small muted">"Authentication failed" means the mailbox doesn\'t exist yet or the password is different. Create the mailboxes in step 2, then try again.</p>' : ''}`;
-  };
-  $('#s3')?.addEventListener('submit', (e) => run(async () => {
+  $('#s-check')?.addEventListener('click', () => run(async () => {
+    $('#s-check').disabled = true; $('#s-check-out').textContent = 'Checking DNS, reverse DNS, blocklists and port 25…';
+    await api('POST', '/setup/check');
+    await route();
+  }));
+  $('#s-test')?.addEventListener('submit', (e) => run(async () => {
+    e.preventDefault();
+    const btn = e.target.querySelector('button');
+    btn.disabled = true; $('#s-test-out').textContent = 'Sending…';
+    try {
+      const r = await api('POST', '/setup/test', Object.fromEntries(new FormData(e.target)));
+      $('#s-test-out').innerHTML = `<span class="ok">Delivered to ${esc(r.mx || 'their mail server')}</span> from ${esc(r.from)}. Check the inbox (and junk folder) of ${esc(r.to)}, then reply to it: the reply shows up in Kokal's Inbox.`;
+    } catch (err) { $('#s-test-out').innerHTML = `<span class="err">${esc(err.message)}</span>`; } finally { btn.disabled = false; }
+  }));
+  $('#s-main')?.addEventListener('submit', (e) => run(async () => {
     e.preventDefault();
     const b = Object.fromEntries(new FormData(e.target));
     b.timezone = tz;
-    const btn = e.target.querySelector('button.primary');
-    btn.disabled = true; btn.textContent = 'Connecting…';
-    try {
-      const r = await api('POST', '/setup/mailboxes', b);
-      cache.accounts = null;
-      const ok = Object.values(r.tests).filter((t) => t.smtp === 'ok').length;
-      toast(`${ok} of ${Object.keys(r.tests).length} mailboxes connected`, ok < Object.keys(r.tests).length);
-      await route();
-      showTests(r.tests, $('#s3-out'));
-    } finally { btn.disabled = false; }
-  }));
-  $('#s-check')?.addEventListener('click', () => run(async () => {
-    $('#s-check').disabled = true; $('#s-check-out').textContent = 'Checking DNS and logging in to each mailbox…';
-    const r = await api('POST', '/setup/check');
-    await route();
-    if ($('#s3-out')) showTests(r.tests, $('#s3-out'));
+    const r = await api('POST', '/setup/main-mailbox', b);
+    cache.accounts = null;
+    $('#s-main-out').innerHTML = r.test.smtp === 'ok' ? '<span class="ok">Connected. Send reply in the Inbox now sends from this mailbox.</span>' : `<span class="err">${esc(r.test.smtp)}</span>`;
   }));
 }
 
@@ -1164,13 +1188,13 @@ async function renderSettings() {
   const [accs, s, sup, tpls] = await Promise.all([accounts(true), GET('/settings'), GET('/suppressions'), templates(true)]);
   view.innerHTML = `<div class="head"><h1>Settings</h1></div>
     <div class="card"><div class="head"><h2 style="margin:0">Mailboxes</h2><div class="spacer"></div><a class="btn primary" href="#/setup">Email setup</a><button class="btn" id="add-acc">Add one by hand</button></div>
-      <p class="small muted">Set up and connect mailboxes in <a href="#/setup">Email setup</a>: one password, no server names. Edit a mailbox here only to change its speed, hours or signature.</p>
+      <p class="small muted">Senders are created in <a href="#/setup">Email setup</a> from your main domain: no passwords, no server names. Edit one here only to change its speed, hours or signature.</p>
       ${accs.filter((a) => a.paused).map((a) => `<div class="notice"><b>${esc(a.from_email)} is paused</b> until ${fmtDate(a.paused_until)}: ${esc(a.pause_reason || '')}
         <button class="link" data-action="resume-acc" data-id="${a.id}">Resume now</button></div>`).join('')}
       ${accs.length ? `<div class="table-wrap"><table><thead><tr><th>Account</th><th>SMTP</th><th>Inbox (IMAP)</th><th>Speed</th><th></th></tr></thead><tbody>
-      ${accs.map((a) => `<tr><td><b>${esc(a.from_name || a.name)}</b><div class="sub">${esc(a.from_email)}</div>${a.main ? '<span class="badge b-lead">Main domain · your replies only</span>' : '<span class="badge b-active">Outreach</span>'}${a.active ? '' : ' <span class="badge">inactive</span>'}${a.paused ? ' <span class="badge b-bounced">paused</span>' : ''}</td>
-        <td class="small">${esc(a.smtp_host)}:${a.smtp_port}</td>
-        <td class="small">${a.imap_host ? `${esc(a.imap_host)}<div class="sub">${a.imap_error ? `<span class="err">${esc(a.imap_error)}</span>` : a.imap_last_check ? `checked ${fmtDate(a.imap_last_check)}` : 'not checked yet'}</div>` : '<span class="err">not set — no reply detection</span>'}</td>
+      ${accs.map((a) => `<tr><td><b>${esc(a.from_name || a.name)}</b><div class="sub">${esc(a.from_email)}</div>${a.main ? '<span class="badge b-lead">Main domain · your replies only</span>' : a.inbox ? '<span class="badge b-replied">Reply inbox</span>' : '<span class="badge b-active">Outreach</span>'}${a.active ? '' : ' <span class="badge">inactive</span>'}${a.paused ? ' <span class="badge b-bounced">paused</span>' : ''}</td>
+        <td class="small">${a.direct || a.inbox ? 'Kokal mail server' : `${esc(a.smtp_host)}:${a.smtp_port}`}</td>
+        <td class="small">${a.imap_host ? `${esc(a.imap_host)}<div class="sub">${a.imap_error ? `<span class="err">${esc(a.imap_error)}</span>` : a.imap_last_check ? `checked ${fmtDate(a.imap_last_check)}` : 'not checked yet'}</div>` : a.direct || a.inbox ? '<span class="sub">Kokal reply inbox</span>' : a.main ? '<span class="sub">not read</span>' : '<span class="err">not set — no reply detection</span>'}</td>
         <td class="small">${a.min_delay_sec}–${a.max_delay_sec}s gaps · ${a.allowance_today}/day today${Number(a.warmup_enabled) && a.allowance_today < a.daily_limit ? ` (warming up to ${a.daily_limit})` : ''}
           <div class="sub">${esc(a.window_start)}–${esc(a.window_end)} ${esc(a.timezone)}</div>${a.warnings.length ? `<div class="sub err">${a.warnings.length} speed warning${a.warnings.length > 1 ? 's' : ''}</div>` : ''}</td>
         <td class="nowrap" style="text-align:right"><button class="btn sm" data-action="test-acc" data-id="${a.id}">Test</button>

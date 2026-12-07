@@ -9,6 +9,7 @@ import { tracking } from './routes/tracking.js';
 import { startQueueWorker } from './mail/queue.js';
 import { startInboxWorker } from './mail/inbox.js';
 import { sweep } from './mail/lifecycle.js';
+import { startInboundServer } from './mail/inbound-server.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -67,6 +68,8 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   if (config.workers) {
     startQueueWorker();
     startInboxWorker();
+    // Kokal's reply inbox (replies and bounces for the reply domain). Docker maps port 25 to it.
+    if (process.env.INBOUND_SMTP_PORT) startInboundServer(Number(process.env.INBOUND_SMTP_PORT));
     setInterval(() => { try { sweep(); } catch (e) { console.error('[sweep]', e); } }, 15 * 60e3).unref();
   }
 }

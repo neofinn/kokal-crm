@@ -21,7 +21,7 @@ export function isMainAccount(acc, settings = getSettings()) {
 /** Active sending-subdomain mailboxes that may send outreach. */
 export function outreachAccounts() {
   const s = getSettings();
-  return all('SELECT * FROM mail_accounts WHERE active = 1 ORDER BY id').filter((a) => !isMainAccount(a, s));
+  return all("SELECT * FROM mail_accounts WHERE active = 1 AND role = 'outreach' ORDER BY id").filter((a) => !isMainAccount(a, s));
 }
 
 export function defaultAccount() {
@@ -32,7 +32,7 @@ export function defaultAccount() {
 export function mainAccount() {
   const s = getSettings();
   const accs = all('SELECT * FROM mail_accounts WHERE active = 1 ORDER BY id');
-  return accs.find((a) => a.role === 'main') || accs.find((a) => isMainAccount(a, s)) || null;
+  return accs.find((a) => a.role === 'main') || accs.find((a) => a.role === 'outreach' && isMainAccount(a, s)) || null;
 }
 
 const isPaused = (a) => !!(a.paused_until && new Date(`${a.paused_until.replace(' ', 'T')}Z`) > new Date());

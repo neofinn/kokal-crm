@@ -35,8 +35,15 @@ export async function resolveMx(name) {
   const host = pick === 0 ? `${name.replace(/\./g, '-')}.mail.protection.outlook.com` : pick === 1 ? 'aspmx.l.google.com' : `mx1.${name}`;
   return [{ exchange: host, priority: 10 }];
 }
-export async function resolve4() { return notfound(); }
+export async function resolve4(name) {
+  const recs = published(name, 'A');
+  return recs.length ? recs.map((r) => r.value) : notfound();   // blocklist lookups: not listed
+}
+export async function reverse(ip) {
+  const recs = published(ip, 'PTR');
+  return recs.length ? recs.map((r) => r.value) : notfound();
+}
 export async function resolveNs(name) {
   return hash(name) % 3 === 0 ? notfound() : [`ns1.${name}`];
 }
-export default { resolveTxt, resolveCname, resolveMx, resolve4, resolveNs };
+export default { resolveTxt, resolveCname, resolveMx, resolve4, reverse, resolveNs };

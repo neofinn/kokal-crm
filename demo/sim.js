@@ -4,6 +4,7 @@
 // reads and classifies them. Nothing leaves the browser.
 import { run, get } from '../src/db.js';
 import { pollAll } from '../src/mail/inbox.js';
+import { receiveMessage, ourMailDomains } from '../src/mail/receive.js';
 import { htmlToText } from '../src/util.js';
 
 const hash = (s) => { let h = 2166136261; for (const c of s) h = Math.imul(h ^ c.charCodeAt(0), 16777619) >>> 0; return h; };
@@ -106,7 +107,15 @@ export function createSim({ request, notify }) {
     clearTimeout(pollTimer);
     pollTimer = setTimeout(() => pollAll().then(() => notify({ type: 'poll' })).catch((e) => console.error('[demo poll]', e)), 800);
   };
-  const deliver = (mailbox, raw) => { run('INSERT INTO demo_mailbox (mailbox, raw) VALUES (?, ?)', mailbox, raw); pollSoon(); };
+  // Mail for Kokal's reply domain goes to its built-in reply inbox (as over SMTP on port 25);
+  // anything else to the simulated IMAP mailbox of a hand-added account.
+  const deliver = (target, raw) => {
+    if (ourMailDomains().has(String(target).split('@')[1])) {
+      receiveMessage(raw, { rcpt: [target] }).then(() => notify({ type: 'poll' })).catch((e) => console.error('[demo inbox]', e));
+      return;
+    }
+    run('INSERT INTO demo_mailbox (mailbox, raw) VALUES (?, ?)', target, raw); pollSoon();
+  };
   const tokenOf = (mail) => (String(mail.messageId || '').match(/kokal\.([a-f0-9]{24})@/) || [])[1];
   const open = (mail, sec) => {
     const t = tokenOf(mail);
@@ -124,7 +133,7 @@ export function createSim({ request, notify }) {
     const fate = fateFor(to, prev);
     const who = nameOf(to);
     const co = companyOf(to);
-    const reply = (subject, body, headers, fromAddr = to, fromName = who.full) => deliver(mail.mailbox, rawMessage({
+    const reply = (subject, body, headers, fromAddr = to, fromName = who.full) => deliver(mail.replyAddr || mail.mailbox, rawMessage({
       from: fromAddr, fromName, to: mail.fromAddr, subject, body, inReplyTo: mail.messageId, headers,
     }));
     const re = `Re: ${String(mail.subject).replace(/^re:\s*/i, '')}`;
@@ -138,7 +147,7 @@ export function createSim({ request, notify }) {
           responseCode: 550, response: `550 5.1.1 <${to}>: Recipient address rejected: User unknown in virtual mailbox table`, rejectedRecipient: to,
         });
       case 'bounce_dsn':
-        later(rnd(4, 8), () => deliver(mail.mailbox, dsn(mail, to)));
+        later(rnd(4, 8), () => deliver(mail.envelopeFrom || mail.mailbox, dsn(mail, to)));
         break;
       case 'ooo':
       case 'ooo_alt': {

@@ -3,7 +3,7 @@ import dns from 'node:dns/promises';
 import { all, get, run, getSettings } from '../db.js';
 import { encrypt } from '../crypto.js';
 import { config } from '../config.js';
-import { buildRecords, recordStatus, healthScore, normaliseDomain, isValidDomain } from './plan.js';
+import { buildRecords, serverRecords, recordStatus, healthScore, normaliseDomain, isValidDomain } from './plan.js';
 
 /** Generate a 2048-bit RSA DKIM key pair. Public key is base64 SPKI (what goes in DNS). */
 export function generateDkim() {
@@ -35,6 +35,15 @@ export function createDomain({ domain, provider = 'custom', parent = null, spfEx
 export function recordsFor(row, s = getSettings()) {
   const primary = normaliseDomain(s.primary_domain);
   const local = trackingTarget();
+  const reply = normaliseDomain(s.reply_domain);
+  // DMARC reports go to Kokal's own reply domain when there is one (no mailbox needed).
+  const reportEmail = reply ? `dmarc@${reply}` : primary ? `dmarc@${primary}` : null;
+  if (row.kind === 'reply') {
+    return serverRecords({ serverIp: s.server_ip, mailHost: s.mail_host, replyDomain: row.domain, reportEmail, dkimSelector: row.dkim_selector, dkimPublic: row.dkim_public });
+  }
+  if (row.mail_provider === 'kokal') {
+    return buildRecords(row.domain, { provider: 'kokal', dkimSelector: row.dkim_selector, dkimPublic: row.dkim_public, reportEmail, serverIp: s.server_ip, mailHost: s.mail_host });
+  }
   return buildRecords(row.domain, {
     provider: row.mail_provider,
     dkimSelector: row.dkim_selector,
@@ -73,6 +82,8 @@ async function lookup(rec) {
     if (rec.type === 'TXT') return (await withTimeout(dns.resolveTxt(rec.name))).map((chunks) => chunks.join(''));
     if (rec.type === 'MX') return (await withTimeout(dns.resolveMx(rec.name))).map((m) => m.exchange);
     if (rec.type === 'CNAME') return await withTimeout(dns.resolveCname(rec.name));
+    if (rec.type === 'A') return await withTimeout(dns.resolve4(rec.name));
+    if (rec.type === 'PTR') return await withTimeout(dns.reverse(rec.name));
   } catch { return []; }
   return [];
 }
@@ -160,4 +171,31 @@ export async function pushToCloudflare(id, token) {
     }
   }
   return out;
+}
+
+/** The server's public IPv4, from the A record of the address Kokal runs at (crm.acme.com). */
+export async function detectServerIp() {
+  const host = trackingTarget();
+  if (!host || /^(localhost|127\.)/.test(host)) return null;
+  try { return (await Promise.race([dns.resolve4(host), new Promise((_, rej) => setTimeout(() => rej(new Error('t')), 4000))]))[0] || null; } catch { return null; }
+}
+
+// IP blocklists. A listed sending IP gets mail rejected or junked no matter how good the domain is.
+const IPBLS = ['zen.spamhaus.org', 'b.barracudacentral.org', 'bl.spamcop.net'];
+export async function ipBlocklists(ip) {
+  if (!/^\d+\.\d+\.\d+\.\d+$/.test(ip || '')) return [];
+  const rev = ip.split('.').reverse().join('.');
+  const listed = [];
+  await Promise.all(IPBLS.map(async (bl) => {
+    try {
+      const a = await Promise.race([dns.resolve4(`${rev}.${bl}`), new Promise((_, rej) => setTimeout(() => rej(new Error('t')), 4000))]);
+      if (a.some((x) => /^127\.0\.0\.(?!1$)\d+$/.test(x) || (bl !== 'zen.spamhaus.org' && x === '127.0.0.2'))) listed.push(bl);
+    } catch { /* not listed */ }
+  }));
+  return listed;
+}
+
+/** Reverse DNS (PTR) of the server IP. */
+export async function reverseName(ip) {
+  try { return (await Promise.race([dns.reverse(ip), new Promise((_, rej) => setTimeout(() => rej(new Error('t')), 4000))])).map((h) => h.toLowerCase().replace(/\.$/, '')); } catch { return []; }
 }

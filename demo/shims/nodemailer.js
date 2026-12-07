@@ -18,7 +18,7 @@ function createTransport(opts = {}) {
       await new Promise((r) => setTimeout(r, 120 + Math.random() * 200));
       const to = [].concat(mail.to || []).map(addr).filter(Boolean);
       const sim = globalThis.__kokalDemo;
-      const info = sim ? await sim.onSend({ ...mail, toList: to, fromAddr: addr(mail.from), mailbox: (opts.auth?.user || addr(mail.from)).toLowerCase() }) : null;
+      const info = sim ? await sim.onSend({ ...mail, toList: to, fromAddr: addr(mail.from), replyAddr: addr(mail.replyTo), envelopeFrom: addr(mail.envelope?.from), mailbox: (opts.auth?.user || addr(mail.from)).toLowerCase() }) : null;
       return info || { messageId: mail.messageId, accepted: to, rejected: [], response: '250 2.0.0 OK (demo)' };
     },
     close() {},

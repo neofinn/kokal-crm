@@ -3,8 +3,7 @@
 // first campaign goes out, so replies, opens, bounces and out-of-office notices start
 // arriving within a minute.
 import { run, get, setSettings } from '../src/db.js';
-import { checkDomain } from '../src/domains/domains.js';
-import { planDomains, connectMailboxes } from '../src/setup.js';
+import { setupDomain, connectMainMailbox, checkServer } from '../src/setup.js';
 import { importRows } from '../src/import/importer.js';
 import { detectMapping } from '../src/import/columns.js';
 import { enqueue } from '../src/mail/queue.js';
@@ -60,12 +59,13 @@ export async function seed(request) {
   };
   setSettings({ physical_address: 'Kokal Logistics, Mumbai, India' });
 
-  // Email setup, the way a user does it: main domain in, three sending subdomains out,
-  // one password for their mailboxes, plus the main mailbox for answering replies by hand.
-  const ov = planDomains({ mainDomain: 'kokallogistics.com', provider: 'hostinger', count: 3, senderName: 'Kokal Logistics' });
+  // Email setup, the way a user does it: main domain in; three sending subdomains, the reply
+  // inbox and every DNS record out. Replies are also forwarded to the team's Outlook mailbox,
+  // which is connected for answering replies from inside Kokal.
+  await setupDomain({ mainDomain: 'kokallogistics.com', count: 3, senderName: 'Kokal Logistics', serverIp: '203.0.113.24', forwardTo: 'team@kokallogistics.com', timezone: 'UTC' });
   run("UPDATE sending_domains SET created_at = datetime('now', '-21 days')");
-  for (const d of ov.subdomains) await checkDomain(d.id);
-  connectMailboxes({ password: 'demo-password', timezone: 'UTC', mainEmail: 'team@kokallogistics.com', mainPassword: 'demo-password', mainName: 'Kokal Logistics' });
+  await checkServer();
+  connectMainMailbox({ email: 'team@kokallogistics.com', password: 'demo-password', name: 'Kokal Logistics' });
   // Demo pace: seconds between emails instead of minutes, all day, every day.
   run(`UPDATE mail_accounts SET min_delay_sec = 2, max_delay_sec = 4, per_minute = 20, daily_limit = 300, warmup_enabled = 0,
     window_start = '00:00', window_end = '23:59', send_days = '0,1,2,3,4,5,6', provider_caps = ? WHERE role = 'outreach'`, JSON.stringify({ microsoft: 300, google: 300, other: 300 }));

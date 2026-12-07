@@ -8,7 +8,7 @@ import { detectMapping, FIELDS } from '../import/columns.js';
 import { importRows, upsertContact, mapRow } from '../import/importer.js';
 import nodemailer from 'nodemailer';
 import { enqueue, processQueue, resetPacing, estimate, outreachAccounts, isMainAccount, mainAccount } from '../mail/queue.js';
-import { overview as setupOverview, planDomains, connectMailboxes, dnsText, MAIL_HOSTS } from '../setup.js';
+import { overview as setupOverview, setupDomain, connectMainMailbox, checkServer, sendTest, dnsText, MAIL_HOSTS } from '../setup.js';
 import { SPEED_PRESETS, simulate, speedWarnings, dailyAllowance } from '../mail/pacing.js';
 import { createDomain, getDomain, listDomains, checkDomain, availability, pushToCloudflare } from '../domains/domains.js';
 import { suggestSubdomains, suggestLookalikes, normaliseDomain } from '../domains/plan.js';
@@ -372,7 +372,7 @@ const BOOL_COLS = ['smtp_secure', 'imap_secure', 'active', 'warmup_enabled'];
 const MASK = '••••••••';
 const publicAccount = (a) => a && ({ ...a, smtp_pass: a.smtp_pass ? MASK : '', imap_pass: a.imap_pass ? MASK : '',
   paused: !!(a.paused_until && new Date(`${a.paused_until.replace(' ', 'T')}Z`) > new Date()),
-  allowance_today: dailyAllowance(a), warnings: speedWarnings(a), main: isMainAccount(a), outreach: !!a.active && !isMainAccount(a) });
+  allowance_today: dailyAllowance(a), warnings: speedWarnings(a), main: isMainAccount(a), outreach: !!a.active && a.role === 'outreach' && !isMainAccount(a), inbox: a.role === 'inbox', direct: a.transport === 'direct' });
 
 function accountValues(b) {
   const vals = {};
@@ -393,6 +393,9 @@ function accountValues(b) {
 /** SMTP + IMAP connection test on a stored or not-yet-saved account. */
 async function testConnection(a) {
   const out = { smtp: null, imap: null };
+  if (a.transport === 'direct' || a.role === 'inbox') {
+    return { smtp: a.role === 'inbox' ? 'built in: receives replies and bounces' : 'Kokal mail server (no login needed)', imap: 'not needed: replies come to the Kokal reply inbox' };
+  }
   const t = nodemailer.createTransport({ host: a.smtp_host, port: Number(a.smtp_port), secure: !!a.smtp_secure, connectionTimeout: 15000, greetingTimeout: 10000,
     auth: a.smtp_user ? { user: a.smtp_user, pass: decrypt(a.smtp_pass) } : undefined,
     tls: process.env.SMTP_ALLOW_SELF_SIGNED === '1' ? { rejectUnauthorized: false } : undefined });
@@ -593,32 +596,29 @@ api.post('/inbound/:id/reopen', (req, res) => {
 });
 
 // ---------------------------------------------------------------- one-step email setup
-const setupView = () => { const ov = setupOverview(); return { ...ov, dns_text: dnsText(ov), providers: Object.fromEntries(Object.entries(MAIL_HOSTS).map(([k, v]) => [k, v.label])) }; };
+const setupView = () => { const ov = setupOverview(); return { ...ov, dns_text: dnsText(ov), main_providers: Object.fromEntries(Object.entries(MAIL_HOSTS).map(([k, v]) => [k, v.label])) }; };
 api.get('/setup', (req, res) => res.json(setupView()));
-api.post('/setup/domains', (req, res) => {
+api.post('/setup/domains', wrap(async (req, res) => {
   const b = req.body || {};
-  try { planDomains({ mainDomain: b.main_domain, provider: b.provider, count: b.count, senderName: b.sender_name }); res.json(setupView()); } catch (e) { res.status(400).json({ error: e.message }); }
-});
-api.post('/setup/mailboxes', wrap(async (req, res) => {
-  const b = req.body || {};
-  let r;
   try {
-    r = connectMailboxes({ password: b.password, senderName: b.sender_name, mailboxName: b.mailbox_name, timezone: b.timezone,
-      mainEmail: b.main_email, mainPassword: b.main_password, mainName: b.main_name });
+    await setupDomain({ mainDomain: b.main_domain, count: b.count, senderName: b.sender_name, mailboxName: b.mailbox_name,
+      serverIp: b.server_ip, forwardTo: b.forward_to, timezone: b.timezone });
   } catch (e) { return res.status(400).json({ error: e.message }); }
   resetPacing();
-  res.json({ created: r.created, updated: r.updated, tests: await testAll(), ...setupView() });
+  res.json(setupView());
 }));
-api.post('/setup/check', wrap(async (req, res) => {
-  const ov = setupOverview();
-  await Promise.all(ov.subdomains.map((d) => checkDomain(d.id).catch(() => null)));
-  res.json({ tests: await testAll(), ...setupView() });
+api.post('/setup/main-mailbox', wrap(async (req, res) => {
+  const b = req.body || {};
+  let id;
+  try { id = connectMainMailbox({ email: b.email, password: b.password, name: b.name, provider: b.provider, timezone: b.timezone }); } catch (e) { return res.status(400).json({ error: e.message }); }
+  const test = await testConnection(get('SELECT * FROM mail_accounts WHERE id = ?', id));
+  res.json({ test, ...setupView() });
 }));
-async function testAll() {
-  const out = {};
-  await Promise.all(all('SELECT * FROM mail_accounts WHERE active = 1').map(async (a) => { out[a.from_email] = await testConnection(a); }));
-  return out;
-}
+api.post('/setup/check', wrap(async (req, res) => { await checkServer({ port25: req.body?.port25 !== false }); res.json(setupView()); }));
+api.post('/setup/test', wrap(async (req, res) => {
+  try { res.json(await sendTest({ to: req.body?.to, accountId: req.body?.account_id ? int(req.body.account_id) : null })); }
+  catch (e) { res.status(400).json({ error: e.response || e.message }); }
+}));
 api.post('/inbox/poll', wrap(async (req, res) => res.json(await pollAll())));
 
 // ---------------------------------------------------------------- suppressions & settings

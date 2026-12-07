@@ -6,18 +6,28 @@ import { htmlToText } from '../util.js';
 import { applyLabel, markContactStatus } from './lifecycle.js';
 import { throttleSignal } from './pacing.js';
 import { isMainAccount, defaultAccount } from './queue.js';
+import { createDirectTransport } from './direct.js';
 
 const transports = new Map();
 
 /** DKIM key Kokal generated for this sender's domain (custom SMTP only; Google/Microsoft sign themselves). */
 function dkimFor(account) {
   const domain = String(account.from_email).split('@')[1]?.toLowerCase();
-  const d = domain && get("SELECT * FROM sending_domains WHERE domain = ? AND mail_provider = 'custom' AND dkim_private IS NOT NULL", domain);
+  const d = domain && get("SELECT * FROM sending_domains WHERE domain = ? AND mail_provider IN ('custom', 'kokal') AND dkim_private IS NOT NULL", domain);
   return d ? { domainName: d.domain, keySelector: d.dkim_selector, privateKey: decrypt(d.dkim_private) } : undefined;
 }
 
 export function transportFor(account) {
   const dkim = dkimFor(account);
+  if (account.transport === 'direct') {
+    const helo = getSettings().mail_host || undefined;
+    const key = `direct:${helo}:${dkim?.domainName || ''}:${dkim?.keySelector || ''}`;
+    const cached = transports.get(account.id);
+    if (cached && cached.key === key) return cached.transport;
+    const transport = createDirectTransport({ heloName: helo, dkim });
+    transports.set(account.id, { key, transport });
+    return transport;
+  }
   const key = `${account.id}:${account.smtp_host}:${account.smtp_port}:${account.smtp_user}:${account.smtp_pass}:${account.smtp_secure}:${dkim?.keySelector || ''}`;
   const cached = transports.get(account.id);
   if (cached && cached.key === key) return cached.transport;
@@ -95,19 +105,24 @@ export async function sendQueued(msg) {
   const messageId = `<kokal.${msg.token}@${fromDomain(account)}>`;
   const headers = {
     'X-Kokal-Token': msg.token,
-    'List-Unsubscribe': `<${unsubscribeUrl}>, <mailto:${account.reply_to || account.from_email}?subject=unsubscribe>`,
+    'List-Unsubscribe': `<${unsubscribeUrl}>, <mailto:${account.reply_to || settings.reply_to_address || account.from_email}?subject=unsubscribe>`,
     'List-Unsubscribe-Post': 'List-Unsubscribe=One-Click',
   };
   const mail = {
     from: account.from_name ? { name: account.from_name, address: account.from_email } : account.from_email,
     to: recipient.full_name ? { name: recipient.full_name, address: msg.to_email } : msg.to_email,
-    replyTo: account.reply_to || undefined,
+    // One reply address for every email, so every reply lands in one inbox.
+    replyTo: account.reply_to || settings.reply_to_address || undefined,
     subject,
     html,
     text: htmlToText(stripPixel(html)),
     messageId,
     headers,
   };
+  // Kokal's own server: bounces come back to bounce+<token>@<reply domain>, already matched.
+  if (account.transport === 'direct' && settings.reply_domain) {
+    mail.envelope = { from: `bounce+${msg.token}@${settings.reply_domain}`, to: [msg.to_email] };
+  }
   // Return follow-ups thread onto the original conversation.
   if (msg.kind === 'return_followup' && parent?.message_id) {
     mail.inReplyTo = parent.message_id;

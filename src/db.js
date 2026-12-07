@@ -232,6 +232,8 @@ addColumn('companies', 'converted_at', 'TEXT');
 
 // Mailbox role: 'outreach' (sending subdomains) or 'main' (main domain: manual replies and team notes only).
 addColumn('mail_accounts', 'role', "TEXT NOT NULL DEFAULT 'outreach'");
+// 'smtp': log in to a mailbox's SMTP server; 'direct': Kokal delivers to recipients' mail servers itself.
+addColumn('mail_accounts', 'transport', "TEXT NOT NULL DEFAULT 'smtp'");
 // Replies a person must answer ("Needs reply" queue), and how they were answered.
 addColumn('inbound', 'needs_response', 'INTEGER NOT NULL DEFAULT 0');
 addColumn('inbound', 'response_reason', 'TEXT');
@@ -287,7 +289,14 @@ const DEFAULT_SETTINGS = {
   primary_domain: '',              // your main business domain, e.g. acme.com
   protect_primary_domain: '1',     // always on: outreach never uses main-domain mailboxes
   mail_provider: 'hostinger',
-  setup_mailbox: 'hello',          // mailbox name on each sending subdomain (hello@go.acme.com)      // who hosts the mailboxes (quick setup fills in SMTP/IMAP from this)
+  setup_mailbox: 'hello',
+  // Kokal's own mail server (direct sending + built-in reply inbox)
+  server_ip: '',                   // public IPv4 of the Kokal server (detected from PUBLIC_URL's A record)
+  mail_host: '',                   // its mail name, e.g. mail.acme.com (A record + reverse DNS)
+  reply_domain: '',                // e.g. reply.acme.com: MX → mail_host, Kokal receives everything sent to it
+  server_check: '',               // last result of Email setup → Check (JSON)
+  reply_to_address: '',            // the one Reply-To on every outreach email, e.g. replies@reply.acme.com
+  forward_replies_to: '',          // optional: forward replies that need a person to this mailbox (e.g. sales@acme.com)          // mailbox name on each sending subdomain (hello@go.acme.com)      // who hosts the mailboxes (quick setup fills in SMTP/IMAP from this)
   cloudflare_api_token: '',        // optional: lets the domain wizard create DNS records for you
   bounce_pause_rate: '0.08',       // auto-pause an account when >8% of its last 50 emails bounced
   notify_account_manager: '1',     // email the account manager a handover when an account is assigned to them

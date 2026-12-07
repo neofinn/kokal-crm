@@ -69,6 +69,9 @@ export const MAIL_PROVIDERS = {
     mx: () => [{ priority: 5, host: 'mx1.hostinger.com' }, { priority: 10, host: 'mx2.hostinger.com' }], dkim: 'provider',
   },
   custom: { label: 'Other SMTP (Kokal signs DKIM)', spf: '', mx: () => [], dkim: 'kokal' },
+  // Kokal's own mail server: sends straight to recipients' mail servers from your VPS and
+  // receives replies itself. SPF allows the server's IP; MX points at the Kokal mail host.
+  kokal: { label: 'Kokal mail server (built in)', spf: '', mx: (domain, o = {}) => (o.mailHost ? [{ priority: 10, host: o.mailHost }] : []), dkim: 'kokal' },
 };
 
 /**
@@ -82,7 +85,7 @@ export function buildRecords(domain, opts = {}) {
   const d = normaliseDomain(domain);
   const p = MAIL_PROVIDERS[opts.provider] || MAIL_PROVIDERS.custom;
   const recs = [];
-  const mechanisms = [p.spf, ...(String(opts.spfExtra || '').split(/\s+/))].filter(Boolean);
+  const mechanisms = [p.spf, opts.provider === 'kokal' && opts.serverIp ? `ip4:${opts.serverIp}` : '', ...(String(opts.spfExtra || '').split(/\s+/))].filter(Boolean);
   recs.push({ type: 'TXT', name: d, value: `v=spf1 ${mechanisms.join(' ')} ~all`.replace(/\s+/g, ' '), purpose: 'SPF: which servers may send as this domain', required: true });
 
   if (p.dkim === 'kokal' && opts.dkimPublic) {
@@ -102,10 +105,33 @@ export function buildRecords(domain, opts = {}) {
   const policy = opts.dmarcPolicy || 'none';
   const rua = opts.reportEmail ? `; rua=mailto:${opts.reportEmail}` : '';
   recs.push({ type: 'TXT', name: `_dmarc.${d}`, value: `v=DMARC1; p=${policy}${rua}; adkim=r; aspf=r; pct=100`, purpose: `DMARC: start at p=none, move to quarantine after 2–4 clean weeks`, required: true });
-  for (const mx of p.mx(d)) recs.push({ type: 'MX', name: d, value: mx.host, priority: mx.priority, purpose: 'MX: so replies to this domain arrive in your inbox', required: true });
+  for (const mx of p.mx(d, opts)) recs.push({ type: 'MX', name: d, value: mx.host, priority: mx.priority, purpose: opts.provider === 'kokal' ? 'MX: anyone who replies to this address reaches Kokal too' : 'MX: so replies to this domain arrive in your inbox', required: true });
   if (opts.trackingTarget) {
     recs.push({ type: 'CNAME', name: `track.${d}`, value: opts.trackingTarget, purpose: 'Branded tracking domain: links and pixels on your own domain, not a shared one', required: false });
   }
+  return recs;
+}
+
+/**
+ * Records for Kokal's own mail server, shared by every sending subdomain:
+ * the mail host (A + reverse DNS + SPF for its HELO name) and the one reply domain
+ * that every email's Reply-To and bounce address use.
+ * opts: { serverIp, mailHost (mail.acme.com), replyDomain (reply.acme.com), reportEmail, dkimSelector, dkimPublic }
+ */
+export function serverRecords(opts = {}) {
+  const ip = opts.serverIp || 'YOUR.SERVER.IP';
+  const mail = normaliseDomain(opts.mailHost);
+  const reply = normaliseDomain(opts.replyDomain);
+  const rua = opts.reportEmail ? `; rua=mailto:${opts.reportEmail}` : '';
+  const recs = [
+    { type: 'A', name: mail, value: ip, purpose: 'Your Kokal server, as a mail server', required: true },
+    { type: 'PTR', name: ip, value: mail, purpose: 'Reverse DNS: set it in Hostinger → VPS → Settings → Reverse DNS (not in the DNS zone)', required: true, panel: true },
+    { type: 'TXT', name: mail, value: `v=spf1 ip4:${ip} -all`, purpose: 'SPF for the server name it introduces itself with', required: true },
+    { type: 'MX', name: reply, value: mail, priority: 10, purpose: `MX: replies and bounces for every email go to ${reply}, which is Kokal`, required: true },
+    { type: 'TXT', name: reply, value: `v=spf1 ip4:${ip} -all`, purpose: 'SPF for the bounce address on every email', required: true },
+  ];
+  if (opts.dkimPublic) recs.push({ type: 'TXT', name: `${opts.dkimSelector || 'kokal'}._domainkey.${reply}`, value: `v=DKIM1; k=rsa; p=${opts.dkimPublic}`, purpose: 'DKIM for the replies Kokal forwards to your team', required: true });
+  recs.push({ type: 'TXT', name: `_dmarc.${reply}`, value: `v=DMARC1; p=none${rua}; adkim=r; aspf=r; pct=100`, purpose: 'DMARC for the reply domain', required: true });
   return recs;
 }
 
@@ -113,6 +139,7 @@ export function buildRecords(domain, opts = {}) {
 export function recordStatus(rec, found = []) {
   const vals = found.map((v) => String(v).toLowerCase().replace(/\.$/, ''));
   if (rec.manual) return vals.length ? 'ok' : 'missing';
+  if (rec.type === 'A' || rec.type === 'PTR') return vals.includes(String(rec.value).toLowerCase()) ? 'ok' : vals.length ? 'different' : 'missing';
   if (rec.type === 'MX') return vals.includes(rec.value.toLowerCase()) ? 'ok' : vals.length ? 'different' : 'missing';
   if (rec.type === 'CNAME') return vals.includes(rec.value.toLowerCase()) ? 'ok' : vals.length ? 'different' : 'missing';
   if (rec.name.startsWith('_dmarc.')) return vals.some((v) => v.startsWith('v=dmarc1')) ? 'ok' : 'missing';

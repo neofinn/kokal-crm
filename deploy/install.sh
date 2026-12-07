@@ -25,9 +25,9 @@ EOF
   echo "(It is stored in deploy/.env. Change it there and re-run 'docker compose up -d' any time.)"
 fi
 
-# Open the web ports if ufw is active.
+# Open the web ports and the mail port (25) if ufw is active.
 if command -v ufw >/dev/null 2>&1 && ufw status | grep -q active; then
-  ufw allow 80/tcp && ufw allow 443/tcp
+  ufw allow 80/tcp && ufw allow 443/tcp && ufw allow 25/tcp   # 25: replies and bounces reach Kokal's reply inbox
 fi
 
 IP="$(curl -fsS https://api.ipify.org || true)"
