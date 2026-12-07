@@ -74,10 +74,10 @@ function about(reset, first = false) {
     <ul class="demo-list">
       <li><b>No email leaves this page.</b> Sending goes to a stand-in for Hostinger SMTP, and the people you write to are simulated.</li>
       <li>Within a minute of a send you'll see opens, clicks, replies, out-of-office notices (with a colleague Kokal then emails), auto-replies, bounces and an unsubscribe, read by the real inbox code.</li>
-      <li>DNS checks on the Domains page are simulated: a new domain's records "appear" about 30 seconds after you add it.</li>
+      <li>DNS checks are simulated: a new subdomain's records "appear" about 30 seconds after you add it. Any mailbox password works.</li>
       <li>Your changes are saved in this browser only. Nobody else sees them.</li>
     </ul>
-    <p class="muted">The first campaign is already going out. Try: <b>Inbox</b> in a minute, <b>Companies → Harbor Line Trading</b> (an active account with a manager), <b>Team</b>, or <b>Import</b> with your own CSV or Excel file.</p>
+    <p class="muted">The first campaign is already going out across three sending subdomains. Try: <b>Email setup</b> (main domain in, DNS settings out), <b>Inbox → Needs reply</b> in a minute (answer from team@kokallogistics.com or Outlook), <b>Team</b>, or <b>Import</b> with your own file.</p>
     <div class="actions" style="display:flex;gap:8px;justify-content:flex-end;flex-wrap:wrap;margin-top:16px">
       ${first ? '' : '<button class="btn danger" id="demo-do-reset">Reset demo data</button>'}
       <button class="btn primary" data-close>${first ? 'Start exploring' : 'Close'}</button></div>`);

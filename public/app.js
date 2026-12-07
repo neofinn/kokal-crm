@@ -120,9 +120,10 @@ const routes = [
   [/^\/settings$/, 'settings', renderSettings],
   [/^\/domains$/, 'domains', renderDomains],
   [/^\/team$/, 'team', renderTeam],
+  [/^\/setup$/, 'setup', renderSetup],
 ];
 const NAV_TITLES = { dashboard: 'Dashboard', contacts: 'Contacts', companies: 'Companies', lists: 'Lists', import: 'Import', templates: 'Templates',
-  campaigns: 'Campaigns', inbox: 'Inbox', settings: 'Settings', domains: 'Domains', team: 'Team' };
+  campaigns: 'Campaigns', inbox: 'Inbox', settings: 'Settings', domains: 'Domains', team: 'Team', setup: 'Email setup' };
 actions['open-side'] = () => $('#shell').classList.add('nav-open');
 actions['close-side'] = () => $('#shell').classList.remove('nav-open');
 $('#gsearch').addEventListener('submit', (e) => {
@@ -171,12 +172,21 @@ async function route() {
       window.scrollTo(0, 0);
       view.innerHTML = '<div class="empty">Loading…</div>';
       try { await fn(...m.slice(1), query); } catch (e) { view.innerHTML = `<div class="card err">${esc(e.message)}</div>`; }
+      refreshNeeds();
       return;
     }
   }
   view.innerHTML = '<div class="empty">Not found</div>';
 }
 window.addEventListener('hashchange', route);
+/** The "needs reply" count on the Inbox nav items. */
+async function refreshNeeds() {
+  try {
+    const { needs_reply: n } = await GET('/inbound/counts');
+    $$('[data-needs]').forEach((el) => { el.textContent = n > 99 ? '99+' : String(n); el.classList.toggle('hidden', !n); });
+  } catch { /* not signed in yet */ }
+}
+setInterval(refreshNeeds, 60000);
 const go = (h) => { location.hash = h; };
 const setQuery = (q) => {
   const { path } = parseHash();
@@ -195,8 +205,9 @@ async function lists(force) { if (force || !cache.lists) cache.lists = await GET
  * target: { contact_ids: [...] } or { filter: {...} }, count: number of recipients, label: description.
  */
 async function openSendModal(target, count, label) {
-  const [tpls, accs] = await Promise.all([templates(true), accounts(true)]);
-  if (!accs.length) { toast('Add a sending account in Settings first', true); return go('#/settings'); }
+  const [tpls, all] = await Promise.all([templates(true), accounts(true)]);
+  const accs = all.filter((a) => a.outreach);
+  if (!accs.length) { toast('Set up your sending subdomains first', true); return go('#/setup'); }
   if (!tpls.length) { toast('Create an email template first', true); return go('#/templates/new'); }
   const lastTpl = localStorage.getItem('kokal_tpl');
   modal(`
@@ -205,7 +216,7 @@ async function openSendModal(target, count, label) {
     <div class="form">
       <div class="row">
         <label>Template<select name="template_id">${tpls.map((t) => `<option value="${t.id}" ${String(t.id) === lastTpl ? 'selected' : ''}>${esc(t.name)}</option>`).join('')}</select></label>
-        <label>Send from<select name="account_id">${accs.filter((a) => a.active).length > 1 ? `<option value="rotate">Rotate across all outreach mailboxes (${accs.filter((a) => a.active).length})</option>` : ''}${accs.filter((a) => a.active).map((a) => `<option value="${a.id}">${esc(a.from_name || a.name)} &lt;${esc(a.from_email)}&gt;${a.paused ? ' (paused)' : ''}</option>`).join('')}</select></label>
+        <label>Send from<select name="account_id">${accs.length > 1 ? `<option value="rotate">All ${accs.length} sending subdomains, spread evenly (recommended)</option>` : ''}${accs.map((a) => `<option value="${a.id}">Only ${esc(a.from_email)}${a.paused ? ' (paused)' : ''}</option>`).join('')}</select></label>
       </div>
       <label>Campaign name (optional)<input name="campaign_name" placeholder="e.g. Q1 outreach — logistics"></label>
       <label class="check"><input type="checkbox" name="schedule"> Schedule for later</label>
@@ -260,10 +271,12 @@ async function renderDashboard() {
     <div class="head"><h1>Dashboard</h1><div class="spacer"></div>
       <a class="btn" href="#/import">Import contacts</a>
       <button class="btn primary" data-action="send-all-new">Email all new contacts</button></div>
-    ${noAccounts ? '<div class="notice">No sending account yet. <a href="#/settings">Add your SMTP / IMAP mailbox</a> to start sending.</div>' : ''}
+    ${noAccounts ? '<div class="notice">Email isn\'t set up yet. <a href="#/setup">Enter your main domain</a> and Kokal gives you every DNS setting.</div>' : ''}
+    ${s.needs_reply ? `<a class="notice needs" href="#/inbox?needs=1"><b>${s.needs_reply} ${s.needs_reply === 1 ? 'reply needs' : 'replies need'} you.</b> People asked a question or said they're interested. Answer from your main mailbox or Outlook →</a>` : ''}
     ${s.accounts.filter((a) => a.imap_error).map((a) => `<div class="notice">Inbox check failed for ${esc(a.from_email)}: ${esc(a.imap_error)}</div>`).join('')}
-    ${s.accounts.length && !s.accounts.some((a) => a.imap_host) ? '<div class="notice">No IMAP inbox configured, so replies, auto-replies and bounces can\'t be detected. Add IMAP details in <a href="#/settings">Settings</a>.</div>' : ''}
+    ${s.accounts.length && !s.accounts.some((a) => a.imap_host) ? '<div class="notice">Kokal can\'t read replies yet. Finish <a href="#/setup">Email setup</a> to connect the mailboxes.</div>' : ''}
     <div class="tiles">
+      <a class="tile ${s.needs_reply ? 'hl' : ''}" href="#/inbox?needs=1"><div class="l">Needs your reply</div><div class="v">${s.needs_reply}</div></a>
       <div class="tile"><div class="l">Contacts</div><div class="v">${s.contacts.toLocaleString()}</div></div>
       <div class="tile"><div class="l">Companies</div><div class="v">${s.companies.toLocaleString()}</div></div>
       <div class="tile"><div class="l">Emails sent</div><div class="v">${s.sent.toLocaleString()}</div></div>
@@ -793,7 +806,7 @@ async function preview(file) {
   $('#mapping').innerHTML = '<div class="empty">Reading file…</div>';
   let p;
   try { p = await api('POST', '/import/preview', fd); } catch (e) { $('#mapping').innerHTML = `<div class="card err">${esc(e.message)}</div>`; return; }
-  const [tpls, accs] = await Promise.all([templates(true), accounts(true)]);
+  const [tpls, accs] = await Promise.all([templates(true), accounts(true).then((x) => x.filter((a) => a.outreach))]);
   const opts = (sel) => `<option value="ignore">— Don't import —</option>
     <option value="extra" ${sel.startsWith('extra.') ? 'selected' : ''}>Keep as extra field</option>
     ${p.fields.map((f) => `<option value="${f}" ${sel === f ? 'selected' : ''}>${FIELD_LABELS[f] || f}</option>`).join('')}`;
@@ -811,10 +824,10 @@ async function preview(file) {
       <label class="check"><input type="checkbox" id="send-now" ${tpls.length && accs.length ? '' : 'disabled'}> Email the contacts as soon as they're saved (one click)</label>
       <div class="row hidden" id="send-opts">
         <label>Template<select id="imp-tpl">${tpls.map((t) => `<option value="${t.id}">${esc(t.name)}</option>`).join('')}</select></label>
-        <label>Send from<select id="imp-acc">${accs.length > 1 ? '<option value="rotate">Rotate across all outreach mailboxes</option>' : ''}${accs.map((a) => `<option value="${a.id}">${esc(a.from_email)}</option>`).join('')}</select></label>
+        <label>Send from<select id="imp-acc">${accs.length > 1 ? `<option value="rotate">All ${accs.length} sending subdomains, spread evenly (recommended)</option>` : ''}${accs.map((a) => `<option value="${a.id}">Only ${esc(a.from_email)}</option>`).join('')}</select></label>
         <label>Who<select id="imp-who"><option value="new">Only contacts new to the CRM</option><option value="all">Everyone in this file</option></select></label>
       </div>
-      ${!tpls.length || !accs.length ? `<p class="muted small">To send on import, first ${!accs.length ? '<a href="#/settings">add a sending account</a>' : ''}${!tpls.length && !accs.length ? ' and ' : ''}${!tpls.length ? '<a href="#/templates/new">create a template</a>' : ''}.</p>` : ''}
+      ${!tpls.length || !accs.length ? `<p class="muted small">To send on import, first ${!accs.length ? '<a href="#/setup">set up your sending subdomains</a>' : ''}${!tpls.length && !accs.length ? ' and ' : ''}${!tpls.length ? '<a href="#/templates/new">create a template</a>' : ''}.</p>` : ''}
       <div><button class="btn primary" id="do-import">Import ${p.with_email.toLocaleString()} contacts</button></div>
     </div></div>
     <div id="import-result"></div>`;
@@ -939,27 +952,202 @@ async function renderCampaign(id, query) {
 
 // ------------------------------------------------------------------ inbox
 async function renderInbox(query) {
-  const items = await GET(`/inbound${query.classification ? `?classification=${query.classification}` : ''}`);
-  const types = ['', 'reply', 'out_of_office', 'auto_reply', 'left_company', 'unsubscribe', 'bounce', 'blocked', 'delayed'];
-  view.innerHTML = `<div class="head"><h1>Inbox</h1><span class="muted">responses detected on your connected mailboxes</span><div class="spacer"></div>
+  const needsView = query.needs === '1' || query.needs === 'done';
+  const qs = query.needs ? `?needs=${query.needs}` : query.classification ? `?classification=${query.classification}` : '';
+  const [items, counts] = await Promise.all([GET(`/inbound${qs}`), GET('/inbound/counts')]);
+  const types = ['reply', 'out_of_office', 'auto_reply', 'left_company', 'unsubscribe', 'bounce', 'blocked', 'delayed'];
+  const cur = query.needs ? `needs-${query.needs}` : query.classification || '';
+  const chip = (key, href, text) => `<a class="btn sm ${cur === key ? 'primary' : ''}" href="#/inbox${href}">${text}</a>`;
+  const HOW = { kokal: 'Answered from Kokal', outlook: 'Answered in Outlook', done: 'Marked done' };
+  view.innerHTML = `<div class="head"><h1>Inbox</h1><span class="muted">everything that came back from your outreach</span><div class="spacer"></div>
     <button class="btn" id="poll">Check mail now</button></div>
-    <div class="toolbar chips">${types.map((t) => `<a class="btn sm ${(query.classification || '') === t ? 'primary' : ''}" href="#/inbox${t ? `?classification=${t}` : ''}">${t ? LABEL_TEXT[t] : 'All'}</a>`).join('')}</div>
-    <div class="table-wrap">${items.length ? `<table><thead><tr><th>Received</th><th>From</th><th>Type</th><th>Message</th><th>Automatic action</th></tr></thead><tbody>
+    <div class="toolbar chips">
+      ${chip('needs-1', '?needs=1', `Needs reply${counts.needs_reply ? ` <span class="nav-count">${counts.needs_reply}</span>` : ''}`)}
+      ${chip('needs-done', '?needs=done', 'Answered')}
+      ${chip('', '', 'All')}
+      ${types.map((t) => chip(t, `?classification=${t}`, LABEL_TEXT[t])).join('')}</div>
+    ${query.needs === '1' ? '<p class="muted small">Human replies that ask a question or show interest. Outreach to these people has stopped; answer them yourself, from your main mailbox or in Outlook.</p>' : ''}
+    <div class="table-wrap">${items.length ? `<table><thead><tr><th>Received</th><th>From</th><th>Type</th><th>Message</th><th>${needsView ? 'Your reply' : 'What Kokal did'}</th></tr></thead><tbody>
     ${items.map((i) => {
     const alts = JSON.parse(i.alternate_emails || '[]');
-    return `<tr><td class="nowrap">${fmtDate(i.received_at)}</td>
+    const open = i.needs_response && !i.handled_at;
+    return `<tr class="${open ? 'needs-row' : ''}"><td class="nowrap">${fmtDate(i.received_at)}</td>
       <td><div class="who">${avatar(i.contact_name || i.from_name || i.from_email)}<div>${i.contact_id ? `<a href="#/contact/${i.contact_id}"><b>${esc(i.contact_name || i.from_email)}</b></a>` : `<b>${esc(i.from_name || i.from_email)}</b>`}<div class="sub">${esc(i.from_email)}</div>
         ${i.company_id ? `<div class="sub"><a href="#/company/${i.company_id}">${esc(i.company_name)}</a></div>` : ''}</div></div></td>
-      <td>${badge(i.classification)} ${i.sentiment ? badge(i.sentiment) : ''}</td>
+      <td>${badge(i.classification)} ${i.sentiment ? badge(i.sentiment) : ''}${i.needs_response ? `<div class="sub">${esc(i.response_reason || '')}</div>` : ''}</td>
       <td><b>${esc(i.subject || '')}</b><div class="snippet small">${esc((i.snippet || '').slice(0, 300))}</div></td>
-      <td class="small">${i.return_date ? `Back ${esc(i.return_date)} — follow-up scheduled after return<br>` : ''}${alts.length ? `Alternates: ${alts.map((a) => esc(a.email)).join(', ')}` : ''}${!i.message_id ? '<span class="muted">not linked to an outreach email</span>' : ''}</td></tr>`;
-  }).join('')}</tbody></table>` : '<div class="empty">Nothing yet. Make sure IMAP is configured for your sending account in Settings.</div>'}</div>`;
+      <td class="small">${open ? `<div class="btn-row"><button class="btn sm primary" data-action="reply-in" data-id="${i.id}">Reply</button>
+          <button class="btn sm" data-action="reply-outlook" data-id="${i.id}">Outlook</button>
+          <button class="btn sm" data-action="reply-done" data-id="${i.id}">Done</button></div>`
+        : i.handled_at ? `${esc(HOW[i.handled_how] || 'Answered')} · ${fmtDate(i.handled_at)}<br><button class="link small" data-action="reply-in" data-id="${i.id}">View</button> · <button class="link small" data-action="reply-reopen" data-id="${i.id}">Move back to Needs reply</button>`
+        : `${i.return_date ? `Back ${esc(i.return_date)}: follow-up scheduled after return<br>` : ''}${alts.length ? `Alternates: ${alts.map((a) => esc(a.email)).join(', ')}` : ''}${!i.message_id ? '<span class="muted">not linked to an outreach email</span>' : ''}`}</td></tr>`;
+  }).join('')}</tbody></table>` : `<div class="empty">${query.needs === '1' ? 'Nothing waiting for you. Replies with a question will show up here.' : 'Nothing yet. Replies are read from your sending mailboxes (Email setup).'}</div>`}</div>`;
   $('#poll').addEventListener('click', () => run(async () => {
     $('#poll').disabled = true; $('#poll').textContent = 'Checking…';
     const r = await api('POST', '/inbox/poll');
     const errs = Object.values(r).filter((x) => x.error);
-    toast(errs.length ? `Error: ${errs[0].error}` : `Checked — ${Object.values(r).reduce((a, x) => a + (x.processed || 0), 0)} new`, !!errs.length);
+    toast(errs.length ? `Error: ${errs[0].error}` : `Checked: ${Object.values(r).reduce((a, x) => a + (x.processed || 0), 0)} new`, !!errs.length);
     route();
+  }));
+}
+
+// Replying by hand: from the main-domain mailbox in Kokal, or in Outlook.
+const reSubject = (s) => (/^re:/i.test(s || '') ? s : `Re: ${s || ''}`.trim());
+const quoteFor = (i) => `\n\n\nOn ${fmtDate(i.received_at)}, ${i.from_name || i.from_email} wrote:\n${String(i.body || i.snippet || '').split('\n').slice(0, 30).map((l) => `> ${l}`).join('\n')}`;
+function outlookUrls(i, text = '') {
+  const subject = reSubject(i.subject);
+  const body = `${text}${quoteFor(i)}`.slice(0, 1800);
+  return {
+    mailto: `mailto:${encodeURIComponent(i.from_email)}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`,
+    web: `https://outlook.office.com/mail/deeplink/compose?to=${encodeURIComponent(i.from_email)}&subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`,
+  };
+}
+actions['reply-in'] = (el) => run(async () => {
+  const i = await GET(`/inbound/${el.dataset.id}`);
+  const done = !!i.handled_at;
+  const from = i.reply_from;
+  modal(`<h2>${done ? 'Conversation' : 'Reply'} · ${esc(i.contact_name || i.from_name || i.from_email)}</h2>
+    <p class="muted small">${esc(i.from_email)}${i.company_name ? ` · ${esc(i.company_name)}` : ''}${i.response_reason ? ` · ${esc(i.response_reason)}` : ''}</p>
+    ${i.sent ? `<details class="thread"><summary>Your email: ${esc(i.sent.subject || '')}</summary><div class="mail-body small">${esc(htmlText(i.sent.body || ''))}</div></details>` : ''}
+    <div class="thread them"><div class="small muted">${fmtDate(i.received_at)} · ${esc(i.subject || '')}</div><div class="mail-body">${esc(i.body || i.snippet || '')}</div></div>
+    ${i.replies.map((r) => `<div class="thread you"><div class="small muted">${fmtDate(r.sent_at)} · you, from ${esc(r.from_email || '')}</div><div class="mail-body">${esc(r.body)}</div></div>`).join('')}
+    ${done ? `<p class="small muted">${esc({ kokal: 'Answered from Kokal', outlook: 'Answered in Outlook', done: 'Marked done' }[i.handled_how] || 'Answered')} ${fmtDate(i.handled_at)}.</p>` : ''}
+    <form class="form" id="rf">
+      <label><span>${from ? `Your reply, sent from <b>${esc(from.email)}</b> (your main domain)` : 'Your reply'}</span><textarea name="body" rows="6" placeholder="Hi ${esc((i.contact_name || i.from_name || '').split(' ')[0] || 'there')}," style="font-family:inherit"></textarea></label>
+      ${from ? '' : '<p class="notice small">To send from Kokal, add your main mailbox in <a href="#/setup">Email setup</a> (step 3). Until then, use Outlook.</p>'}
+      <div class="modal-actions">
+        ${done ? '' : '<button type="button" class="btn" id="r-done">Mark done</button>'}
+        <a class="btn" id="r-mailto" href="#">Reply in Outlook app</a>
+        <a class="btn" id="r-web" href="#" target="_blank" rel="noopener">Outlook on the web</a>
+        ${from ? '<button class="btn primary">Send reply</button>' : ''}
+      </div>
+      <p class="small muted">Outlook opens with their email quoted. Kokal marks it answered; send it from Outlook as usual. If nothing opens, email <b>${esc(i.from_email)}</b> yourself.</p>
+    </form>`, (box) => {
+    const f = $('#rf', box);
+    const sync = () => { const u = outlookUrls(i, f.elements.body.value); $('#r-mailto', box).href = u.mailto; $('#r-web', box).href = u.web; };
+    sync();
+    f.elements.body.addEventListener('input', sync);
+    const markOutlook = () => { if (!done) api('POST', `/inbound/${i.id}/handled`, { how: 'outlook' }).then(() => { toast('Marked as answered in Outlook'); refreshNeeds(); }); };
+    $('#r-mailto', box).addEventListener('click', markOutlook);
+    $('#r-web', box).addEventListener('click', markOutlook);
+    $('#r-done', box)?.addEventListener('click', () => run(async () => { await api('POST', `/inbound/${i.id}/handled`, { how: 'done' }); closeModal(); toast('Marked done'); route(); }));
+    f.addEventListener('submit', (e) => run(async () => {
+      e.preventDefault();
+      const btn = f.querySelector('button.primary');
+      btn.disabled = true; btn.textContent = 'Sending…';
+      try {
+        const r = await api('POST', `/inbound/${i.id}/reply`, { body: f.elements.body.value });
+        closeModal(); toast(`Reply sent from ${r.from}`); route();
+      } finally { btn.disabled = false; btn.textContent = 'Send reply'; }
+    }));
+  });
+});
+actions['reply-outlook'] = (el) => run(async () => {
+  const i = await GET(`/inbound/${el.dataset.id}`);
+  location.href = outlookUrls(i).mailto;
+  await api('POST', `/inbound/${i.id}/handled`, { how: 'outlook' });
+  toast(`Opening Outlook to reply to ${i.from_email}. Marked as answered.`);
+  route();
+});
+actions['reply-done'] = (el) => run(async () => { await api('POST', `/inbound/${el.dataset.id}/handled`, { how: 'done' }); toast('Marked done'); route(); });
+actions['reply-reopen'] = (el) => run(async () => { await api('POST', `/inbound/${el.dataset.id}/reopen`); toast('Back in Needs reply'); route(); });
+function htmlText(html) { const d = document.createElement('div'); d.innerHTML = String(html).replace(/<br\s*\/?>/gi, '\n').replace(/<\/p>/gi, '\n\n'); return d.textContent.trim(); }
+
+// ------------------------------------------------------------------ email setup
+async function renderSetup() {
+  const ov = await GET('/setup');
+  const tz = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
+  const hasDomains = ov.subdomains.length > 0;
+  const connected = ov.subdomains.filter((d) => d.account).length;
+  const recRow = (r, c) => `<tr><td>${r.type}</td><td><code>${esc(r.host)}</code><div class="sub">${esc(r.name)}</div></td>
+    <td class="small" style="max-width:420px"><code style="overflow-wrap:anywhere">${r.priority != null ? `${r.priority} ` : ''}${esc(r.value)}</code><div class="sub">${esc(r.purpose)}</div></td>
+    <td>${c ? `<span class="badge ${c.status === 'ok' ? 'b-replied' : 'b-bounced'}">${STATUS_TEXT[c.status]}</span>` : '<span class="muted small">not checked</span>'}</td>
+    <td><button class="btn sm" data-action="copy" data-v="${esc(r.value)}">Copy</button></td></tr>`;
+  view.innerHTML = `<div class="head"><h1>Email setup</h1><span class="muted">your main domain in, every setting out</span></div>
+    <div class="notice lock">Kokal never sends outreach from <b>${esc(ov.main_domain || 'your main domain')}</b>. It sends from ${hasDomains ? ov.subdomains.length : 'a few'} sending subdomains and spreads the emails evenly across them, so no subdomain gets overheated and your main email stays clean. Replies that need you come to the Inbox, and you answer them from your main domain.</div>
+
+    <div class="card setup-step"><h2><span class="step-n">1</span>Your domain</h2>
+      <form class="form" id="s1"><div class="row">
+        <label>Main domain<input name="main_domain" required value="${esc(ov.main_domain)}" placeholder="kokallogistics.com" autocapitalize="off" spellcheck="false"></label>
+        <label>Your email is hosted by<select name="provider">${Object.entries(ov.providers).map(([k, v]) => `<option value="${k}" ${ov.provider === k ? 'selected' : ''}>${esc(v)}</option>`).join('')}</select></label>
+      </div><div class="row">
+        <label>Sending subdomains<select name="count">${[2, 3, 4, 5, 6].map((n) => `<option ${Math.max(ov.subdomains.length, 3) === n ? 'selected' : ''}>${n}</option>`).join('')}</select></label>
+        <label>Sender name (what people see)<input name="sender_name" value="${esc(ov.sender_name)}" placeholder="Kokal Logistics"></label>
+      </div>
+      <div><button class="btn primary">${hasDomains ? 'Update' : 'Show my DNS settings'}</button></div></form>
+      <p class="small muted">Each subdomain warms up on its own: about 10 emails a day at first, rising to 120 a day, inside office hours. More subdomains means more email per day without pushing any one of them.</p>
+    </div>
+
+    ${hasDomains ? `<div class="card setup-step"><h2><span class="step-n">2</span>Add the sending subdomains and their DNS records</h2>
+      <ol class="steps">${ov.steps.map((t) => `<li>${esc(t)}</li>`).join('')}</ol>
+      <div class="toolbar"><button class="btn" data-action="copy" data-v="${esc(ov.dns_text)}">Copy all records</button><button class="btn" id="s-check">Check DNS and mailboxes</button><span class="small muted" id="s-check-out"></span></div>
+      ${ov.subdomains.map((d) => {
+    const chk = Object.fromEntries((d.last_check?.checks || []).map((c) => [`${c.type}:${c.name}`, c]));
+    const allOk = d.records.every((r) => chk[`${r.type}:${r.name}`]?.status === 'ok');
+    return `<details class="sd" ${allOk ? '' : 'open'}><summary class="sd-head"><b>${esc(d.domain)}</b> ${allOk ? '<span class="badge b-replied">all records found</span>' : d.health != null ? healthBadge(d.health) : ''}<span class="muted small">mailbox ${esc(d.mailbox)}</span></summary>
+        <div class="table-wrap"><table><thead><tr><th>Type</th><th>Host</th><th>Value</th><th>Status</th><th></th></tr></thead><tbody>
+        ${d.records.map((r) => recRow(r, chk[`${r.type}:${r.name}`])).join('')}</tbody></table></div></details>`;
+  }).join('')}
+      <p class="small muted">“Host” is what your DNS editor asks for (relative to ${esc(ov.main_domain)}). DNS changes usually show within an hour.</p>
+    </div>
+
+    <div class="card setup-step"><h2><span class="step-n">3</span>Connect the mailboxes</h2>
+      <p>Create ${ov.subdomains.length === 1 ? 'this mailbox' : `these ${ov.subdomains.length} mailboxes`} with your email provider, all with the same password:</p>
+      <ul class="mailbox-list">${ov.subdomains.map((d) => `<li><code>${esc(d.mailbox)}</code> ${d.account ? '<span class="badge b-replied">connected</span>' : '<span class="badge">not connected</span>'}</li>`).join('')}</ul>
+      <form class="form" id="s3" autocomplete="off">
+        <div class="row">
+          <label>Mailbox password${connected ? ' (leave empty to keep it)' : ''}<input name="password" type="password" autocomplete="new-password" ${connected === ov.subdomains.length ? '' : connected ? '' : 'required'}></label>
+          <label>Mailbox name<input name="mailbox_name" value="${esc((ov.subdomains[0]?.mailbox || 'hello@').split('@')[0])}" ${connected ? 'disabled' : ''}></label>
+        </div>
+        <h3>Your main mailbox, for answering replies <span class="muted small">(optional)</span></h3>
+        <p class="small muted">Used only when you press <b>Send reply</b> in the Inbox. Never for outreach, and Kokal doesn't read it. Skip it if you'll always answer in Outlook.</p>
+        <div class="row">
+          <label>Email on ${esc(ov.main_domain)}<input name="main_email" type="email" value="${esc(ov.main_mailbox?.email || '')}" placeholder="you@${esc(ov.main_domain)}"></label>
+          <label>Its password${ov.main_mailbox ? ' (leave empty to keep it)' : ''}<input name="main_password" type="password" autocomplete="new-password"></label>
+        </div>
+        <div><button class="btn primary">${connected ? 'Save and test' : 'Connect and test'}</button></div>
+      </form>
+      <div id="s3-out"></div>
+    </div>` : ''}
+
+    ${connected ? `<div class="card"><h2>Sending today</h2><div class="table-wrap"><table><thead><tr><th>Subdomain mailbox</th><th>DNS</th><th>Sent today</th><th>Queued</th><th>Status</th></tr></thead><tbody>
+      ${ov.subdomains.filter((d) => d.account).map((d) => `<tr><td><b>${esc(d.mailbox)}</b></td><td>${healthBadge(d.health)}</td>
+        <td>${d.account.sent_today} of ${d.account.allowance}<div class="load"><span style="width:${Math.min(100, (d.account.sent_today / Math.max(1, d.account.allowance)) * 100)}%;background:var(--accent)"></span></div></td>
+        <td>${d.account.queued}</td>
+        <td class="small">${d.account.paused ? `<span class="badge b-bounced">paused</span> ${esc(d.account.pause_reason || '')}` : d.account.imap_error ? `<span class="err">Can't read replies: ${esc(d.account.imap_error)}</span>` : '<span class="badge b-replied">ready</span>'}</td></tr>`).join('')}
+      </tbody></table></div>${ov.main_mailbox ? `<p class="small">Manual replies go out from <b>${esc(ov.main_mailbox.email)}</b>.</p>` : ''}</div>` : ''}`;
+
+  $('#s1').addEventListener('submit', (e) => run(async () => {
+    e.preventDefault();
+    await api('POST', '/setup/domains', Object.fromEntries(new FormData(e.target)));
+    toast('DNS settings ready'); cache.accounts = null; route();
+  }));
+  const showTests = (tests, el) => {
+    el.innerHTML = `<div class="table-wrap" style="margin-top:12px"><table><thead><tr><th>Mailbox</th><th>Sending</th><th>Reading replies</th></tr></thead><tbody>
+      ${Object.entries(tests).map(([email, t]) => `<tr><td>${esc(email)}</td><td class="${t.smtp === 'ok' ? 'ok' : 'err'} small">${t.smtp === 'ok' ? 'Connected' : esc(t.smtp)}</td>
+      <td class="${t.imap === 'ok' ? 'ok' : /^not used/.test(t.imap) ? 'muted' : 'err'} small">${t.imap === 'ok' ? 'Connected' : esc(t.imap)}</td></tr>`).join('')}</tbody></table></div>
+      ${Object.values(tests).some((t) => t.smtp !== 'ok') ? '<p class="small muted">"Authentication failed" means the mailbox doesn\'t exist yet or the password is different. Create the mailboxes in step 2, then try again.</p>' : ''}`;
+  };
+  $('#s3')?.addEventListener('submit', (e) => run(async () => {
+    e.preventDefault();
+    const b = Object.fromEntries(new FormData(e.target));
+    b.timezone = tz;
+    const btn = e.target.querySelector('button.primary');
+    btn.disabled = true; btn.textContent = 'Connecting…';
+    try {
+      const r = await api('POST', '/setup/mailboxes', b);
+      cache.accounts = null;
+      const ok = Object.values(r.tests).filter((t) => t.smtp === 'ok').length;
+      toast(`${ok} of ${Object.keys(r.tests).length} mailboxes connected`, ok < Object.keys(r.tests).length);
+      await route();
+      showTests(r.tests, $('#s3-out'));
+    } finally { btn.disabled = false; }
+  }));
+  $('#s-check')?.addEventListener('click', () => run(async () => {
+    $('#s-check').disabled = true; $('#s-check-out').textContent = 'Checking DNS and logging in to each mailbox…';
+    const r = await api('POST', '/setup/check');
+    await route();
+    if ($('#s3-out')) showTests(r.tests, $('#s3-out'));
   }));
 }
 
@@ -975,11 +1163,12 @@ const PRESETS = {
 async function renderSettings() {
   const [accs, s, sup, tpls] = await Promise.all([accounts(true), GET('/settings'), GET('/suppressions'), templates(true)]);
   view.innerHTML = `<div class="head"><h1>Settings</h1></div>
-    <div class="card"><div class="head"><h2 style="margin:0">Sending accounts (SMTP + IMAP)</h2><div class="spacer"></div><button class="btn primary" id="add-acc">Add account</button></div>
+    <div class="card"><div class="head"><h2 style="margin:0">Mailboxes</h2><div class="spacer"></div><a class="btn primary" href="#/setup">Email setup</a><button class="btn" id="add-acc">Add one by hand</button></div>
+      <p class="small muted">Set up and connect mailboxes in <a href="#/setup">Email setup</a>: one password, no server names. Edit a mailbox here only to change its speed, hours or signature.</p>
       ${accs.filter((a) => a.paused).map((a) => `<div class="notice"><b>${esc(a.from_email)} is paused</b> until ${fmtDate(a.paused_until)}: ${esc(a.pause_reason || '')}
         <button class="link" data-action="resume-acc" data-id="${a.id}">Resume now</button></div>`).join('')}
       ${accs.length ? `<div class="table-wrap"><table><thead><tr><th>Account</th><th>SMTP</th><th>Inbox (IMAP)</th><th>Speed</th><th></th></tr></thead><tbody>
-      ${accs.map((a) => `<tr><td><b>${esc(a.from_name || a.name)}</b><div class="sub">${esc(a.from_email)}</div>${a.active ? '' : '<span class="badge">inactive</span>'}${a.paused ? ' <span class="badge b-bounced">paused</span>' : ''}</td>
+      ${accs.map((a) => `<tr><td><b>${esc(a.from_name || a.name)}</b><div class="sub">${esc(a.from_email)}</div>${a.main ? '<span class="badge b-lead">Main domain · your replies only</span>' : '<span class="badge b-active">Outreach</span>'}${a.active ? '' : ' <span class="badge">inactive</span>'}${a.paused ? ' <span class="badge b-bounced">paused</span>' : ''}</td>
         <td class="small">${esc(a.smtp_host)}:${a.smtp_port}</td>
         <td class="small">${a.imap_host ? `${esc(a.imap_host)}<div class="sub">${a.imap_error ? `<span class="err">${esc(a.imap_error)}</span>` : a.imap_last_check ? `checked ${fmtDate(a.imap_last_check)}` : 'not checked yet'}</div>` : '<span class="err">not set — no reply detection</span>'}</td>
         <td class="small">${a.min_delay_sec}–${a.max_delay_sec}s gaps · ${a.allowance_today}/day today${Number(a.warmup_enabled) && a.allowance_today < a.daily_limit ? ` (warming up to ${a.daily_limit})` : ''}
@@ -1191,7 +1380,7 @@ async function renderDomains() {
         or <b>lookalike domains</b> (get${esc((s.primary_domain || 'acme.com').split('.')[0])}.com, which isolates reputation completely and is safest for high volume).</p>
         <form class="form" id="pf"><div class="row">
           <label>Main domain<input name="primary_domain" value="${esc(s.primary_domain)}" placeholder="acme.com"></label>
-          <label class="check" style="align-self:end"><input type="checkbox" name="protect_primary_domain" ${s.protect_primary_domain === '1' ? 'checked' : ''}> Never send outreach from main-domain mailboxes</label></div>
+          <p class="small" style="align-self:end">Kokal never sends outreach from ${esc(s.primary_domain || 'your main domain')}. Always on.</p></div>
           <div class="row"><label>Cloudflare API token (optional, to create DNS records for you)<input name="cloudflare_api_token" type="password" value="${esc(s.cloudflare_api_token)}" placeholder="Zone → DNS → Edit permission"></label>
           <label>Pause a mailbox when bounces exceed<select name="bounce_pause_rate">${['0.03', '0.05', '0.08', '0.12'].map((v) => `<option value="${v}" ${s.bounce_pause_rate === v ? 'selected' : ''}>${Number(v) * 100}% of last 50</option>`).join('')}</select></label></div>
           <div><button class="btn primary">Save</button> <button type="button" class="btn" id="suggest">Suggest sending domains</button></div></form>
@@ -1212,7 +1401,6 @@ async function renderDomains() {
     e.preventDefault();
     const fd = new FormData(e.target);
     const b = Object.fromEntries(fd);
-    b.protect_primary_domain = fd.has('protect_primary_domain') ? '1' : '0';
     await api('PUT', '/settings', b); toast('Saved');
   }));
   $('#suggest').addEventListener('click', () => run(async () => {

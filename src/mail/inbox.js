@@ -54,12 +54,17 @@ export function handleInbound(parsed, raw, account) {
   const cls = msg ? classify(parsed, { ourAddresses: ours, originalRecipient: msg.to_email }) : pre;
   const contactId = msg?.contact_id ?? get('SELECT id FROM contacts WHERE email = ?', from)?.id ?? null;
 
+  // A human reply that asks something or shows interest goes to the "Needs reply" queue.
+  const needs = cls.type === 'reply' && cls.needsResponse ? 1 : 0;
+  const refs = [].concat(parsed.references || []).join(' ');
   const ins = run(`INSERT INTO inbound (account_id, message_id, contact_id, rfc_message_id, from_email, from_name, subject,
-      classification, sentiment, snippet, return_date, alternate_emails, received_at)
-      VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+      classification, sentiment, snippet, return_date, alternate_emails, received_at, needs_response, response_reason, body, references_hdr)
+      VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
   account.id, msg?.id ?? null, contactId, rfcId, from, cls.fromName, cls.subject, cls.type, cls.sentiment,
   cls.type === 'bounce' || cls.type === 'blocked' ? (cls.diagnostic || cls.snippet) : cls.snippet,
-  cls.returnDate, JSON.stringify(cls.alternates), sqlTime(parsed.date || new Date()));
+  cls.returnDate, JSON.stringify(cls.alternates), sqlTime(parsed.date || new Date()),
+  needs, needs ? cls.responseReason : null, cls.type === 'reply' ? (cls.body || '').slice(0, 8000) : null, refs || null);
+  if (needs) logEvent('needs_reply', { messageId: msg?.id ?? null, contactId, detail: cls.responseReason });
   const inboundId = Number(ins.lastInsertRowid);
   if (!msg) return { id: inboundId, classification: cls, matched: false };
 

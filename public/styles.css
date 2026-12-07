@@ -274,3 +274,31 @@ td select { max-width: 100%; }
 @media (prefers-reduced-motion: reduce) { .side { transition: none; } }
 .notice.lock { background: var(--blue-bg); color: var(--blue); }
 ol.steps { margin: 0; padding-left: 20px; display: grid; gap: 8px; }
+
+/* Needs reply + email setup */
+.nav-count { margin-left: auto; min-width: 20px; height: 20px; padding: 0 6px; border-radius: 99px; background: var(--red); color: #fff; font-size: 12px; font-weight: 700; display: inline-grid; place-items: center; line-height: 1; }
+.btn .nav-count { margin-left: 6px; }
+.tabbar a { position: relative; }
+.tabbar .nav-count { position: absolute; top: 2px; left: calc(50% + 6px); margin: 0; }
+a.notice.needs { display: block; color: var(--amber); border: 1px solid transparent; background: var(--amber-bg); border-color: color-mix(in srgb, var(--amber) 40%, transparent); text-decoration: none; }
+a.notice.needs:hover { border-color: var(--amber); }
+a.tile { color: inherit; text-decoration: none; }
+a.tile:hover { border-color: var(--accent); }
+tr.needs-row td:first-child { box-shadow: inset 3px 0 0 var(--amber); }
+.btn-row { display: flex; gap: 6px; flex-wrap: wrap; }
+.thread { border: 1px solid var(--line); border-radius: 12px; padding: 12px 14px; margin: 10px 0; }
+.thread.them { background: var(--bg); }
+.thread.you { border-color: color-mix(in srgb, var(--accent) 35%, transparent); }
+details.thread summary { cursor: pointer; font-weight: 500; }
+.mail-body { white-space: pre-wrap; overflow-wrap: anywhere; margin-top: 6px; max-height: 260px; overflow: auto; }
+.setup-step h2 { display: flex; align-items: center; gap: 10px; }
+.step-n { width: 28px; height: 28px; border-radius: 50%; background: var(--accent); color: #fff; display: inline-grid; place-items: center; font-size: 14px; flex: none; }
+.sd { border-top: 1px solid var(--line); padding: 4px 0; }
+.sd-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 12px 0; cursor: pointer; list-style: none; }
+.sd-head::-webkit-details-marker { display: none; }
+.sd-head::before { content: "›"; font-size: 18px; color: var(--muted); transition: transform .15s; }
+.sd[open] > .sd-head::before { transform: rotate(90deg); }
+@media (max-width: 760px) { tr.needs-row td:first-child { box-shadow: none; } tr.needs-row { box-shadow: inset 3px 0 0 var(--amber); } }
+.mailbox-list { display: grid; gap: 6px; padding-left: 18px; margin: 8px 0 16px; }
+.mailbox-list code { font-size: 14px; }
+.modal-actions .btn { text-decoration: none; }

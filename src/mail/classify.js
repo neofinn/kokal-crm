@@ -109,10 +109,27 @@ export function classify(mail, { ourAddresses = [], originalRecipient = null } =
     return result;
   }
   result.type = 'reply';
+  result.body = body.trim();
   result.sentiment = sentiment(body);
+  const need = needsReply(body, result.sentiment);
+  result.needsResponse = need.needed;
+  result.responseReason = need.reason;
   // Humans sometimes forward you: "I'm not the right person, try jane@acme.com"
   result.alternates = findAlternates(body, { exclude: [from, originalRecipient, ...ourAddresses] });
   return result;
+}
+
+/**
+ * Does this human reply need a person to answer it? Yes when it asks something
+ * (a question mark, or "could you / please send / what are your rates…") or shows
+ * interest ("interested", "let's talk", "call me"). A plain "no thanks" does not.
+ */
+const ASK = /\b(could you|can you|would you|will you|do you|are you|is there|is it|please (send|share|let|provide|quote|advise|confirm|call|explain)|send (me|us|over)|share (your|the|some)|what (is|are|was|would|about)|how (much|many|long|soon|do|does|would|can)|when (can|could|would|will|is|are)|where (do|is|are)|which|who (is|would|handles)|any (chance|availability)|let me know|i('d| would) like to know|wondering|quote for|rates? for|pricing for)\b/i;
+export function needsReply(text, mood = sentiment(text)) {
+  const t = String(text || '').slice(0, 3000);
+  if (/\?/.test(t) || ASK.test(t)) return { needed: true, reason: 'Asked a question' };
+  if (mood === 'positive') return { needed: true, reason: 'Interested' };
+  return { needed: false, reason: null };
 }
 
 export function sentiment(text) {

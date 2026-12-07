@@ -230,6 +230,26 @@ addColumn('companies', 'stage', "TEXT NOT NULL DEFAULT 'lead'");   // lead | act
 addColumn('companies', 'account_manager_id', 'INTEGER REFERENCES team_members(id) ON DELETE SET NULL');
 addColumn('companies', 'converted_at', 'TEXT');
 
+// Mailbox role: 'outreach' (sending subdomains) or 'main' (main domain: manual replies and team notes only).
+addColumn('mail_accounts', 'role', "TEXT NOT NULL DEFAULT 'outreach'");
+// Replies a person must answer ("Needs reply" queue), and how they were answered.
+addColumn('inbound', 'needs_response', 'INTEGER NOT NULL DEFAULT 0');
+addColumn('inbound', 'response_reason', 'TEXT');
+addColumn('inbound', 'body', 'TEXT');
+addColumn('inbound', 'references_hdr', 'TEXT');
+addColumn('inbound', 'handled_at', 'TEXT');
+addColumn('inbound', 'handled_how', 'TEXT');   // kokal | outlook | done
+db.exec(`
+CREATE TABLE IF NOT EXISTS manual_replies (
+  id INTEGER PRIMARY KEY,
+  inbound_id INTEGER REFERENCES inbound(id) ON DELETE SET NULL,
+  contact_id INTEGER REFERENCES contacts(id) ON DELETE SET NULL,
+  account_id INTEGER REFERENCES mail_accounts(id) ON DELETE SET NULL,
+  to_email TEXT NOT NULL, subject TEXT, body TEXT, message_id TEXT,
+  sent_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+`);
+
 export const all = (sql, ...p) => db.prepare(sql).all(...p);
 export const get = (sql, ...p) => db.prepare(sql).get(...p);
 export const run = (sql, ...p) => db.prepare(sql).run(...p);
@@ -265,7 +285,9 @@ const DEFAULT_SETTINGS = {
   company_name: '',
   physical_address: '',
   primary_domain: '',              // your main business domain, e.g. acme.com
-  protect_primary_domain: '1',     // never send bulk outreach from accounts on the primary domain
+  protect_primary_domain: '1',     // always on: outreach never uses main-domain mailboxes
+  mail_provider: 'hostinger',
+  setup_mailbox: 'hello',          // mailbox name on each sending subdomain (hello@go.acme.com)      // who hosts the mailboxes (quick setup fills in SMTP/IMAP from this)
   cloudflare_api_token: '',        // optional: lets the domain wizard create DNS records for you
   bounce_pause_rate: '0.08',       // auto-pause an account when >8% of its last 50 emails bounced
   notify_account_manager: '1',     // email the account manager a handover when an account is assigned to them

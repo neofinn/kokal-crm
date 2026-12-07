@@ -1,27 +1,56 @@
 import { all, get, run, tx, logEvent, getSettings } from '../db.js';
 import { token } from '../crypto.js';
+import { FREE_DOMAINS } from '../util.js';
 import { sendQueued, isSuppressed } from './sender.js';
 import { markContactStatus } from './lifecycle.js';
 import { recipientProvider } from './mx.js';
 import { capBucket, dailyAllowance, inSendWindow, nextDelayMs, providerCap, simulate } from './pacing.js';
 
-function primaryDomainAccounts() {
-  const st = getSettings();
-  const primary = String(st.primary_domain || '').toLowerCase().trim();
-  if (!primary || st.protect_primary_domain !== '1') return new Set();
-  return new Set(all('SELECT id, from_email FROM mail_accounts').filter((a) => a.from_email.toLowerCase().endsWith(`@${primary}`)).map((a) => a.id));
+/**
+ * A main-domain mailbox: marked 'main', or its address is on the main domain itself
+ * (you@acme.com, not hello@go.acme.com). These are never used for outreach, with no
+ * fallback: they only send manual replies and team notes.
+ */
+export function isMainAccount(acc, settings = getSettings()) {
+  if (!acc) return false;
+  if (acc.role === 'main') return true;
+  const primary = String(settings.primary_domain || '').toLowerCase().trim();
+  return !!primary && String(acc.from_email || '').toLowerCase().endsWith(`@${primary}`);
 }
 
-/** Active accounts that may send outreach (primary-domain accounts excluded when protected, if others exist). */
+/** Active sending-subdomain mailboxes that may send outreach. */
 export function outreachAccounts() {
-  const active = all('SELECT * FROM mail_accounts WHERE active = 1 ORDER BY id');
-  const protectedIds = primaryDomainAccounts();
-  const safe = active.filter((a) => !protectedIds.has(a.id));
-  return safe.length ? safe : active;
+  const s = getSettings();
+  return all('SELECT * FROM mail_accounts WHERE active = 1 ORDER BY id').filter((a) => !isMainAccount(a, s));
 }
 
 export function defaultAccount() {
   return outreachAccounts()[0];
+}
+
+/** The main-domain mailbox used for manual replies (and team notes), if one is set up. */
+export function mainAccount() {
+  const s = getSettings();
+  const accs = all('SELECT * FROM mail_accounts WHERE active = 1 ORDER BY id');
+  return accs.find((a) => a.role === 'main') || accs.find((a) => isMainAccount(a, s)) || null;
+}
+
+const isPaused = (a) => !!(a.paused_until && new Date(`${a.paused_until.replace(' ', 'T')}Z`) > new Date());
+
+/**
+ * Room left on each mailbox: today's allowance (warm-up aware) minus what it already sent
+ * today and what is already queued for it. Rotation always hands the next company to the
+ * mailbox with the most room, so no single subdomain runs hot.
+ */
+function mailboxLoad(pool) {
+  const load = new Map();
+  for (const a of pool) {
+    const used = get(`SELECT
+        (SELECT COUNT(*) FROM messages WHERE account_id = ? AND sent_at >= date('now')) +
+        (SELECT COUNT(*) FROM messages WHERE account_id = ? AND status IN ('queued','sending')) n`, a.id, a.id).n;
+    load.set(a.id, { allowance: Math.max(1, dailyAllowance(a)), used, paused: isPaused(a) });
+  }
+  return load;
 }
 
 /**
@@ -36,17 +65,31 @@ export function enqueue({
 }) {
   const template = templateId ? get('SELECT * FROM templates WHERE id = ?', templateId) : null;
   if (!template && !(subject && body)) throw new Error('Choose an email template');
-  const pool = accountId === 'rotate' ? outreachAccounts() : [accountId ? get('SELECT * FROM mail_accounts WHERE id = ?', accountId) : defaultAccount()].filter(Boolean);
-  if (!pool.length) throw new Error('Add a sending (SMTP) account in Settings first');
+  // No account given means rotate across every sending subdomain.
+  const rotate = accountId === 'rotate' || accountId == null;
+  const chosen = rotate ? null : get('SELECT * FROM mail_accounts WHERE id = ?', accountId);
+  if (chosen && isMainAccount(chosen)) throw new Error(`${chosen.from_email} is on your main domain. Kokal never sends outreach from it: use a sending subdomain.`);
+  const pool = rotate ? outreachAccounts() : [chosen].filter(Boolean);
+  if (!pool.length) throw new Error('Set up your sending subdomains first (Email setup)');
   const account = pool[0];
-  // Rotation is "sticky" per company domain: everyone at one company hears from the same sender.
+  // Rotation is "sticky" per company domain (everyone at one company hears from the same
+  // sender) and load-balanced: each new company goes to the mailbox with the most room today.
   const byDomain = new Map();
-  let rr = 0;
+  const load = pool.length > 1 ? mailboxLoad(pool) : null;
   const pick = (email) => {
     if (pool.length === 1) return pool[0];
-    const d = email.split('@')[1];
-    if (!byDomain.has(d)) byDomain.set(d, pool[rr++ % pool.length]);
-    return byDomain.get(d);
+    const dom = email.split('@')[1];
+    const d = FREE_DOMAINS.has(dom) ? email : dom;   // gmail.com etc. is not one company
+    if (!byDomain.has(d)) {
+      const best = [...pool].sort((x, y) => {
+        const a = load.get(x.id); const b = load.get(y.id);
+        return (a.paused - b.paused) || (a.used / a.allowance - b.used / b.allowance) || (a.used - b.used);
+      })[0];
+      byDomain.set(d, best);
+    }
+    const acc = byDomain.get(d);
+    load.get(acc.id).used++;
+    return acc;
   };
 
   return tx(() => {
@@ -128,6 +171,14 @@ export async function processQueue({ maxPerTick = 50 } = {}) {
     run("UPDATE messages SET status='queued' WHERE status='sending'");
     const orphan = defaultAccount();
     if (orphan) run("UPDATE messages SET account_id = ? WHERE status='queued' AND account_id IS NULL", orphan.id);
+    // Anything queued on a main-domain mailbox (e.g. from before it was marked main) moves to a subdomain.
+    const st = getSettings();
+    const mains = all('SELECT * FROM mail_accounts').filter((a) => isMainAccount(a, st)).map((a) => a.id);
+    if (mains.length) {
+      const list = mains.join(',');
+      if (orphan) run(`UPDATE messages SET account_id = ? WHERE status='queued' AND account_id IN (${list})`, orphan.id);
+      else run(`UPDATE messages SET status='cancelled', label='cancelled', error='Main-domain mailboxes never send outreach; add a sending subdomain' WHERE status='queued' AND account_id IN (${list})`);
+    }
 
     let progress = true;
     while (progress && sent < maxPerTick) {

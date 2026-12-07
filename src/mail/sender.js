@@ -5,6 +5,7 @@ import { renderEmail } from './render.js';
 import { htmlToText } from '../util.js';
 import { applyLabel, markContactStatus } from './lifecycle.js';
 import { throttleSignal } from './pacing.js';
+import { isMainAccount, defaultAccount } from './queue.js';
 
 const transports = new Map();
 
@@ -58,8 +59,18 @@ function fromDomain(account) {
 /** Send one queued message row. Returns the final status. */
 export async function sendQueued(msg) {
   const contact = msg.contact_id ? get('SELECT * FROM contacts WHERE id = ?', msg.contact_id) : null;
-  const account = get('SELECT * FROM mail_accounts WHERE id = ?', msg.account_id);
+  let account = get('SELECT * FROM mail_accounts WHERE id = ?', msg.account_id);
   if (!account) return fail(msg, 'No sending account configured', true);
+  if (isMainAccount(account)) {
+    // Never from the main domain: hand it to a sending subdomain, or don't send at all.
+    const alt = defaultAccount();
+    if (!alt) {
+      run("UPDATE messages SET status='cancelled', label='cancelled', error='Main-domain mailboxes never send outreach; add a sending subdomain' WHERE id = ?", msg.id);
+      return 'cancelled';
+    }
+    run('UPDATE messages SET account_id = ? WHERE id = ?', alt.id, msg.id);
+    account = alt;
+  }
   if (isSuppressed(msg.to_email)) {
     run("UPDATE messages SET status='cancelled', label='unsubscribed', error='Recipient is on the suppression list' WHERE id = ?", msg.id);
     return 'cancelled';
@@ -160,4 +171,40 @@ function fail(msg, error, permanent) {
 export function closeTransports() {
   for (const { transport } of transports.values()) transport.close();
   transports.clear();
+}
+
+/** Quote text the way mail clients do: "On <date>, <name> wrote:" then "> " lines. */
+export function quoteText(text, who, when) {
+  const lines = String(text || '').trim().split(/\r?\n/).slice(0, 40).map((l) => `> ${l}`).join('\n');
+  return `On ${when}, ${who} wrote:\n${lines}`;
+}
+
+/**
+ * Answer a reply by hand from the main-domain mailbox. Threads onto their message
+ * (In-Reply-To / References), plain text, no tracking pixel and no unsubscribe footer:
+ * this is a personal email, not outreach.
+ */
+export async function sendManualReply({ inbound, body, account }) {
+  if (!account) throw new Error('Add your main mailbox (Email setup) to reply from your main domain, or use Reply in Outlook');
+  if (!String(body || '').trim()) throw new Error('Write a reply first');
+  const subject = /^re:/i.test(inbound.subject || '') ? inbound.subject : `Re: ${inbound.subject || ''}`.trim();
+  const refs = [...String(inbound.references_hdr || '').split(/\s+/).filter(Boolean), inbound.rfc_message_id].filter(Boolean);
+  const messageId = `<kokal.manual.${Date.now().toString(36)}.${Math.random().toString(36).slice(2, 10)}@${fromDomain(account)}>`;
+  const when = new Date(`${String(inbound.received_at || '').replace(' ', 'T')}Z`);
+  const quoted = inbound.body ? `\n\n${quoteText(inbound.body, inbound.from_name || inbound.from_email, isNaN(when) ? 'earlier' : when.toUTCString())}` : '';
+  const text = `${String(body).trim()}${account.signature ? `\n\n${account.signature}` : ''}${quoted}`;
+  const mail = {
+    from: account.from_name ? { name: account.from_name, address: account.from_email } : account.from_email,
+    to: inbound.from_name ? { name: inbound.from_name, address: inbound.from_email } : inbound.from_email,
+    subject,
+    text,
+    messageId,
+    ...(inbound.rfc_message_id ? { inReplyTo: inbound.rfc_message_id, references: refs } : {}),
+  };
+  await transportFor(account).sendMail(mail);
+  const r = run('INSERT INTO manual_replies (inbound_id, contact_id, account_id, to_email, subject, body, message_id) VALUES (?, ?, ?, ?, ?, ?, ?)',
+    inbound.id, inbound.contact_id, account.id, inbound.from_email, subject, String(body).trim(), messageId);
+  run("UPDATE inbound SET handled_at = datetime('now'), handled_how = 'kokal' WHERE id = ?", inbound.id);
+  logEvent('manual_reply', { messageId: inbound.message_id, contactId: inbound.contact_id, detail: `from ${account.from_email}` });
+  return { id: Number(r.lastInsertRowid), from: account.from_email, subject };
 }

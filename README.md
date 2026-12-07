@@ -124,3 +124,17 @@ testbench/             in-browser test bench (build with npm run build:testbench
 ## Browser demo
 
 `npm run build:demo` builds `demo/dist/`: the whole app, meaning the real UI and the real server code (routes, queue, pacing, inbox classifier, team rules), running in the browser on SQLite compiled to WebAssembly. SMTP, IMAP and DNS are simulated: no email leaves the page, and simulated recipients open, click, reply, go out of office, auto-reply, bounce and unsubscribe. Each viewer's demo data stays in their own browser (IndexedDB) and resets from the Demo badge. Serve the folder from any static host to show the app without a server.
+
+## Email setup in one step
+
+Open **Email setup**, type your main domain (e.g. `kokallogistics.com`) and pick who hosts your email. Kokal:
+
+1. picks 2–6 sending subdomains (`go.`, `hi.`, …) and lists every DNS record for them (SPF, DKIM, DMARC, MX), with the host names your DNS editor asks for and a "Copy all records" button;
+2. after you create one mailbox per subdomain (same password for all), connects them with one password: SMTP and IMAP servers come from the provider;
+3. optionally connects your main-domain mailbox, used only to send your manual replies.
+
+**The main domain never sends outreach.** Mailboxes on it are refused for campaigns, and anything queued on one is moved to a subdomain. Sending rotates across the subdomains by default: each new company goes to the mailbox with the most room left today (warm-up aware), and everyone at one company hears from the same sender.
+
+## Needs reply
+
+A human reply that asks a question or shows interest goes to **Inbox → Needs reply** (count shown in the menu and on the dashboard). Outreach to that person has already stopped. Answer it with **Send reply** (from your main mailbox, threaded, no tracking) or **Outlook** (opens a reply with their email quoted), or mark it done.

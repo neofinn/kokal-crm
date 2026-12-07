@@ -109,7 +109,7 @@ export function teamOverview() {
 function internalAccount() {
   const primary = String(getSettings().primary_domain || '').toLowerCase();
   const accs = all('SELECT * FROM mail_accounts WHERE active = 1 ORDER BY id');
-  return accs.find((a) => primary && a.from_email.toLowerCase().endsWith(`@${primary}`)) || accs[0] || null;
+  return accs.find((a) => a.role === 'main') || accs.find((a) => primary && a.from_email.toLowerCase().endsWith(`@${primary}`)) || accs[0] || null;
 }
 
 export function handoverEmail(companyId, member) {

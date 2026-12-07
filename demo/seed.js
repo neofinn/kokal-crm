@@ -3,7 +3,8 @@
 // first campaign goes out, so replies, opens, bounces and out-of-office notices start
 // arriving within a minute.
 import { run, get, setSettings } from '../src/db.js';
-import { createDomain, checkDomain } from '../src/domains/domains.js';
+import { checkDomain } from '../src/domains/domains.js';
+import { planDomains, connectMailboxes } from '../src/setup.js';
 import { importRows } from '../src/import/importer.js';
 import { detectMapping } from '../src/import/columns.js';
 import { enqueue } from '../src/mail/queue.js';
@@ -57,20 +58,17 @@ export async function seed(request) {
     if (!r.ok) throw new Error(`${method} ${url}: ${j.error}`);
     return j;
   };
-  setSettings({ primary_domain: 'kokallogistics.com', company_name: 'Kokal Logistics', physical_address: 'Kokal Logistics, Mumbai, India' });
+  setSettings({ physical_address: 'Kokal Logistics, Mumbai, India' });
 
-  // A warmed-up sending subdomain on Hostinger: outreach never touches the main domain.
-  const dom = createDomain({ domain: 'go.kokallogistics.com', provider: 'hostinger', parent: 'kokallogistics.com' });
-  run("UPDATE sending_domains SET created_at = datetime('now', '-21 days') WHERE id = ?", dom.id);
-  await checkDomain(dom.id);
-
-  const pacing = { per_minute: 20, daily_limit: 300, speed_preset: 'custom', min_delay_sec: 2, max_delay_sec: 4, window_start: '00:00', window_end: '23:59',
-    send_days: '0,1,2,3,4,5,6', warmup_enabled: false, provider_caps: { microsoft: 300, google: 300, other: 300 } };
-  const hostinger = { smtp_host: 'smtp.hostinger.com', smtp_port: 465, smtp_secure: true, imap_host: 'imap.hostinger.com', imap_port: 993, imap_secure: true, imap_same_as_smtp: true };
-  const outreach = await call('POST', '/accounts', { name: 'Outreach · go.kokallogistics.com', from_name: 'Kokal Logistics', from_email: 'hello@go.kokallogistics.com',
-    smtp_user: 'hello@go.kokallogistics.com', smtp_pass: 'demo-password', ...hostinger, ...pacing });
-  await call('POST', '/accounts', { name: 'Team mailbox (main domain)', from_name: 'Kokal Team', from_email: 'team@kokallogistics.com',
-    smtp_user: 'team@kokallogistics.com', smtp_pass: 'demo-password', ...hostinger, ...pacing });
+  // Email setup, the way a user does it: main domain in, three sending subdomains out,
+  // one password for their mailboxes, plus the main mailbox for answering replies by hand.
+  const ov = planDomains({ mainDomain: 'kokallogistics.com', provider: 'hostinger', count: 3, senderName: 'Kokal Logistics' });
+  run("UPDATE sending_domains SET created_at = datetime('now', '-21 days')");
+  for (const d of ov.subdomains) await checkDomain(d.id);
+  connectMailboxes({ password: 'demo-password', timezone: 'UTC', mainEmail: 'team@kokallogistics.com', mainPassword: 'demo-password', mainName: 'Kokal Logistics' });
+  // Demo pace: seconds between emails instead of minutes, all day, every day.
+  run(`UPDATE mail_accounts SET min_delay_sec = 2, max_delay_sec = 4, per_minute = 20, daily_limit = 300, warmup_enabled = 0,
+    window_start = '00:00', window_end = '23:59', send_days = '0,1,2,3,4,5,6', provider_caps = ? WHERE role = 'outreach'`, JSON.stringify({ microsoft: 300, google: 300, other: 300 }));
 
   const intro = await call('POST', '/templates', { name: 'Intro: India–Europe freight', subject: '{{company|your}} shipments to Europe',
     body: 'Hi {{first_name|there}},\n\nKokal Logistics moves FCL and LCL freight between India and Europe with door-to-door tracking. Importers like {{company|yours}} usually save 8–12% on ocean freight with us.\n\nWould a 15-minute call to compare your current lanes be useful? Our routes are here: https://kokallogistics.com/routes\n\nBest regards,\nKokal Logistics' });
@@ -91,5 +89,5 @@ export async function seed(request) {
   if (harbor) convertCompany(harbor.id, { memberId: maya.id, note: 'Signed annual contract: 40 TEU a month' });
 
   const ids = PEOPLE.filter((p) => !NOT_YET.has(p[0])).map((p) => get('SELECT id FROM contacts WHERE email = ?', p[0])?.id).filter(Boolean);
-  enqueue({ contactIds: ids, templateId: intro.id, accountId: outreach.id, campaignName: 'December intro: EU importers', listId: imp.list_id });
+  enqueue({ contactIds: ids, templateId: intro.id, accountId: 'rotate', campaignName: 'December intro: EU importers', listId: imp.list_id });
 }

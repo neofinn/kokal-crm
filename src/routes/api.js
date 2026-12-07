@@ -7,11 +7,12 @@ import { parseSpreadsheet } from '../import/parse.js';
 import { detectMapping, FIELDS } from '../import/columns.js';
 import { importRows, upsertContact, mapRow } from '../import/importer.js';
 import nodemailer from 'nodemailer';
-import { enqueue, processQueue, resetPacing, estimate, outreachAccounts } from '../mail/queue.js';
+import { enqueue, processQueue, resetPacing, estimate, outreachAccounts, isMainAccount, mainAccount } from '../mail/queue.js';
+import { overview as setupOverview, planDomains, connectMailboxes, dnsText, MAIL_HOSTS } from '../setup.js';
 import { SPEED_PRESETS, simulate, speedWarnings, dailyAllowance } from '../mail/pacing.js';
 import { createDomain, getDomain, listDomains, checkDomain, availability, pushToCloudflare } from '../domains/domains.js';
 import { suggestSubdomains, suggestLookalikes, normaliseDomain } from '../domains/plan.js';
-import { transportFor } from '../mail/sender.js';
+import { transportFor, sendManualReply } from '../mail/sender.js';
 import { renderEmail } from '../mail/render.js';
 import { pollAccount, pollAll } from '../mail/inbox.js';
 import { applyLabel, markContactStatus, sweep, LABELS } from '../mail/lifecycle.js';
@@ -39,6 +40,7 @@ api.get('/stats', (req, res) => {
     companies: get('SELECT COUNT(*) n FROM companies').n,
     contacts_by_status: Object.fromEntries(all('SELECT status, COUNT(*) n FROM contacts GROUP BY status').map((r) => [r.status, r.n])),
     queued: get("SELECT COUNT(*) n FROM messages WHERE status IN ('queued','sending')").n,
+    needs_reply: get('SELECT COUNT(*) n FROM inbound WHERE needs_response = 1 AND handled_at IS NULL').n,
     sent, opened, replied, bounced,
     open_rate: sent ? opened / sent : 0,
     reply_rate: sent ? replied / sent : 0,
@@ -364,13 +366,13 @@ api.post('/templates/preview', (req, res) => {
 const ACCOUNT_COLS = ['name', 'from_name', 'from_email', 'reply_to', 'smtp_host', 'smtp_port', 'smtp_secure', 'smtp_user',
   'imap_host', 'imap_port', 'imap_secure', 'imap_user', 'imap_mailbox', 'per_minute', 'daily_limit', 'signature', 'active',
   'min_delay_sec', 'max_delay_sec', 'window_start', 'window_end', 'send_days', 'timezone', 'warmup_enabled', 'warmup_start',
-  'warmup_increment', 'provider_caps', 'speed_preset'];
+  'warmup_increment', 'provider_caps', 'speed_preset', 'role'];
 const INT_COLS = ['smtp_port', 'imap_port', 'per_minute', 'daily_limit', 'min_delay_sec', 'max_delay_sec', 'warmup_start', 'warmup_increment'];
 const BOOL_COLS = ['smtp_secure', 'imap_secure', 'active', 'warmup_enabled'];
 const MASK = '••••••••';
 const publicAccount = (a) => a && ({ ...a, smtp_pass: a.smtp_pass ? MASK : '', imap_pass: a.imap_pass ? MASK : '',
   paused: !!(a.paused_until && new Date(`${a.paused_until.replace(' ', 'T')}Z`) > new Date()),
-  allowance_today: dailyAllowance(a), warnings: speedWarnings(a) });
+  allowance_today: dailyAllowance(a), warnings: speedWarnings(a), main: isMainAccount(a), outreach: !!a.active && !isMainAccount(a) });
 
 function accountValues(b) {
   const vals = {};
@@ -406,7 +408,7 @@ async function testConnection(a) {
       out.imap_messages = box.exists;
     } catch (e) { out.imap = e.responseText || e.message; }
     try { await client.logout(); } catch { /* ignore */ }
-  } else out.imap = 'not configured (reply / bounce detection disabled)';
+  } else out.imap = a.role === 'main' ? 'not used (this mailbox only sends your replies)' : 'not configured (reply / bounce detection disabled)';
   return out;
 }
 
@@ -494,13 +496,13 @@ api.post('/send', wrap(async (req, res) => {
       scheduledAt: b.scheduled_at ? new Date(b.scheduled_at).toISOString().replace('T', ' ').slice(0, 19) : null,
     });
     processQueue().catch(() => {});
-    const ids2 = b.account_id === 'rotate' ? outreachAccounts().map((x) => x.id) : [int(b.account_id) || outreachAccounts()[0]?.id];
+    const ids2 = !b.account_id || b.account_id === 'rotate' ? outreachAccounts().map((x) => x.id) : [int(b.account_id) || outreachAccounts()[0]?.id];
     res.json({ ...r, estimate: estimate(r.queued, ids2) });
   } catch (e) { res.status(400).json({ error: e.message }); }
 }));
 
 api.get('/send/estimate', (req, res) => {
-  const ids = req.query.account_id === 'rotate' ? outreachAccounts().map((x) => x.id) : [int(req.query.account_id) || outreachAccounts()[0]?.id].filter(Boolean);
+  const ids = !req.query.account_id || req.query.account_id === 'rotate' ? outreachAccounts().map((x) => x.id) : [int(req.query.account_id) || outreachAccounts()[0]?.id].filter(Boolean);
   res.json({ estimate: estimate(int(req.query.count, 0), ids), accounts: ids.length });
 });
 
@@ -549,13 +551,74 @@ api.post('/messages/:id/label', (req, res) => {
 });
 
 // ---------------------------------------------------------------- inbox
+const INBOUND_SQL = `SELECT i.*, c.full_name contact_name, c.email contact_email, co.name company_name, co.id company_id,
+    m.subject sent_subject, a.from_email via_email
+  FROM inbound i LEFT JOIN contacts c ON c.id = i.contact_id LEFT JOIN companies co ON co.id = c.company_id
+  LEFT JOIN messages m ON m.id = i.message_id LEFT JOIN mail_accounts a ON a.id = i.account_id`;
 api.get('/inbound', (req, res) => {
-  const where = req.query.classification ? 'WHERE i.classification = ?' : '';
-  const params = req.query.classification ? [req.query.classification] : [];
-  res.json(all(`SELECT i.*, c.full_name contact_name, c.email contact_email, co.name company_name, co.id company_id
-    FROM inbound i LEFT JOIN contacts c ON c.id = i.contact_id LEFT JOIN companies co ON co.id = c.company_id
-    ${where} ORDER BY i.id DESC LIMIT 300`, ...params));
+  const where = [];
+  const params = [];
+  if (req.query.classification) { where.push('i.classification = ?'); params.push(req.query.classification); }
+  if (req.query.needs === '1') where.push('i.needs_response = 1 AND i.handled_at IS NULL');
+  if (req.query.needs === 'done') where.push('i.needs_response = 1 AND i.handled_at IS NOT NULL');
+  res.json(all(`${INBOUND_SQL} ${where.length ? `WHERE ${where.join(' AND ')}` : ''} ORDER BY i.id DESC LIMIT 300`, ...params));
 });
+api.get('/inbound/counts', (req, res) => res.json({
+  needs_reply: get('SELECT COUNT(*) n FROM inbound WHERE needs_response = 1 AND handled_at IS NULL').n,
+}));
+api.get('/inbound/:id', (req, res) => {
+  const i = get(`${INBOUND_SQL} WHERE i.id = ?`, int(req.params.id));
+  if (!i) return res.status(404).json({ error: 'Not found' });
+  const sent = i.message_id ? get('SELECT id, subject, body, sent_at, to_email FROM messages WHERE id = ?', i.message_id) : null;
+  const main = mainAccount();
+  res.json({
+    ...i, sent,
+    replies: all('SELECT r.*, a.from_email FROM manual_replies r LEFT JOIN mail_accounts a ON a.id = r.account_id WHERE inbound_id = ? ORDER BY id', i.id),
+    reply_from: main ? { email: main.from_email, name: main.from_name } : null,
+  });
+});
+api.post('/inbound/:id/reply', wrap(async (req, res) => {
+  const i = get('SELECT * FROM inbound WHERE id = ?', int(req.params.id));
+  if (!i) return res.status(404).json({ error: 'Not found' });
+  try { res.json(await sendManualReply({ inbound: i, body: req.body?.body, account: mainAccount() })); } catch (e) { res.status(400).json({ error: e.response || e.message }); }
+}));
+api.post('/inbound/:id/handled', (req, res) => {
+  const how = ['outlook', 'done'].includes(req.body?.how) ? req.body.how : 'done';
+  run("UPDATE inbound SET needs_response = 1, handled_at = datetime('now'), handled_how = ? WHERE id = ?", how, int(req.params.id));
+  res.json({ ok: true });
+});
+api.post('/inbound/:id/reopen', (req, res) => {
+  run('UPDATE inbound SET needs_response = 1, handled_at = NULL, handled_how = NULL WHERE id = ?', int(req.params.id));
+  res.json({ ok: true });
+});
+
+// ---------------------------------------------------------------- one-step email setup
+const setupView = () => { const ov = setupOverview(); return { ...ov, dns_text: dnsText(ov), providers: Object.fromEntries(Object.entries(MAIL_HOSTS).map(([k, v]) => [k, v.label])) }; };
+api.get('/setup', (req, res) => res.json(setupView()));
+api.post('/setup/domains', (req, res) => {
+  const b = req.body || {};
+  try { planDomains({ mainDomain: b.main_domain, provider: b.provider, count: b.count, senderName: b.sender_name }); res.json(setupView()); } catch (e) { res.status(400).json({ error: e.message }); }
+});
+api.post('/setup/mailboxes', wrap(async (req, res) => {
+  const b = req.body || {};
+  let r;
+  try {
+    r = connectMailboxes({ password: b.password, senderName: b.sender_name, mailboxName: b.mailbox_name, timezone: b.timezone,
+      mainEmail: b.main_email, mainPassword: b.main_password, mainName: b.main_name });
+  } catch (e) { return res.status(400).json({ error: e.message }); }
+  resetPacing();
+  res.json({ created: r.created, updated: r.updated, tests: await testAll(), ...setupView() });
+}));
+api.post('/setup/check', wrap(async (req, res) => {
+  const ov = setupOverview();
+  await Promise.all(ov.subdomains.map((d) => checkDomain(d.id).catch(() => null)));
+  res.json({ tests: await testAll(), ...setupView() });
+}));
+async function testAll() {
+  const out = {};
+  await Promise.all(all('SELECT * FROM mail_accounts WHERE active = 1').map(async (a) => { out[a.from_email] = await testConnection(a); }));
+  return out;
+}
 api.post('/inbox/poll', wrap(async (req, res) => res.json(await pollAll())));
 
 // ---------------------------------------------------------------- suppressions & settings
