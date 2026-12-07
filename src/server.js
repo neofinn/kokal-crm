@@ -11,6 +11,7 @@ import { processQueue } from './mail/queue.js';
 import { pollAll } from './mail/inbox.js';
 import { sweep } from './mail/lifecycle.js';
 import { startInboundServer } from './mail/inbound-server.js';
+import { retryForwards } from './mail/receive.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -64,6 +65,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     every(2000, () => processQueue(), 'queue');
     every(120000, () => pollAll(), 'inbox', 5000);
     every(15 * 60e3, () => sweep(), 'sweep');
+    every(10 * 60e3, () => retryForwards(), 'forward');
     // Kokal's reply inbox (replies and bounces for every company's reply domain). Docker maps port 25 to it.
     if (process.env.INBOUND_SMTP_PORT) startInboundServer(Number(process.env.INBOUND_SMTP_PORT));
   }

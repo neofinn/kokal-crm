@@ -14,6 +14,7 @@ import { isMainAccount } from './mail/queue.js';
 import { inboxAccount } from './mail/receive.js';
 import { createDirectTransport } from './mail/direct.js';
 import { config } from './config.js';
+import { forwardAddress } from './mail/receive.js';
 import { currentWorkspace } from './db.js';
 
 /** SMTP for your main mailbox, used only if you want to answer replies from inside Kokal. */
@@ -78,6 +79,7 @@ export function overview() {
     server: {
       ip: s.server_ip || '', mail_host: s.mail_host || '', reply_domain: s.reply_domain || '', reply_to: s.reply_to_address || '',
       forward_to: s.forward_replies_to || '',
+      forward_effective: forwardAddress(s),   // blank forward_to: the main mailbox
       shared: !!(config.multiCompany && s.mail_host && main && !s.mail_host.endsWith(`.${main}`)),   // a Kokal server several companies use
       ip_fixed: !!config.serverIp,
       inbound_port: process.env.INBOUND_SMTP_PORT ? Number(process.env.INBOUND_SMTP_PORT) : null,

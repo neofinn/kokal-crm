@@ -157,13 +157,20 @@ test('the reply inbox receives replies and bounces, flags questions, and forward
   assert.equal(list[0].response_reason, 'Asked a question');
   assert.equal(db.get('SELECT label FROM messages WHERE id = ?', sent.id).label, 'replied');
 
-  // Forwarded to the Outlook mailbox; pressing Reply there answers the prospect.
+  // Forwarded to the main mailbox right away, in the same email chain; pressing Reply there answers
+  // the prospect in the thread they already have.
   assert.ok(await waitFor(() => received.length === before + 1));
   const fwd = received.at(-1);
   assert.deepEqual(fwd.envelope.rcptTo.map((x) => x.address), ['rahul@kokallogistics.com']);
   assert.equal(fwd.mail.replyTo.value[0].address, 'buyer1@company1.com');
-  assert.match(fwd.mail.subject, /^\[Needs reply\] Re: /);
-  assert.match(fwd.mail.text, /10 containers/);
+  assert.equal(fwd.mail.subject, `Re: ${sent.subject}`, 'the same subject, so it threads');
+  assert.equal(fwd.mail.inReplyTo, '<their-1@company1.com>');
+  assert.deepEqual([].concat(fwd.mail.references), [sent.message_id, '<their-1@company1.com>']);
+  assert.match(fwd.mail.text, /^Hi, could you send rates for 10 containers/);
+  assert.match(fwd.mail.text, /wrote:\n> Freight idea for Company1/);
+  assert.doesNotMatch(fwd.mail.text, /flagged|Press Reply|#\/inbox/, 'nothing internal that would be quoted back to them');
+  assert.equal(fwd.mail.headers.get('x-kokal-needs-reply'), 'Asked a question');
+  assert.ok(await waitFor(() => db.get("SELECT forwarded_to FROM inbound WHERE from_email = 'buyer1@company1.com'").forwarded_to === 'rahul@kokallogistics.com'));
 
   // A bounce comes back to bounce+<token>@: matched by the address alone.
   const victim = db.get("SELECT * FROM messages WHERE to_email = 'buyer2@company2.com'");
@@ -225,4 +232,22 @@ test('answer a reply from the main mailbox, or mark it answered in Outlook', asy
   assert.equal((await api('GET', '/inbound/counts')).needs_reply, 1);
   await api('POST', `/inbound/${item.id}/handled`, { how: 'outlook' });
   assert.equal((await api('GET', '/inbound/counts')).needs_reply, 0);
+});
+
+test('with no forwarding address, replies that need a person go to the main mailbox; failed forwards are retried', async () => {
+  db.setSettings({ forward_replies_to: '' });
+  const { forwardAddress, retryForwards } = await import('../src/mail/receive.js');
+  assert.equal(forwardAddress(), 'rahul@kokallogistics.com');            // the main mailbox from the test above
+  const sent = db.get("SELECT * FROM messages WHERE to_email = 'buyer5@company5.com'");
+  const before = received.length;
+  await deliverToKokal({ from: 'buyer5@company5.com', to: 'replies@reply.kokallogistics.com', subject: `Re: ${sent.subject}`,
+    messageId: '<their-5@company5.com>', inReplyTo: sent.message_id, references: sent.message_id, text: 'Interested. Can we talk on Thursday?' });
+  assert.ok(await waitFor(() => received.length === before + 1));
+  assert.deepEqual(received.at(-1).envelope.rcptTo.map((x) => x.address), ['rahul@kokallogistics.com']);
+  assert.equal(received.at(-1).mail.inReplyTo, '<their-5@company5.com>');
+  // A forward that failed is sent again by the background retry; one that never failed is left alone.
+  db.run("UPDATE inbound SET forwarded_at = NULL, forward_tries = 1 WHERE from_email = 'buyer5@company5.com'");
+  assert.equal(await retryForwards(), 1);
+  assert.ok(await waitFor(() => received.length === before + 2));
+  assert.equal(await retryForwards(), 0);
 });

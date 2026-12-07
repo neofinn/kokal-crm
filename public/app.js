@@ -1411,6 +1411,8 @@ async function loadInboxPane(id, qs) {
       <div><span>Company</span><b>${i.company_id ? `<a href="#/company/${i.company_id}">${esc(i.company_name)}</a>` : '–'}</b></div>
       <div><span>Contact</span><b>${i.contact_id ? `<a href="#/contact/${i.contact_id}">${esc(LABEL_TEXT[i.contact_status] || i.contact_status || 'Open')}</a>` : '–'}</b></div>
       <div><span>Campaign</span><b>${esc(i.campaign_name || '–')}</b></div>
+      ${i.forwarded_at ? `<div><span>Forwarded</span><b title="In the same email chain">${esc(i.forwarded_to)}, ${fmtDate(i.forwarded_at)}</b></div>`
+        : i.forward_tries ? `<div><span>Forwarded</span><b>Not yet: trying again</b></div>` : ''}
     </div>`;
   if (!open) return;
   const u = () => outlookUrls(i, $('#p-form')?.elements.body.value || '');
@@ -1547,7 +1549,8 @@ async function renderSetup() {
         <div class="plan-box" id="s-plan"></div></div>
       <div class="row">
         <label>Sender name (what people see)<input name="sender_name" value="${esc(ov.sender_name)}" placeholder="Your company name"></label>
-        <label>Forward questions to (optional)<input name="forward_to" type="email" value="${esc(srv.forward_to)}" placeholder="you@${esc(ov.main_domain || 'kokallogistics.com')}"></label>
+        <label>Forward replies that need you to<input name="forward_to" type="email" value="${esc(srv.forward_to)}" placeholder="${esc(srv.forward_effective || `you@${ov.main_domain || 'kokallogistics.com'}`)}">
+          <span class="muted small hint">Right away, in the same email chain: press Reply there to answer them. Blank: your main mailbox.</span></label>
       </div>
       <details class="sd"><summary class="small muted">More options</summary><div class="row">
         <label>Sender address before @<input name="mailbox_name" value="${esc(ov.mailbox_name)}"></label>
@@ -1617,7 +1620,7 @@ async function renderSetup() {
         <td>${d.account.sent_today} of ${d.account.allowance}<div class="load"><span style="width:${Math.min(100, (d.account.sent_today / Math.max(1, d.account.allowance)) * 100)}%;background:var(--accent)"></span></div></td>
         <td>${d.account.queued}</td>
         <td class="small">${d.account.paused ? `<span class="badge b-bounced">paused</span> ${esc(d.account.pause_reason || '')}` : '<span class="badge b-replied">ready</span>'}</td></tr>`).join('')}
-      </tbody></table></div><p class="small">Replies go to <b>${esc(srv.reply_to)}</b>${srv.forward_to ? `; the ones that need you are forwarded to <b>${esc(srv.forward_to)}</b>` : ''}.${ov.main_mailbox ? ` Manual replies from ${APP} go out from <b>${esc(ov.main_mailbox.email)}</b>.` : ''}</p></div>` : ''}`;
+      </tbody></table></div><p class="small">Replies go to <b>${esc(srv.reply_to)}</b>${srv.forward_effective ? `; the ones that need you are forwarded right away to <b>${esc(srv.forward_effective)}</b>, in the same email chain` : ''}.${ov.main_mailbox ? ` Manual replies from ${APP} go out from <b>${esc(ov.main_mailbox.email)}</b>.` : ''}</p></div>` : ''}`;
 
   const showPlan = () => {
     const n = Number($('#s-count').value), p = sendingPlan(n);
