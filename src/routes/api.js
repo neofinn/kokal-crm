@@ -2,6 +2,7 @@ import express from 'express';
 import multer from 'multer';
 import { ImapFlow } from 'imapflow';
 import { all, get, run, tx, getSettings, setSettings, logEvent, wsKey } from '../db.js';
+import { brandName } from '../brand.js';
 import { encrypt, decrypt, token } from '../crypto.js';
 import { parseSpreadsheet } from '../import/parse.js';
 import { detectMapping, FIELDS } from '../import/columns.js';
@@ -394,7 +395,7 @@ function accountValues(b) {
 async function testConnection(a) {
   const out = { smtp: null, imap: null };
   if (a.transport === 'direct' || a.role === 'inbox') {
-    return { smtp: a.role === 'inbox' ? 'built in: receives replies and bounces' : 'Kokal mail server (no login needed)', imap: 'not needed: replies come to the Kokal reply inbox' };
+    return { smtp: a.role === 'inbox' ? 'built in: receives replies and bounces' : 'built-in mail server (no login needed)', imap: 'not needed: replies come to the built-in reply inbox' };
   }
   const t = nodemailer.createTransport({ host: a.smtp_host, port: Number(a.smtp_port), secure: !!a.smtp_secure, connectionTimeout: 15000, greetingTimeout: 10000,
     auth: a.smtp_user ? { user: a.smtp_user, pass: decrypt(a.smtp_pass) } : undefined,
@@ -472,8 +473,8 @@ api.post('/accounts/:id/send-test', wrap(async (req, res) => {
   const to = req.body?.to;
   if (!a || !isEmail(to)) return res.status(400).json({ error: 'Valid "to" address required' });
   const info = await transportFor(a).sendMail({
-    from: { name: a.from_name || '', address: a.from_email }, to, subject: 'Kokal CRM test email',
-    text: `This is a test from Kokal CRM using the "${a.name}" account. If you got this, sending works.`,
+    from: { name: a.from_name || '', address: a.from_email }, to, subject: `${brandName()} test email`,
+    text: `This is a test from ${brandName()} using the "${a.name}" account. If you got this, sending works.`,
   });
   res.json({ ok: true, response: info.response });
 }));

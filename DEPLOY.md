@@ -1,45 +1,58 @@
-# Going live on kokallogistics.com (Hostinger)
+# Installing on your own server
 
-Kokal needs an always-on server: it is its own mail server (it sends every email itself and receives the replies
-and bounces), and it serves the open-tracking pixel, click links and unsubscribe pages. A Hostinger **VPS**
-(KVM 1 is enough) is the simplest home: unlike Hostinger's web and cloud hosting, a VPS may use port 25.
-The CRM will live at **https://crm.kokallogistics.com**.
+Every company runs its own copy of the CRM on its own server, with its own name, colour and logo. You receive
+the code as a zip (`kokal-crm-<version>.zip`, made with `npm run package`); the installer does the rest.
+
+The CRM needs an always-on server with **root access and port 25**: it is its own mail server (it sends every
+email itself and receives replies and bounces), and it serves the open-tracking pixel, click links and
+unsubscribe pages. That means a **VPS** (for example Hostinger KVM 1: 1 vCPU, 4 GB RAM is plenty).
+cPanel / shared web hosting can't run it: no root, no Docker, and port 25 is blocked.
+
+The example below uses **kokallogistics.com** with the CRM at **https://crm.kokallogistics.com**.
 
 ## 1. Server (about 10 minutes)
 
-1. In hPanel buy or open a **VPS**, choose the **Ubuntu 24.04** template, and note its IP address.
-2. In hPanel → **Domains → kokallogistics.com → DNS / Nameservers**, add:
+1. Create a VPS with **Ubuntu 24.04** (or Debian 12) and note its IP address.
+2. At the DNS host of `kokallogistics.com`, add:
 
    | Type | Name | Value |
    |---|---|---|
-   | A | `crm` | your VPS IP |
-   | A | `mail` | your VPS IP (the shared mail server; also set the VPS Reverse DNS to `mail.kokallogistics.com`) |
+   | A | `crm` | the VPS IP |
+   | A | `mail` | the VPS IP |
 
-3. Connect to the server (hPanel → VPS → **Browser terminal**, or `ssh root@IP`) and run:
+   In the VPS panel, set **Reverse DNS (PTR)** for the IP to `mail.kokallogistics.com`.
+3. Copy the zip to the server (`scp kokal-crm-1.0.0.zip root@IP:`, or upload it in the VPS file manager),
+   connect (`ssh root@IP` or the panel's browser terminal) and run:
 
    ```bash
-   apt-get update && apt-get install -y git
-   git clone https://github.com/neofinn/kokal-crm.git && cd kokal-crm
-   sudo bash deploy/install.sh crm.kokallogistics.com you@kokallogistics.com
+   apt-get install -y unzip
+   unzip kokal-crm-*.zip -d kokal && cd kokal
+   sudo bash install.sh crm.kokallogistics.com
    ```
 
-   The email is yours as the person who runs Kokal: you'll see every company on the **All companies** page.
+   The installer, by itself: installs Docker; opens the firewall (22, 80, 443, 25); checks outgoing port 25;
+   creates `deploy/.env` with a fresh encryption key, a **setup code**, the server IP and the mail name
+   `mail.kokallogistics.com`; checks the DNS record; starts the CRM behind Caddy, which gets the HTTPS
+   certificate; and installs a nightly backup. At the end it prints the setup code.
+4. Open **https://crm.kokallogistics.com**. The first-run screen asks for:
+   * the **setup code**;
+   * company name and domain (`kokallogistics.com`);
+   * **branding**: the CRM's name, colour and logo;
+   * your name, email on that domain and password. You become the admin.
+5. Colleagues sign up at `https://crm.kokallogistics.com/#/signup` with their `@kokallogistics.com` email,
+   confirm it, and you approve them on the **Users** page. Other domains can't sign up.
 
-   The repository is private, so `git clone` asks for your GitHub username and a
-   [personal access token](https://github.com/settings/tokens) (read access to this repository) as the password.
+   Confirmation emails need the mail records from step 2. Until they are live a confirmation may not arrive;
+   the link is also written to the log (`cd deploy && docker compose logs kokal`).
 
-4. The script installs Docker, creates `deploy/.env` (encryption key, server IP, mail server name
-   `mail.kokallogistics.com`), and starts Kokal behind Caddy, which gets the HTTPS certificate by itself.
-5. Open **https://crm.kokallogistics.com**, choose **Create an account** and sign up with your
-   `@kokallogistics.com` email. Confirm it from the email Kokal sends: you're the company's admin. Colleagues sign
-   up the same way and you approve them on the **Users** page. Other companies sign up with their own work email
-   and get their own separate workspace.
+### Backups and updates
 
-   The confirmation email needs the mail server records from step 2 (A record for `mail`, reverse DNS). Until they
-   are live it may not arrive; the link is also written to the server log (`docker compose logs kokal`).
-
-Update later with `git pull && cd deploy && docker compose up -d --build`. Data lives in the `kokal-data` Docker
-volume. Back it up with `docker compose cp kokal:/app/data ./backup`.
+* Backups run every night at 02:30 into `/var/backups/kokal` (14 days kept), including `deploy/.env`. Run one now
+  with `sudo kokal-backup`. Copy them off the server now and then.
+* To update, unzip the new version over the old folder (your `deploy/.env` and data are kept) and run
+  `sudo bash deploy/update.sh`: it backs up, rebuilds and restarts.
+* Running `install.sh` again is safe: it keeps the existing secrets.
+* Data lives in the `kokal-data` Docker volume.
 
 ## 2. Email (no mailboxes to create)
 
@@ -80,6 +93,6 @@ questions as **Needs reply**, and forwards human replies to your Outlook address
 
 ## Not on a VPS?
 
-Hostinger's shared and cloud hosting plans can run Node.js apps on some plans, but Kokal needs Node.js 22.5 or newer
-and a process that keeps running for its send queue and inbox checks. If your plan can't guarantee both, use a VPS.
-Any other Docker host works with the same `deploy/` folder.
+Shared/cPanel hosting (Hostinger web hosting, HostyCare cPanel plans and similar) can't run the CRM: there is no
+root access or Docker, the plan can't receive mail on port 25, outgoing port 25 is usually blocked, and you can't set
+reverse DNS for a shared IP. Any VPS or cloud server where port 25 is open works with the same installer.

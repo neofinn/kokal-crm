@@ -6,6 +6,8 @@ export const config = {
   dbPath: ':memory:',
   secret: 'kokal-demo',
   noAuth: true,
+  multiCompany: false,
+  setupCode: '',
   platformAdmins: [],
   mailHost: '',
   serverIp: '',

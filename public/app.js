@@ -80,16 +80,93 @@ document.addEventListener('click', (e) => {
 actions['close-modal'] = closeModal;
 const run = async (fn) => { try { await fn(); } catch (e) { toast(e.message, true); } };
 
+// ------------------------------------------------------------------ branding
+// Each company's own copy carries its name, colour and logo (Settings → Branding, or first-run setup).
+let BRAND = { name: 'Kokal CRM', color: '#1240e0', logo: '' };
+let APP = BRAND.name;
+const brandMark = () => (BRAND.logo ? `<img class="logo-img" src="${esc(BRAND.logo)}" alt="">` : `<span class="logo">${esc(APP.trim()[0] || 'K')}</span>`);
+function applyBrand(b) {
+  BRAND = { ...BRAND, ...b };
+  APP = BRAND.name;
+  const root = document.documentElement.style;
+  root.setProperty('--accent', `light-dark(${BRAND.color}, color-mix(in srgb, ${BRAND.color} 60%, white))`);
+  root.setProperty('--accent-btn', BRAND.color);
+  root.setProperty('--accent-2', `light-dark(color-mix(in srgb, ${BRAND.color} 10%, white), color-mix(in srgb, ${BRAND.color} 22%, #0b0f1d))`);
+  $$('.brand:not(.big), .top-title').forEach((el) => {
+    const close = el.querySelector('.close-side');
+    el.innerHTML = `${brandMark()}<span>${esc(APP)}</span>`;
+    if (close) el.append(close);
+  });
+  let icon = document.querySelector('link[rel=icon]');
+  if (!icon) { icon = document.createElement('link'); icon.rel = 'icon'; document.head.append(icon); }
+  icon.href = BRAND.logo || `data:image/svg+xml,${encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><rect width="32" height="32" rx="8" fill="${BRAND.color}"/><text x="16" y="22" font-size="18" font-family="sans-serif" font-weight="700" fill="#fff" text-anchor="middle">${esc(APP.trim()[0] || 'K')}</text></svg>`)}`;
+  document.title = APP;
+}
+/** Read an image file as a data URL (logos are stored inline, up to 300 KB). */
+const readLogo = (file) => new Promise((resolve, reject) => {
+  if (!file) return resolve(undefined);
+  if (file.size > 300 * 1024) return reject(new Error('Use a logo smaller than 300 KB'));
+  const r = new FileReader();
+  r.onload = () => resolve(r.result);
+  r.onerror = () => reject(new Error('Could not read the logo'));
+  r.readAsDataURL(file);
+});
+
+// ------------------------------------------------------------------ first-run setup
+// A company's own server, just installed: whoever has the installer's setup code names the CRM,
+// gives the company domain and becomes the first admin.
+function installScreen() {
+  $('#shell').classList.add('hidden');
+  $('#login').classList.remove('hidden');
+  $('#auth-card').classList.add('wide');
+  $('#auth-card').innerHTML = `<div class="brand big">${brandMark()} <span>Set up your CRM</span></div>
+    <p class="muted small auth-sub">One time only. Afterwards your colleagues sign up with their company email and you approve them.</p>
+    <form class="form" id="inst" autocomplete="off">
+      <label>Setup code <span class="muted small">(printed by the installer; also SETUP_CODE in deploy/.env)</span><input name="setup_code" required autocapitalize="characters" spellcheck="false" autofocus></label>
+      <h3>Your company</h3>
+      <div class="row"><label>Company name<input name="company" required placeholder="Kokal Logistics" autocomplete="organization"></label>
+        <label>Company domain<input name="domain" required placeholder="kokallogistics.com" autocapitalize="off" spellcheck="false"></label></div>
+      <h3>Branding</h3>
+      <div class="row"><label>Name of your CRM<input name="brand_name" placeholder="Kokal CRM"></label>
+        <label>Colour<input name="color" type="color" value="${esc(BRAND.color)}"></label></div>
+      <label>Logo <span class="muted small">(optional: PNG, JPG, WebP or SVG, square works best, up to 300 KB)</span><input name="logo" type="file" accept="image/png,image/jpeg,image/webp,image/svg+xml"></label>
+      <h3>You (the first admin)</h3>
+      <div class="row"><label>Your name<input name="name" required autocomplete="name"></label>
+        <label>Your email on that domain<input name="email" type="email" required autocomplete="email"></label></div>
+      <label>Password <span class="muted small">(8+ characters)</span><input name="password" type="password" minlength="8" required autocomplete="new-password"></label>
+      <button class="btn primary" type="submit">Finish setup</button>
+    </form><p class="err small" id="auth-err"></p>`;
+  const f = $('#inst');
+  f.company.addEventListener('input', () => { f.brand_name.placeholder = `${f.company.value.trim() || 'Your company'} CRM`; });
+  f.color.addEventListener('input', () => applyBrand({ color: f.color.value }));
+  f.addEventListener('submit', (e) => {
+    e.preventDefault();
+    const btn = f.querySelector('button');
+    btn.disabled = true;
+    (async () => {
+      const b = Object.fromEntries(new FormData(f));
+      b.logo = await readLogo(f.logo.files[0]);
+      await api('POST', '/install', b);
+      $('#auth-card').classList.remove('wide');
+      applyBrand(await GET('/brand'));
+      history.replaceState(null, '', '#/setup');
+      toast('All set. Next: Email setup.');
+      ME = {};
+      return boot();
+    })().catch((err) => { $('#auth-err').textContent = err.message; btn.disabled = false; });
+  });
+}
+
 // ------------------------------------------------------------------ auth
 // Sign in, create an account (work email only), forgot / reset password. The hash says which.
 const AUTH_PATHS = ['/login', '/signup', '/forgot', '/reset'];
 function authScreen() {
   const { path, query } = parseHash();
   const mode = path === '/signup' ? 'signup' : path === '/forgot' ? 'forgot' : path === '/reset' ? 'reset' : 'login';
-  const note = query.verified === 'active' ? ['ok', 'Email confirmed. You are the admin of your company on Kokal: sign in to start.']
+  const note = query.verified === 'active' ? ['ok', 'Email confirmed. You are the admin of your company on ' + APP + ': sign in to start.']
     : query.verified === 'pending' ? ['ok', 'Email confirmed. An admin of your company needs to approve you; you will get an email when they do.']
       : query.error ? ['err', query.error] : null;
-  const head = (sub) => `<div class="brand big"><span class="logo">K</span> Kokal CRM</div><p class="muted small auth-sub">${sub}</p>
+  const head = (sub) => `<div class="brand big">${brandMark()} <span>${esc(APP)}</span></div><p class="muted small auth-sub">${sub}</p>
     ${note ? `<p class="${note[0]} small">${esc(note[1])}</p>` : ''}`;
   const forms = {
     login: `${head('Sign in to your company workspace')}
@@ -130,8 +207,8 @@ function authScreen() {
       if (mode === 'signup') {
         const r = await api('POST', '/auth/signup', b);
         const ws = r.workspace;
-        return done('Check your email', `<p>We sent a link to <b>${esc(r.user.email)}</b>. Open it to confirm your address${ws?.created ? `. You'll be the admin of <b>${esc(ws.domain)}</b> on Kokal.` : ws ? `, then an admin of ${esc(ws.domain)} approves you.` : '.'}</p>
-          ${r.email_sent === false ? '<p class="err small">The email could not be sent right now. Ask whoever runs your Kokal to check its mail server.</p>' : ''}`);
+        return done('Check your email', `<p>We sent a link to <b>${esc(r.user.email)}</b>. Open it to confirm your address${ws?.created ? `. You'll be the admin of <b>${esc(ws.domain)}</b> on ${APP}.` : ws ? `, then an admin of ${esc(ws.domain)} approves you.` : '.'}</p>
+          ${r.email_sent === false ? '<p class="err small">The email could not be sent right now. Ask whoever runs your ' + APP + ' to check its mail server.</p>' : ''}`);
       }
       if (mode === 'forgot') {
         await api('POST', '/auth/forgot', b);
@@ -154,7 +231,9 @@ $('#logout').addEventListener('click', async () => { await api('POST', '/auth/lo
 
 let ME = {};
 async function boot() {
+  try { applyBrand(await GET('/brand')); } catch { /* keep the default look */ }
   ME = await GET('/me');
+  if (ME.install_required) return installScreen();
   if (!ME.authenticated) return showLogin();
   $('#login').classList.add('hidden');
   $('#shell').classList.remove('hidden');
@@ -174,7 +253,7 @@ async function renderUsers() {
   const users = await GET('/users');
   const pending = users.filter((u) => u.status === 'pending');
   const btn = (u, action, label, cls = '') => `<button class="btn sm ${cls}" data-action="user-act" data-id="${u.id}" data-act="${action}">${label}</button>`;
-  view.innerHTML = `<div class="head"><h1>Users</h1><span class="muted">people at ${esc(ME.workspace.domain)} who can use Kokal</span></div>
+  view.innerHTML = `<div class="head"><h1>Users</h1><span class="muted">people at ${esc(ME.workspace.domain)} who can use ${APP}</span></div>
     <div class="notice">Anyone with an <b>@${esc(ME.workspace.domain)}</b> email can ask to join at <code>${esc(ME.public_url)}/#/signup</code>. They confirm their email, then wait here until an admin approves them.</div>
     ${pending.length ? `<div class="card"><h2>Waiting for approval (${pending.length})</h2>
       ${pending.map((u) => `<div class="needs-row"><div><b>${esc(u.name)}</b> <span class="muted">${esc(u.email)}</span><div class="sub">asked ${fmtDate(u.verified_at || u.created_at)}</div></div>
@@ -208,11 +287,11 @@ actions['user-act'] = (el) => run(async () => {
 // ------------------------------------------------------------------ all companies (platform admins)
 async function renderPlatform() {
   const r = await GET('/platform/workspaces');
-  view.innerHTML = `<div class="head"><h1>All companies</h1><span class="muted">everyone using this Kokal</span></div>
+  view.innerHTML = `<div class="head"><h1>All companies</h1><span class="muted">everyone using this ${APP}</span></div>
     <div class="card"><h2>Shared mail server</h2>
       ${r.mail_host ? `<p>Every company sends from <b>${esc(r.server_ip || 'this server')}</b> as <b>${esc(r.mail_host)}</b>, and their reply domains point their MX at it. One company's spam hurts everyone's delivery: suspend a company if its bounces climb.</p>`
     : '<p class="err">Set <code>MAIL_HOST</code> and <code>SERVER_IP</code> in the server\'s <code>.env</code> so every company shares one mail server name with reverse DNS.</p>'}
-      <p class="small muted">Reply inbox ${r.inbound ? 'is listening on port 25' : 'is off (start Kokal with the deploy kit)'}.</p></div>
+      <p class="small muted">Reply inbox ${r.inbound ? 'is listening on port 25' : 'is off (start ' + APP + ' with the deploy kit)'}.</p></div>
     <div class="card"><div class="table-wrap"><table><thead><tr><th>Company</th><th>People</th><th>Contacts</th><th>Sent (7 days)</th><th>Bounced</th><th>Status</th><th></th></tr></thead><tbody>
       ${r.workspaces.map((w) => {
     const rate = w.sent_7d ? w.bounced_7d / w.sent_7d : 0;
@@ -296,6 +375,7 @@ function parseHash() {
 }
 async function route() {
   const { path, query } = parseHash();
+  if (ME.install_required) return installScreen();
   if (AUTH_PATHS.includes(path) || !$('#login').classList.contains('hidden')) {
     if (!(ME.authenticated && ME.auth_required)) return showLogin();
     location.hash = '#/';
@@ -305,7 +385,7 @@ async function route() {
     const m = path.match(re);
     if (m) {
       $$('[data-nav]').forEach((a) => a.classList.toggle('active', a.dataset.nav === nav));
-      document.title = `${NAV_TITLES[nav] || 'Kokal'} · Kokal CRM`;
+      document.title = `${NAV_TITLES[nav] || '' + APP + ''} · ${APP}`;
       $('#shell').classList.remove('nav-open');
       if (!$('#modal').classList.contains('hidden')) closeModal();
       window.scrollTo(0, 0);
@@ -410,10 +490,10 @@ async function renderDashboard() {
     <div class="head"><h1>Dashboard</h1><div class="spacer"></div>
       <a class="btn" href="#/import">Import contacts</a>
       <button class="btn primary" data-action="send-all-new">Email all new contacts</button></div>
-    ${noAccounts ? '<div class="notice">Email isn\'t set up yet. <a href="#/setup">Enter your main domain</a> and Kokal gives you every DNS setting.</div>' : ''}
+    ${noAccounts ? '<div class="notice">Email isn\'t set up yet. <a href="#/setup">Enter your main domain</a> and ' + APP + ' gives you every DNS setting.</div>' : ''}
     ${s.needs_reply ? `<a class="notice needs" href="#/inbox?needs=1"><b>${s.needs_reply} ${s.needs_reply === 1 ? 'reply needs' : 'replies need'} you.</b> People asked a question or said they're interested. Answer from your main mailbox or Outlook →</a>` : ''}
     ${s.accounts.filter((a) => a.imap_error).map((a) => `<div class="notice">Inbox check failed for ${esc(a.from_email)}: ${esc(a.imap_error)}</div>`).join('')}
-    ${s.accounts.length && !s.accounts.some((a) => a.imap_host) ? '<div class="notice">Kokal can\'t read replies yet. Finish <a href="#/setup">Email setup</a> to connect the mailboxes.</div>' : ''}
+    ${s.accounts.length && !s.accounts.some((a) => a.imap_host) ? '<div class="notice">' + APP + ' can\'t read replies yet. Finish <a href="#/setup">Email setup</a> to connect the mailboxes.</div>' : ''}
     <div class="tiles">
       <a class="tile ${s.needs_reply ? 'hl' : ''}" href="#/inbox?needs=1"><div class="l">Needs your reply</div><div class="v">${s.needs_reply}</div></a>
       <div class="tile"><div class="l">Contacts</div><div class="v">${s.contacts.toLocaleString()}</div></div>
@@ -746,7 +826,7 @@ const outlookLinks = (emails, label = 'Email in Outlook') => {
     <a class="btn" href="https://outlook.office.com/mail/deeplink/compose?to=${encodeURIComponent(to)}" target="_blank" rel="noopener">Outlook on the web</a>`;
 };
 const managedNotice = (co, who = 'this company') => `<div class="notice lock"><b>Active account${co.manager_name || co.manager?.name ? `, handled by ${esc(co.manager_name || co.manager.name)}` : ''}.</b>
-  Kokal no longer emails ${esc(who)}: no campaigns, follow-ups or automatic replies. Write from your own Outlook mailbox instead.</div>`;
+  ${APP} no longer emails ${esc(who)}: no campaigns, follow-ups or automatic replies. Write from your own Outlook mailbox instead.</div>`;
 
 async function renderTeam() {
   const t = await GET('/team');
@@ -787,7 +867,7 @@ async function renderTeam() {
           <ol class="steps">
             <li>When a lead buys, open the company and press <b>Convert to active account</b>.</li>
             <li>Choose the account manager, there or here. Nothing is assigned automatically.</li>
-            <li>From that moment Kokal sends the company <b>nothing</b>, and anything still queued to them is cancelled. The manager writes from their own Outlook.</li>
+            <li>From that moment ${APP} sends the company <b>nothing</b>, and anything still queued to them is cancelled. The manager writes from their own Outlook.</li>
           </ol>
           <form class="form" id="rules" style="margin-top:14px">
             <label class="check"><input type="checkbox" name="notify_account_manager" ${t.notify ? 'checked' : ''}> Email the manager a handover note when I assign them an account (it goes to the manager only)</label>
@@ -822,7 +902,7 @@ function memberModal(m) {
       <div class="row"><label>Role<select name="role">${Object.entries(ROLE_TEXT).map(([k, v]) => `<option value="${k}" ${(m?.role || 'account_manager') === k ? 'selected' : ''}>${v}</option>`).join('')}</select></label>
         <label>Target max accounts<input name="capacity" type="number" min="1" value="${m?.capacity ?? 25}"></label></div>
       ${m ? `<label class="check"><input type="checkbox" name="active" ${m.active ? 'checked' : ''}> Active</label>
-        <p class="muted small" style="margin:0">Deactivating ${esc(m.name)} moves their ${m.load} account${m.load === 1 ? '' : 's'} to “waiting for a manager”. The accounts stay active, and Kokal still won't email them.</p>` : ''}
+        <p class="muted small" style="margin:0">Deactivating ${esc(m.name)} moves their ${m.load} account${m.load === 1 ? '' : 's'} to “waiting for a manager”. The accounts stay active, and ${APP} still won't email them.</p>` : ''}
     </form>
     <div class="modal-actions">${m ? '<button class="btn danger" id="m-del" style="margin-right:auto">Remove</button>' : ''}
       <button class="btn" data-action="close-modal">Cancel</button><button class="btn primary" id="m-save">${m ? 'Save' : 'Add'}</button></div>`, (box) => {
@@ -849,7 +929,7 @@ function accountCard(co, team) {
   const managed = stage === 'active' || co.account_manager_id;
   if (!managed) {
     return `<div class="card acct"><div class="head" style="margin-bottom:10px"><h2 style="margin:0">Account</h2>${badge(stage)}</div>
-      <p class="muted" style="margin-top:0">${stage === 'churned' ? 'This customer churned. Kokal can email them again.' : 'A lead. Kokal can send it outreach and follow-ups.'}
+      <p class="muted" style="margin-top:0">${stage === 'churned' ? 'This customer churned. ' + APP + ' can email them again.' : 'A lead. ' + APP + ' can send it outreach and follow-ups.'}
       When they become a customer, convert it and choose an account manager.</p>
       <button class="btn primary" data-action="convert-co" data-id="${co.id}" data-name="${esc(co.name)}">${stage === 'churned' ? 'Reactivate account' : 'Convert to active account'}</button></div>`;
   }
@@ -874,7 +954,7 @@ async function convertModal({ companyId, contactId, name: label }) {
       <label>Account manager<select id="cv-m"><option value="">Assign later</option>
         ${ams.map((m) => `<option value="${m.id}">${esc(m.name)} (${m.load}/${m.capacity})</option>`).join('')}</select></label>
       ${ams.length ? '' : '<div class="notice" style="margin:0">No account managers yet. <a href="#/team">Add them on the Team page</a>, or assign later.</div>'}
-      <div class="notice lock" style="margin:0"><b>Kokal will stop emailing ${esc(label)}.</b> Anything still queued to their contacts is cancelled, and no campaigns,
+      <div class="notice lock" style="margin:0"><b>${APP} will stop emailing ${esc(label)}.</b> Anything still queued to their contacts is cancelled, and no campaigns,
         follow-ups or automatic replies will reach them. Their account manager writes from Outlook.</div>
     </div>
     <div class="modal-actions"><button class="btn" data-action="close-modal">Cancel</button><button class="btn primary" id="cv-go">Convert</button></div>`, (box) => {
@@ -1097,7 +1177,7 @@ async function renderInbox(query) {
   const types = ['reply', 'out_of_office', 'auto_reply', 'left_company', 'unsubscribe', 'bounce', 'blocked', 'delayed'];
   const cur = query.needs ? `needs-${query.needs}` : query.classification || '';
   const chip = (key, href, text) => `<a class="btn sm ${cur === key ? 'primary' : ''}" href="#/inbox${href}">${text}</a>`;
-  const HOW = { kokal: 'Answered from Kokal', outlook: 'Answered in Outlook', done: 'Marked done' };
+  const HOW = { kokal: 'Answered from ' + APP + '', outlook: 'Answered in Outlook', done: 'Marked done' };
   view.innerHTML = `<div class="head"><h1>Inbox</h1><span class="muted">everything that came back from your outreach</span><div class="spacer"></div>
     <button class="btn" id="poll">Check mail now</button></div>
     <div class="toolbar chips">
@@ -1106,7 +1186,7 @@ async function renderInbox(query) {
       ${chip('', '', 'All')}
       ${types.map((t) => chip(t, `?classification=${t}`, LABEL_TEXT[t])).join('')}</div>
     ${query.needs === '1' ? '<p class="muted small">Human replies that ask a question or show interest. Outreach to these people has stopped; answer them yourself, from your main mailbox or in Outlook.</p>' : ''}
-    <div class="table-wrap">${items.length ? `<table><thead><tr><th>Received</th><th>From</th><th>Type</th><th>Message</th><th>${needsView ? 'Your reply' : 'What Kokal did'}</th></tr></thead><tbody>
+    <div class="table-wrap">${items.length ? `<table><thead><tr><th>Received</th><th>From</th><th>Type</th><th>Message</th><th>${needsView ? 'Your reply' : 'What ' + APP + ' did'}</th></tr></thead><tbody>
     ${items.map((i) => {
     const alts = JSON.parse(i.alternate_emails || '[]');
     const open = i.needs_response && !i.handled_at;
@@ -1150,17 +1230,17 @@ actions['reply-in'] = (el) => run(async () => {
     ${i.sent ? `<details class="thread"><summary>Your email: ${esc(i.sent.subject || '')}</summary><div class="mail-body small">${esc(htmlText(i.sent.body || ''))}</div></details>` : ''}
     <div class="thread them"><div class="small muted">${fmtDate(i.received_at)} · ${esc(i.subject || '')}</div><div class="mail-body">${esc(i.body || i.snippet || '')}</div></div>
     ${i.replies.map((r) => `<div class="thread you"><div class="small muted">${fmtDate(r.sent_at)} · you, from ${esc(r.from_email || '')}</div><div class="mail-body">${esc(r.body)}</div></div>`).join('')}
-    ${done ? `<p class="small muted">${esc({ kokal: 'Answered from Kokal', outlook: 'Answered in Outlook', done: 'Marked done' }[i.handled_how] || 'Answered')} ${fmtDate(i.handled_at)}.</p>` : ''}
+    ${done ? `<p class="small muted">${esc({ kokal: 'Answered from ' + APP + '', outlook: 'Answered in Outlook', done: 'Marked done' }[i.handled_how] || 'Answered')} ${fmtDate(i.handled_at)}.</p>` : ''}
     <form class="form" id="rf">
       <label><span>${from ? `Your reply, sent from <b>${esc(from.email)}</b> (your main domain)` : 'Your reply'}</span><textarea name="body" rows="6" placeholder="Hi ${esc((i.contact_name || i.from_name || '').split(' ')[0] || 'there')}," style="font-family:inherit"></textarea></label>
-      ${from ? '' : '<p class="notice small">To send from Kokal, add your main mailbox in <a href="#/setup">Email setup</a> (step 3). Until then, use Outlook.</p>'}
+      ${from ? '' : '<p class="notice small">To send from ' + APP + ', add your main mailbox in <a href="#/setup">Email setup</a> (step 3). Until then, use Outlook.</p>'}
       <div class="modal-actions">
         ${done ? '' : '<button type="button" class="btn" id="r-done">Mark done</button>'}
         <a class="btn" id="r-mailto" href="#">Reply in Outlook app</a>
         <a class="btn" id="r-web" href="#" target="_blank" rel="noopener">Outlook on the web</a>
         ${from ? '<button class="btn primary">Send reply</button>' : ''}
       </div>
-      <p class="small muted">Outlook opens with their email quoted. Kokal marks it answered; send it from Outlook as usual. If nothing opens, email <b>${esc(i.from_email)}</b> yourself.</p>
+      <p class="small muted">Outlook opens with their email quoted. ${APP} marks it answered; send it from Outlook as usual. If nothing opens, email <b>${esc(i.from_email)}</b> yourself.</p>
     </form>`, (box) => {
     const f = $('#rf', box);
     const sync = () => { const u = outlookUrls(i, f.elements.body.value); $('#r-mailto', box).href = u.mailto; $('#r-web', box).href = u.web; };
@@ -1213,14 +1293,14 @@ async function renderSetup() {
   const sending = ov.subdomains.filter((d) => d.account);
 
   view.innerHTML = `<div class="head"><h1>Email setup</h1><span class="muted">your main domain in, every setting out</span></div>
-    <div class="notice lock">Kokal has its own mail server. It sends from ${hasDomains ? ov.subdomains.length : 'a few'} sending subdomains, spread evenly so none gets overheated, and never from <b>${esc(ov.main_domain || 'your main domain')}</b>. Your Outlook mail on ${esc(ov.main_domain || 'the main domain')} and its DNS records stay as they are. Every email has the same reply address, <b>${esc(srv.reply_to || 'replies@reply.your-domain')}</b>, so all replies and bounces come back to one inbox, here in Kokal.</div>
+    <div class="notice lock">${APP} has its own mail server. It sends from ${hasDomains ? ov.subdomains.length : 'a few'} sending subdomains, spread evenly so none gets overheated, and never from <b>${esc(ov.main_domain || 'your main domain')}</b>. Your Outlook mail on ${esc(ov.main_domain || 'the main domain')} and its DNS records stay as they are. Every email has the same reply address, <b>${esc(srv.reply_to || 'replies@reply.your-domain')}</b>, so all replies and bounces come back to one inbox, here in ${APP}.</div>
 
     <div class="card setup-step"><h2><span class="step-n">1</span>Your domain</h2>
       <form class="form" id="s1"><div class="row">
         <label>Main domain<input name="main_domain" required value="${esc(ov.main_domain)}" placeholder="kokallogistics.com" autocapitalize="off" spellcheck="false" ${ov.locked_domain ? 'readonly title="The domain you signed up with"' : ''}></label>
         <label>Sending subdomains<select name="count">${[2, 3, 4, 5, 6].map((n) => `<option ${Math.max(ov.subdomains.length, 3) === n ? 'selected' : ''}>${n}</option>`).join('')}</select></label>
       </div><div class="row">
-        <label>Sender name (what people see)<input name="sender_name" value="${esc(ov.sender_name)}" placeholder="Kokal Logistics"></label>
+        <label>Sender name (what people see)<input name="sender_name" value="${esc(ov.sender_name)}" placeholder="Your company name"></label>
         <label>Forward questions to (optional)<input name="forward_to" type="email" value="${esc(srv.forward_to)}" placeholder="you@${esc(ov.main_domain || 'kokallogistics.com')}"></label>
       </div>
       <details class="sd"><summary class="small muted">More options</summary><div class="row">
@@ -1235,11 +1315,11 @@ async function renderSetup() {
       <ol class="steps">
         <li>Open the DNS editor for <b>${esc(ov.main_domain)}</b> (wherever its nameservers point: Hostinger, Microsoft, or another host).</li>
         <li><b>Add</b> the records below. Don't edit or delete any record that's already there: those run your Outlook mail.</li>
-        ${srv.shared ? `<li>Nothing to do on a server: Kokal sends for you from its shared mail server <code>${esc(srv.mail_host)}</code>.</li>` : `<li>In Hostinger hPanel, open your VPS → Settings → <b>Reverse DNS (PTR)</b> and set it to <code>${esc(srv.mail_host)}</code>.</li>`}
+        ${srv.shared ? `<li>Nothing to do on a server: ${APP} sends for you from its shared mail server <code>${esc(srv.mail_host)}</code>.</li>` : `<li>In Hostinger hPanel, open your VPS → Settings → <b>Reverse DNS (PTR)</b> and set it to <code>${esc(srv.mail_host)}</code>.</li>`}
       </ol>
       <div class="toolbar"><button class="btn" data-action="copy" data-v="${esc(ov.dns_text)}">Copy all records</button><button class="btn" id="s-check">Check everything</button><span class="small muted" id="s-check-out"></span></div>
       <details class="sd" ${allOk(srv.records, srvChk) ? '' : 'open'}><summary class="sd-head"><b>${srv.shared ? 'Reply inbox' : 'Mail server and reply inbox'}</b> ${allOk(srv.records, srvChk) ? '<span class="badge b-replied">all records found</span>' : ''}<span class="muted small">${esc(srv.mail_host)} · ${esc(srv.ip || 'IP not known yet')}</span></summary>
-        ${srv.ip ? '' : '<p class="err small">Kokal couldn\'t find this server\'s IP. Enter it under “More options” in step 1 (Hostinger hPanel → VPS → Overview).</p>'}
+        ${srv.ip ? '' : '<p class="err small">' + APP + ' couldn\'t find this server\'s IP. Enter it under “More options” in step 1 (Hostinger hPanel → VPS → Overview).</p>'}
         ${recTable(srv.records, srvChk)}</details>
       ${ov.subdomains.map((d) => {
     const chk = checkOf(d);
@@ -1253,21 +1333,21 @@ async function renderSetup() {
     <div class="card setup-step"><h2><span class="step-n">3</span>Check the server and send a test</h2>
       <div class="table-wrap"><table><tbody>
         <tr><td>Outgoing port 25</td><td>${!ck ? state(false, false, 'not checked') : ck.port25 === 'ok' ? state(true, false, 'open') : state(false, true, ck.port25 === 'blocked' ? 'blocked' : 'error')}</td>
-          <td class="small muted">${ck?.port25 && ck.port25 !== 'ok' ? (ck.port25 === 'blocked' ? 'This server can\'t reach other mail servers. Open outgoing port 25 in the VPS firewall (Hostinger VPS allows it).' : esc(ck.port25)) : 'Kokal hands each email straight to the recipient\'s mail server.'}</td></tr>
+          <td class="small muted">${ck?.port25 && ck.port25 !== 'ok' ? (ck.port25 === 'blocked' ? 'This server can\'t reach other mail servers. Open outgoing port 25 in the VPS firewall (Hostinger VPS allows it).' : esc(ck.port25)) : '' + APP + ' hands each email straight to the recipient\'s mail server.'}</td></tr>
         <tr><td>Reverse DNS</td><td>${!ck?.ptr ? state(false, false, 'not checked') : ck.ptr.ok ? state(true, false, 'OK') : state(false, true, ck.ptr.found[0] || 'not set')}</td>
-          <td class="small muted">Must be <code>${esc(srv.mail_host)}</code>. Outlook and Gmail reject or junk mail from servers without it.${srv.shared ? ' Set once by whoever runs this Kokal.' : ''}</td></tr>
+          <td class="small muted">Must be <code>${esc(srv.mail_host)}</code>. Outlook and Gmail reject or junk mail from servers without it.${srv.shared ? ' Set once by whoever runs this ' + APP + '.' : ''}</td></tr>
         <tr><td>IP blocklists</td><td>${!ck?.blocklists ? state(false, false, 'not checked') : ck.blocklists.length ? state(false, true, `listed on ${ck.blocklists.length}`) : state(true, false, 'clean')}</td>
           <td class="small muted">${ck?.blocklists?.length ? `Listed on ${esc(ck.blocklists.join(', '))}. Ask for delisting on each site before sending.` : 'A listed IP gets mail rejected no matter how good the domain is.'}</td></tr>
         <tr><td>Reply inbox</td><td>${srv.inbound_port ? state(true, false, 'listening') : state(false, true, 'off')}</td>
-          <td class="small muted">${srv.inbound_port ? `Receives mail for ${esc(srv.reply_domain)} on port 25.` : 'Start Kokal with the deploy kit (it maps port 25) so replies and bounces can arrive.'}</td></tr>
+          <td class="small muted">${srv.inbound_port ? `Receives mail for ${esc(srv.reply_domain)} on port 25.` : 'Start ' + APP + ' with the deploy kit (it maps port 25) so replies and bounces can arrive.'}</td></tr>
       </tbody></table></div>
       <form class="form" id="s-test" style="margin-top:14px"><div class="row">
         <label>Send a test to<input name="to" type="email" required placeholder="you@gmail.com"></label>
         <label>From<select name="account_id">${sending.map((d) => `<option value="${d.account.id}">${esc(d.mailbox)}</option>`).join('')}</select></label>
       </div><div><button class="btn primary" ${sending.length ? '' : 'disabled'}>Send test email</button></div></form>
       <div id="s-test-out" class="small"></div>
-      <details class="sd"><summary class="small muted">Answer replies from inside Kokal (optional)</summary>
-        <p class="small muted">Without this, the Inbox opens each reply in Outlook for you. To press <b>Send reply</b> in Kokal instead, connect your main mailbox. It's used only for those replies and never read. Microsoft 365 turns off password sign-in for SMTP by default from the end of December 2026; your admin can turn it back on for this mailbox.</p>
+      <details class="sd"><summary class="small muted">Answer replies from inside ${APP} (optional)</summary>
+        <p class="small muted">Without this, the Inbox opens each reply in Outlook for you. To press <b>Send reply</b> in ${APP} instead, connect your main mailbox. It's used only for those replies and never read. Microsoft 365 turns off password sign-in for SMTP by default from the end of December 2026; your admin can turn it back on for this mailbox.</p>
         <form class="form" id="s-main" autocomplete="off"><div class="row">
           <label>Email on ${esc(ov.main_domain)}<input name="email" type="email" value="${esc(ov.main_mailbox?.email || '')}" placeholder="you@${esc(ov.main_domain)}"></label>
           <label>Password${ov.main_mailbox ? ' (leave empty to keep it)' : ''}<input name="password" type="password" autocomplete="new-password"></label>
@@ -1281,7 +1361,7 @@ async function renderSetup() {
         <td>${d.account.sent_today} of ${d.account.allowance}<div class="load"><span style="width:${Math.min(100, (d.account.sent_today / Math.max(1, d.account.allowance)) * 100)}%;background:var(--accent)"></span></div></td>
         <td>${d.account.queued}</td>
         <td class="small">${d.account.paused ? `<span class="badge b-bounced">paused</span> ${esc(d.account.pause_reason || '')}` : '<span class="badge b-replied">ready</span>'}</td></tr>`).join('')}
-      </tbody></table></div><p class="small">Replies go to <b>${esc(srv.reply_to)}</b>${srv.forward_to ? `; the ones that need you are forwarded to <b>${esc(srv.forward_to)}</b>` : ''}.${ov.main_mailbox ? ` Manual replies from Kokal go out from <b>${esc(ov.main_mailbox.email)}</b>.` : ''}</p></div>` : ''}`;
+      </tbody></table></div><p class="small">Replies go to <b>${esc(srv.reply_to)}</b>${srv.forward_to ? `; the ones that need you are forwarded to <b>${esc(srv.forward_to)}</b>` : ''}.${ov.main_mailbox ? ` Manual replies from ${APP} go out from <b>${esc(ov.main_mailbox.email)}</b>.` : ''}</p></div>` : ''}`;
 
   $('#s1').addEventListener('submit', (e) => run(async () => {
     e.preventDefault();
@@ -1301,7 +1381,7 @@ async function renderSetup() {
     btn.disabled = true; $('#s-test-out').textContent = 'Sending…';
     try {
       const r = await api('POST', '/setup/test', Object.fromEntries(new FormData(e.target)));
-      $('#s-test-out').innerHTML = `<span class="ok">Delivered to ${esc(r.mx || 'their mail server')}</span> from ${esc(r.from)}. Check the inbox (and junk folder) of ${esc(r.to)}, then reply to it: the reply shows up in Kokal's Inbox.`;
+      $('#s-test-out').innerHTML = `<span class="ok">Delivered to ${esc(r.mx || 'their mail server')}</span> from ${esc(r.from)}. Check the inbox (and junk folder) of ${esc(r.to)}, then reply to it: the reply shows up in ${APP}'s Inbox.`;
     } catch (err) { $('#s-test-out').innerHTML = `<span class="err">${esc(err.message)}</span>`; } finally { btn.disabled = false; }
   }));
   $('#s-main')?.addEventListener('submit', (e) => run(async () => {
@@ -1326,6 +1406,13 @@ const PRESETS = {
 async function renderSettings() {
   const [accs, s, sup, tpls] = await Promise.all([accounts(true), GET('/settings'), GET('/suppressions'), templates(true)]);
   view.innerHTML = `<div class="head"><h1>Settings</h1></div>
+    ${ME.is_admin && (!ME.multi_company || ME.platform_admin) ? `<div class="card"><h2>Branding</h2>
+      <p class="small muted">Your CRM's name, colour and logo: shown on every page, the sign-in screen and the emails it sends your team.</p>
+      <form class="form" id="brf"><div class="row"><label>Name<input name="name" value="${esc(BRAND.name)}" required maxlength="40"></label>
+        <label>Colour<input name="color" type="color" value="${esc(BRAND.color)}"></label></div>
+        <div class="row"><label>Logo <span class="muted small">(PNG, JPG, WebP or SVG, up to 300 KB)</span><input name="logo" type="file" accept="image/png,image/jpeg,image/webp,image/svg+xml"></label>
+        <div class="brand-preview">${brandMark()}<span>${esc(APP)}</span>${BRAND.logo ? '<button class="link small" type="button" id="br-nologo">Remove logo</button>' : ''}</div></div>
+        <div><button class="btn">Save branding</button></div></form></div>` : ''}
     ${ME.user ? `<div class="card"><h2>Your account</h2><p class="small muted">${esc(ME.user.name)} · ${esc(ME.user.email)} · ${ME.is_admin ? 'admin' : 'member'} of ${esc(ME.workspace.name)}</p>
       <form class="form" id="pwf"><div class="row"><label>Current password<input type="password" name="current" autocomplete="current-password" required></label>
         <label>New password<input type="password" name="password" autocomplete="new-password" minlength="8" required></label></div>
@@ -1336,15 +1423,15 @@ async function renderSettings() {
         <button class="link" data-action="resume-acc" data-id="${a.id}">Resume now</button></div>`).join('')}
       ${accs.length ? `<div class="table-wrap"><table><thead><tr><th>Account</th><th>SMTP</th><th>Inbox (IMAP)</th><th>Speed</th><th></th></tr></thead><tbody>
       ${accs.map((a) => `<tr><td><b>${esc(a.from_name || a.name)}</b><div class="sub">${esc(a.from_email)}</div>${a.main ? '<span class="badge b-lead">Main domain · your replies only</span>' : a.inbox ? '<span class="badge b-replied">Reply inbox</span>' : '<span class="badge b-active">Outreach</span>'}${a.active ? '' : ' <span class="badge">inactive</span>'}${a.paused ? ' <span class="badge b-bounced">paused</span>' : ''}</td>
-        <td class="small">${a.direct || a.inbox ? 'Kokal mail server' : `${esc(a.smtp_host)}:${a.smtp_port}`}</td>
-        <td class="small">${a.imap_host ? `${esc(a.imap_host)}<div class="sub">${a.imap_error ? `<span class="err">${esc(a.imap_error)}</span>` : a.imap_last_check ? `checked ${fmtDate(a.imap_last_check)}` : 'not checked yet'}</div>` : a.direct || a.inbox ? '<span class="sub">Kokal reply inbox</span>' : a.main ? '<span class="sub">not read</span>' : '<span class="err">not set — no reply detection</span>'}</td>
+        <td class="small">${a.direct || a.inbox ? '' + APP + ' mail server' : `${esc(a.smtp_host)}:${a.smtp_port}`}</td>
+        <td class="small">${a.imap_host ? `${esc(a.imap_host)}<div class="sub">${a.imap_error ? `<span class="err">${esc(a.imap_error)}</span>` : a.imap_last_check ? `checked ${fmtDate(a.imap_last_check)}` : 'not checked yet'}</div>` : a.direct || a.inbox ? '<span class="sub">' + APP + ' reply inbox</span>' : a.main ? '<span class="sub">not read</span>' : '<span class="err">not set — no reply detection</span>'}</td>
         <td class="small">${a.min_delay_sec}–${a.max_delay_sec}s gaps · ${a.allowance_today}/day today${Number(a.warmup_enabled) && a.allowance_today < a.daily_limit ? ` (warming up to ${a.daily_limit})` : ''}
           <div class="sub">${esc(a.window_start)}–${esc(a.window_end)} ${esc(a.timezone)}</div>${a.warnings.length ? `<div class="sub err">${a.warnings.length} speed warning${a.warnings.length > 1 ? 's' : ''}</div>` : ''}</td>
         <td class="nowrap" style="text-align:right"><button class="btn sm" data-action="test-acc" data-id="${a.id}">Test</button>
           <button class="btn sm" data-action="test-send" data-id="${a.id}">Send test</button>
           <button class="btn sm" data-action="edit-acc" data-id="${a.id}">Edit</button>
           <button class="btn sm danger" data-action="del-acc" data-id="${a.id}">Delete</button></td></tr>`).join('')}</tbody></table></div>`
-    : '<p class="muted">Connect the mailbox you send from. SMTP sends the emails; IMAP lets Kokal read replies, out-of-office messages and bounces.</p>'}
+    : '<p class="muted">Connect the mailbox you send from. SMTP sends the emails; IMAP lets ' + APP + ' read replies, out-of-office messages and bounces.</p>'}
     </div>
     <div class="card"><h2>Tracking & automation</h2>
       <form class="form" id="sf">
@@ -1374,6 +1461,14 @@ async function renderSettings() {
       <div style="max-height:260px;overflow:auto">${sup.map((x) => `<div class="small">${esc(x.email)} <span class="badge b-${esc(x.reason)}">${esc(LABEL_TEXT[x.reason] || x.reason)}</span> <button class="link small" data-action="unsup" data-email="${esc(x.email)}">remove</button></div>`).join('')}</div>
     </div>`;
   $('#add-acc').addEventListener('click', () => accountForm({}));
+  $('#brf')?.addEventListener('submit', (e) => run(async () => {
+    e.preventDefault();
+    const f = e.target;
+    const logo = await readLogo(f.logo.files[0]);
+    applyBrand(await api('PUT', '/brand', { name: f.name.value, color: f.color.value, ...(logo ? { logo } : {}) }));
+    toast('Branding saved'); route();
+  }));
+  $('#br-nologo')?.addEventListener('click', () => run(async () => { applyBrand(await api('PUT', '/brand', { logo: '' })); toast('Logo removed'); route(); }));
   $('#pwf')?.addEventListener('submit', (e) => run(async () => {
     e.preventDefault();
     await api('POST', '/auth/password', Object.fromEntries(new FormData(e.target)));
@@ -1452,7 +1547,7 @@ async function accountForm(a) {
         <label>Max to Google inboxes / hour<input id="cap-g" type="number" min="1" value="${esc(caps.google)}"></label>
         <label>Max to others / hour<input id="cap-o" type="number" min="1" value="${esc(caps.other)}"></label>
       </div>
-      <p class="small muted">Kokal looks up each recipient's MX record, so a company on Microsoft 365 counts as Outlook even with its own domain.</p>
+      <p class="small muted">${APP} looks up each recipient's MX record, so a company on Microsoft 365 counts as Outlook even with its own domain.</p>
       <div class="row">
         <label>Daily maximum<input name="daily_limit" type="number" min="1" value="${esc(sp.daily_limit)}"></label>
         <label class="check" style="align-self:end"><input type="checkbox" name="warmup_enabled" ${Number(sp.warmup_enabled) ? 'checked' : ''}> Warm-up ramp</label>
@@ -1552,7 +1647,7 @@ async function renderDomains() {
         or <b>lookalike domains</b> (get${esc((s.primary_domain || 'acme.com').split('.')[0])}.com, which isolates reputation completely and is safest for high volume).</p>
         <form class="form" id="pf"><div class="row">
           <label>Main domain<input name="primary_domain" value="${esc(s.primary_domain)}" placeholder="acme.com"></label>
-          <p class="small" style="align-self:end">Kokal never sends outreach from ${esc(s.primary_domain || 'your main domain')}. Always on.</p></div>
+          <p class="small" style="align-self:end">${APP} never sends outreach from ${esc(s.primary_domain || 'your main domain')}. Always on.</p></div>
           <div class="row"><label>Cloudflare API token (optional, to create DNS records for you)<input name="cloudflare_api_token" type="password" value="${esc(s.cloudflare_api_token)}" placeholder="Zone → DNS → Edit permission"></label>
           <label>Pause a mailbox when bounces exceed<select name="bounce_pause_rate">${['0.03', '0.05', '0.08', '0.12'].map((v) => `<option value="${v}" ${s.bounce_pause_rate === v ? 'selected' : ''}>${Number(v) * 100}% of last 50</option>`).join('')}</select></label></div>
           <div><button class="btn primary">Save</button> <button type="button" class="btn" id="suggest">Suggest sending domains</button></div></form>
@@ -1561,7 +1656,7 @@ async function renderDomains() {
       <div class="card"><h2>Add a sending domain</h2>
         <form class="form" id="nf">
           <label>Domain<input name="domain" id="nd" required placeholder="hello.acme.com"></label>
-          <label>Mailboxes on it are hosted by<select name="provider"><option value="hostinger">Hostinger Email</option><option value="microsoft">Microsoft 365 / Outlook</option><option value="google">Google Workspace</option><option value="custom">Other SMTP (Kokal signs DKIM)</option></select></label>
+          <label>Mailboxes on it are hosted by<select name="provider"><option value="hostinger">Hostinger Email</option><option value="microsoft">Microsoft 365 / Outlook</option><option value="google">Google Workspace</option><option value="custom">Other SMTP (${APP} signs DKIM)</option></select></label>
           <label>Extra SPF sources (other SMTP only)<input name="spf_extra" placeholder="include:mailgun.org ip4:203.0.113.5"></label>
           <button class="btn primary">Create DNS plan</button>
         </form>

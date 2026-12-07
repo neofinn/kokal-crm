@@ -7,6 +7,7 @@ import { handleInbound } from './inbox.js';
 import { createDirectTransport } from './direct.js';
 import { decrypt } from '../crypto.js';
 import { config } from '../config.js';
+import { brandName } from '../brand.js';
 
 /** The mail_accounts row that stands for the reply inbox (inbound mail is filed under it). */
 export function inboxAccount() {
@@ -52,9 +53,9 @@ async function forwardReply(inboundId) {
   if (!forwarders.has(key)) forwarders.set(key, createDirectTransport({ heloName: s.mail_host || undefined, dkim }));
   const who = i.from_name || i.from_email;
   const tag = '[Needs reply] ';
-  const text = `${i.body || i.snippet || ''}\n\n---\n${who} <${i.from_email}> replied to your outreach. Kokal flagged it: ${i.response_reason}.\nPress Reply to answer them directly from your mailbox.\nIn Kokal: ${config.publicUrl}/#/inbox?needs=1`;
+  const text = `${i.body || i.snippet || ''}\n\n---\n${who} <${i.from_email}> replied to your outreach. ${brandName()} flagged it: ${i.response_reason}.\nPress Reply to answer them directly from your mailbox.\nIn ${brandName()}: ${config.publicUrl}/#/inbox?needs=1`;
   return forwarders.get(key).sendMail({
-    from: { name: `${who} via Kokal`, address: s.reply_to_address || `replies@${reply}` },
+    from: { name: `${who} via ${brandName()}`, address: s.reply_to_address || `replies@${reply}` },
     to,
     replyTo: i.from_name ? { name: i.from_name, address: i.from_email } : i.from_email,
     subject: `${tag}${i.subject || '(no subject)'}`,

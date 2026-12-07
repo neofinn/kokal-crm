@@ -5,3 +5,4 @@ data/
 *.sqlite-*
 testbench/dist/
 demo/dist/
+dist/

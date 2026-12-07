@@ -26,12 +26,24 @@ function loadSecret() {
 }
 
 const port = Number(process.env.PORT || 3000);
+
+// One-time code that lets whoever installed Kokal create the first admin account in the browser.
+function loadSetupCode() {
+  if (process.env.SETUP_CODE) return process.env.SETUP_CODE.trim();
+  const f = path.join(dataDir, '.setup-code');
+  if (!fs.existsSync(f)) fs.writeFileSync(f, crypto.randomBytes(5).toString('hex').toUpperCase(), { mode: 0o600 });
+  return fs.readFileSync(f, 'utf8').trim();
+}
 // KOKAL_NO_AUTH=1: one company, no sign-in (local development, tests). Only ever on localhost.
 const noAuth = process.env.KOKAL_NO_AUTH === '1';
 
 export const config = {
   port,
   noAuth,
+  // Each company normally runs its own Kokal on its own server: one company per install.
+  // MULTI_COMPANY=1 lets any company sign up with its own domain (hosted for several companies).
+  multiCompany: process.env.MULTI_COMPANY === '1',
+  setupCode: loadSetupCode(),
   // Without sign-in the UI is only exposed on localhost.
   host: process.env.HOST || (noAuth ? '127.0.0.1' : '0.0.0.0'),
   dataDir,

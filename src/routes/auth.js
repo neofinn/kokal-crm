@@ -4,7 +4,7 @@ import { config } from '../config.js';
 import { sign, unsign } from '../crypto.js';
 import { inWorkspace } from '../db.js';
 import {
-  signup, verifyEmail, login, sessionUser, requestReset, resetPassword, changePassword,
+  signup, verifyEmail, install, needsInstall, getBrand, setBrand, login, sessionUser, requestReset, resetPassword, changePassword,
   listUsers, manageUser, listWorkspaces, setWorkspaceStatus, isPlatformAdmin, publicUser, workspaceById, userById,
 } from '../platform.js';
 
@@ -41,12 +41,14 @@ const wrap = (fn) => (req, res) => Promise.resolve(fn(req, res)).catch((e) => re
 
 // ---- public: no session needed
 export const authPublic = express.Router();
-authPublic.use(express.json());
+authPublic.use(express.json({ limit: '1mb' }));   // logos are sent as data URLs
+authPublic.get('/api/brand', (req, res) => res.json(config.noAuth ? { name: 'Kokal CRM', color: '#1240e0', logo: '' } : getBrand()));
 authPublic.get('/api/me', (req, res) => {
   if (config.noAuth) return res.json({ authenticated: true, auth_required: false, public_url: config.publicUrl });
   const s = readSession(req);
   res.json({
     authenticated: !!s, auth_required: true, public_url: config.publicUrl,
+    install_required: needsInstall(), multi_company: config.multiCompany,
     ...(s ? {
       user: publicUser(s.user), workspace: { domain: s.ws.domain, name: s.ws.name, status: s.ws.status },
       is_admin: s.user.role === 'admin', platform_admin: isPlatformAdmin(s.user),
@@ -57,6 +59,13 @@ authPublic.post('/api/auth/signup', wrap(async (req, res) => {
   const b = req.body || {};
   const r = await signup({ email: b.email, name: b.name, password: b.password, company: b.company });
   res.json(r);
+}));
+authPublic.post('/api/install', wrap(async (req, res) => {
+  const b = req.body || {};
+  const u = install({ code: b.setup_code, company: b.company, domain: b.domain, name: b.name, email: b.email, password: b.password,
+    brandName: b.brand_name, color: b.color, logo: b.logo });
+  setSession(req, res, u);
+  res.json({ ok: true });
 }));
 authPublic.post('/api/auth/login', wrap(async (req, res) => {
   const u = await login({ email: req.body?.email, password: req.body?.password, ip: req.ip });
@@ -89,6 +98,10 @@ const adminOnly = (req, res, next) => (req.user?.role === 'admin' ? next() : res
 authPrivate.get('/users', adminOnly, (req, res) => res.json(listUsers(req.user.workspace_id)));
 authPrivate.post('/users/:id/:action', adminOnly, wrap(async (req, res) => {
   res.json({ user: manageUser(userById(req.user.id), Number(req.params.id), req.params.action), users: listUsers(req.user.workspace_id) });
+}));
+authPrivate.put('/brand', adminOnly, wrap(async (req, res) => {
+  if (config.multiCompany && !isPlatformAdmin(req.user)) throw Object.assign(new Error('Only platform admins can change the branding'), { status: 403 });
+  res.json(setBrand({ name: req.body?.name, color: req.body?.color, logo: req.body?.logo }));
 }));
 const platformOnly = (req, res, next) => (isPlatformAdmin(req.user) ? next() : res.status(403).json({ error: 'Only platform admins can do this' }));
 authPrivate.get('/platform/workspaces', platformOnly, (req, res) => res.json({

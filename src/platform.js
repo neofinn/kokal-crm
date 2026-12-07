@@ -11,6 +11,7 @@ import { config } from './config.js';
 import { db as defaultDb, inWorkspace, get as wsGet, setSettings } from './db.js';
 import { FREE_DOMAINS } from './util.js';
 import { createDirectTransport } from './mail/direct.js';
+import { setBrandSource } from './brand.js';
 
 let pdb = null;
 function P() {
@@ -44,7 +45,8 @@ CREATE TABLE IF NOT EXISTS auth_tokens (
   user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   kind TEXT NOT NULL,                              -- verify | reset
   expires_at TEXT NOT NULL
-);`);
+);
+CREATE TABLE IF NOT EXISTS app_settings (key TEXT PRIMARY KEY, value TEXT);`);
   return pdb;
 }
 const pall = (sql, ...a) => P().prepare(sql).all(...a);
@@ -83,6 +85,35 @@ function useToken(t, kind) {
   return row.user_id;
 }
 
+// ---------------------------------------------------------------- branding
+// The company that installs Kokal makes it theirs: product name, colour and logo.
+const BRAND_DEFAULTS = { name: 'Kokal CRM', color: '#1240e0', logo: '' };
+export function getBrand() {
+  const out = { ...BRAND_DEFAULTS };
+  for (const r of pall("SELECT key, value FROM app_settings WHERE key LIKE 'brand_%'")) out[r.key.slice(6)] = r.value;
+  return out;
+}
+setBrandSource(() => { try { return getBrand().name; } catch { return 'Kokal CRM'; } });
+export function setBrand({ name, color, logo } = {}) {
+  const put = (k, v) => prun('INSERT INTO app_settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value', `brand_${k}`, v);
+  if (name !== undefined) {
+    const n = String(name).trim().slice(0, 40);
+    if (!n) throw err('Enter a name for your CRM');
+    if (/[<>"'`]/.test(n)) throw err('The name can\'t contain < > " \' or `');
+    put('name', n);
+  }
+  if (color !== undefined) {
+    if (!/^#[0-9a-f]{6}$/i.test(color)) throw err('Pick a colour like #1240e0');
+    put('color', color.toLowerCase());
+  }
+  if (logo !== undefined) {
+    if (logo && !/^data:image\/(png|jpeg|webp|svg\+xml);base64,[A-Za-z0-9+/=]+$/.test(logo)) throw err('The logo must be a PNG, JPG, WebP or SVG image');
+    if (logo.length > 400000) throw err('Use a logo smaller than 300 KB');
+    put('logo', logo);
+  }
+  return getBrand();
+}
+
 // ---------------------------------------------------------------- email from the platform
 const systemHost = () => config.mailHost || new URL(config.publicUrl).hostname;
 /** Account emails (verify, reset, approvals). Returns true when handed to the recipient's server. */
@@ -90,7 +121,7 @@ export async function sendSystemMail({ to, subject, text }) {
   const host = systemHost();
   try {
     await createDirectTransport({ heloName: config.mailHost || undefined }).sendMail({
-      from: { name: 'Kokal CRM', address: `no-reply@${host}` }, to, subject, text,
+      from: { name: getBrand().name, address: `no-reply@${host}` }, to, subject, text,
       envelope: { from: `bounce@${host}`, to: [to] },
     });
     return true;
@@ -104,12 +135,16 @@ export async function sendSystemMail({ to, subject, text }) {
 export const workspaceById = (id) => pget('SELECT * FROM workspaces WHERE id = ?', id) || null;
 export const workspaceByDomain = (d) => pget('SELECT * FROM workspaces WHERE domain = ?', String(d || '').toLowerCase()) || null;
 export const activeWorkspaces = () => pall("SELECT * FROM workspaces WHERE status = 'active' ORDER BY id");
+/** Single-company installs: the company this Kokal belongs to (null until first-run setup). */
+export const ownerWorkspace = () => pget('SELECT * FROM workspaces ORDER BY id LIMIT 1') || null;
+export const needsInstall = () => !config.noAuth && !config.multiCompany && !pget('SELECT 1 FROM users LIMIT 1');
 
 function createWorkspace(domain, name) {
   // An existing single-company database for this domain becomes its workspace (upgrade path).
   let file = path.join(config.dataDir, 'workspaces', `${domain}.sqlite`);
   const legacy = defaultDb.prepare("SELECT value FROM settings WHERE key = 'primary_domain'").get()?.value;
-  if (legacy === domain && !pget('SELECT 1 FROM workspaces WHERE db_file = ?', config.dbPath)) file = config.dbPath;
+  // A company's own install keeps everything in DB_PATH (data/kokal.sqlite), one file to back up.
+  if ((legacy === domain || !config.multiCompany) && !pget('SELECT 1 FROM workspaces WHERE db_file = ?', config.dbPath)) file = config.dbPath;
   fs.mkdirSync(path.dirname(file), { recursive: true });
   const r = prun('INSERT INTO workspaces (domain, name, db_file) VALUES (?, ?, ?)', domain, name, file);
   const ws = workspaceById(Number(r.lastInsertRowid));
@@ -153,9 +188,35 @@ export function workspaceForToken(token) {
   return null;
 }
 
+/**
+ * First run of a company's own Kokal: the person holding the setup code (printed by the
+ * installer) names the CRM, gives the company domain and becomes its first admin.
+ */
+export function install({ code, company, domain, name, email, password, brandName, color, logo }) {
+  if (!needsInstall()) throw err('This CRM is already set up. Sign in instead.', 409);
+  const given = Buffer.from(String(code || '').trim().toUpperCase());
+  const want = Buffer.from(config.setupCode.toUpperCase());
+  if (given.length !== want.length || !crypto.timingSafeEqual(given, want)) throw err('Wrong setup code. The installer printed it; it is also in deploy/.env (SETUP_CODE).', 403);
+  const d = String(domain || '').trim().toLowerCase().replace(/^https?:\/\//, '').replace(/^www\./, '').replace(/\/.*$/, '');
+  if (!/^([a-z0-9-]+\.)+[a-z]{2,}$/.test(d) || FREE_DOMAINS.has(d)) throw err('Enter your company domain, like kokallogistics.com');
+  const addr = String(email || '').trim().toLowerCase();
+  if (!EMAIL.test(addr) || addr.split('@')[1] !== d) throw err(`Your email must be on ${d}, like you@${d}`);
+  const who = String(name || '').trim();
+  if (!who) throw err('Enter your name');
+  checkStrength(password);
+  const co = String(company || '').trim();
+  if (!co) throw err('Enter your company name');
+  setBrand({ name: brandName || `${co} CRM`, ...(color ? { color } : {}), ...(logo !== undefined ? { logo } : {}) });
+  const ws = ownerWorkspace() || createWorkspace(d, co);
+  if (ws.domain !== d) prun('UPDATE workspaces SET domain = ?, name = ? WHERE id = ?', d, co, ws.id);
+  const r = prun("INSERT INTO users (workspace_id, email, name, pass_hash, role, status, verified_at, approved_at) VALUES (?, ?, ?, ?, 'admin', 'active', datetime('now'), datetime('now'))",
+    ws.id, addr, who, hashPassword(password));
+  return userById(Number(r.lastInsertRowid));
+}
+
 // ---------------------------------------------------------------- people
 export const userById = (id) => pget('SELECT * FROM users WHERE id = ?', id) || null;
-export const isPlatformAdmin = (u) => !!u && config.platformAdmins.includes(String(u.email).toLowerCase());
+export const isPlatformAdmin = (u) => !!u && config.multiCompany && config.platformAdmins.includes(String(u.email).toLowerCase());
 export const publicUser = (u) => u && ({
   id: u.id, email: u.email, name: u.name, role: u.role, status: u.status,
   created_at: u.created_at, verified_at: u.verified_at, approved_at: u.approved_at, last_login_at: u.last_login_at,
@@ -164,8 +225,8 @@ export const publicUser = (u) => u && ({
 async function sendVerify(u) {
   const t = issueToken(u.id, 'verify', 48);
   const link = `${config.publicUrl}/verify?token=${t}`;
-  const sent = await sendSystemMail({ to: u.email, subject: 'Confirm your email for Kokal CRM',
-    text: `Hi ${u.name},\n\nConfirm your email address to finish setting up Kokal CRM:\n\n${link}\n\nThe link works for 48 hours. If you didn't sign up, ignore this email.\n` });
+  const sent = await sendSystemMail({ to: u.email, subject: `Confirm your email for ${getBrand().name}`,
+    text: `Hi ${u.name},\n\nConfirm your email address to finish setting up ${getBrand().name}:\n\n${link}\n\nThe link works for 48 hours. If you didn't sign up, ignore this email.\n` });
   if (!sent) console.warn(`[account email] verification link for ${u.email}: ${link}`);
   return sent;
 }
@@ -176,6 +237,11 @@ export async function signup({ email, name, password, company }) {
   if (!EMAIL.test(addr)) throw err('Enter your work email address');
   const domain = addr.split('@')[1];
   if (FREE_DOMAINS.has(domain)) throw err(`Sign up with your company email (you@yourcompany.com), not ${domain}`);
+  if (!config.multiCompany) {
+    const own = ownerWorkspace();
+    if (!own || needsInstall()) throw err('This CRM is not set up yet. Whoever installed it finishes setup first.', 403);
+    if (domain !== own.domain) throw err(`Only @${own.domain} email addresses can sign up here`, 403);
+  }
   const who = String(name || '').trim();
   if (!who) throw err('Enter your name');
   checkStrength(password);
@@ -210,8 +276,8 @@ export async function verifyEmail(token) {
   prun("UPDATE users SET status = 'pending', verified_at = datetime('now') WHERE id = ?", u.id);
   const ws = workspaceById(u.workspace_id);
   for (const a of admins) {
-    sendSystemMail({ to: a.email, subject: `${u.name} wants to join Kokal CRM`,
-      text: `${u.name} (${u.email}) signed up for Kokal CRM at ${ws.domain} and is waiting for your approval.\n\nApprove or decline: ${config.publicUrl}/#/users\n` });
+    sendSystemMail({ to: a.email, subject: `${u.name} wants to join ${getBrand().name}`,
+      text: `${u.name} (${u.email}) signed up for ${getBrand().name} at ${ws.domain} and is waiting for your approval.\n\nApprove or decline: ${config.publicUrl}/#/users\n` });
   }
   return { status: 'pending' };
 }
@@ -252,7 +318,7 @@ export async function requestReset(email) {
   if (!u || u.status === 'disabled') return;   // same answer either way: don't reveal who has an account
   const t = issueToken(u.id, 'reset', 2);
   const link = `${config.publicUrl}/#/reset?token=${t}`;
-  const sent = await sendSystemMail({ to: u.email, subject: 'Reset your Kokal CRM password',
+  const sent = await sendSystemMail({ to: u.email, subject: `Reset your ${getBrand().name} password`,
     text: `Hi ${u.name},\n\nChoose a new password here:\n\n${link}\n\nThe link works for 2 hours. If you didn't ask for this, ignore this email.\n` });
   if (!sent) console.warn(`[account email] password reset link for ${u.email}: ${link}`);
 }
@@ -285,7 +351,7 @@ export function manageUser(admin, userId, action) {
     case 'approve':
       if (u.status !== 'pending') throw err('Only people waiting for approval can be approved');
       prun("UPDATE users SET status = 'active', approved_at = datetime('now'), approved_by = ? WHERE id = ?", admin.id, u.id);
-      sendSystemMail({ to: u.email, subject: 'You can now use Kokal CRM', text: `Hi ${u.name},\n\n${admin.name} approved your account. Sign in: ${config.publicUrl}\n` });
+      sendSystemMail({ to: u.email, subject: `You can now use ${getBrand().name}`, text: `Hi ${u.name},\n\n${admin.name} approved your account. Sign in: ${config.publicUrl}\n` });
       break;
     case 'decline':
       if (u.id === admin.id) throw err("You can't remove yourself");

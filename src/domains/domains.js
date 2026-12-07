@@ -39,7 +39,8 @@ export function recordsFor(row, s = getSettings()) {
   // DMARC reports go to Kokal's own reply domain when there is one (no mailbox needed).
   const reportEmail = reply ? `dmarc@${reply}` : primary ? `dmarc@${primary}` : null;
   if (row.kind === 'reply') {
-    const ownServer = !primary || !s.mail_host || String(s.mail_host).endsWith(`.${primary}`);
+    // On a company's own server the mail server is theirs; only a server hosting several companies is shared.
+    const ownServer = !config.multiCompany || !primary || !s.mail_host || String(s.mail_host).endsWith(`.${primary}`);
     return serverRecords({ serverIp: s.server_ip, mailHost: s.mail_host, replyDomain: row.domain, reportEmail, dkimSelector: row.dkim_selector, dkimPublic: row.dkim_public, ownServer });
   }
   if (row.mail_provider === 'kokal') {

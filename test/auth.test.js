@@ -15,6 +15,7 @@ process.env.DB_PATH = path.join(dir, 'default.sqlite');
 process.env.DISABLE_WORKERS = '1';
 process.env.KOKAL_NO_DNS = '1';
 delete process.env.KOKAL_NO_AUTH;
+process.env.MULTI_COMPANY = '1';
 process.env.PLATFORM_ADMINS = 'rahul@kokallogistics.com';
 process.env.MAIL_HOST = 'mail.kokallogistics.com';
 process.env.SERVER_IP = '203.0.113.7';

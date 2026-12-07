@@ -2,6 +2,7 @@
 // Once a company is an active account, or has an account manager, Kokal sends it nothing more:
 // the account manager handles it from their own mailbox (e.g. Outlook).
 import { all, get, run, tx, getSettings, logEvent } from './db.js';
+import { brandName } from './brand.js';
 import { config } from './config.js';
 import { transportFor } from './mail/sender.js';
 import { escapeHtml } from './util.js';
@@ -126,12 +127,12 @@ export function handoverEmail(companyId, member) {
   const html = `<div style="font:15px/1.5 -apple-system,Segoe UI,Roboto,sans-serif;color:#111;max-width:620px">
   <p>Hi ${escapeHtml(first)},</p>
   <p><b>${escapeHtml(co.name)}</b>${co.domain ? ` (${escapeHtml(co.domain)})` : ''} is now an active account and you are its account manager.
-  Kokal has stopped all automated email to them: please continue the conversation from your own mailbox.</p>
+  ${escapeHtml(brandName())} has stopped all automated email to them: please continue the conversation from your own mailbox.</p>
   ${lastReply ? `<p style="border-left:3px solid #1240e0;padding:4px 0 4px 12px;color:#333">Latest reply from ${escapeHtml(lastReply.full_name || '')}:<br>“${escapeHtml(String(lastReply.snippet || '').slice(0, 280))}”</p>` : ''}
   <table style="border-collapse:collapse;font-size:14px">${rows}</table>
   <p><a href="${link}" style="display:inline-block;background:#1240e0;color:#fff;padding:10px 16px;border-radius:8px;text-decoration:none;font-weight:600">Open ${escapeHtml(co.name)} in Kokal</a></p>
-  <p style="color:#666;font-size:13px">Sent by Kokal CRM when the account was assigned to you.</p></div>`;
-  const text = `Hi ${first},\n\n${co.name} is now an active account and you are its account manager. Kokal has stopped all automated email to them: please continue from your own mailbox.\n\n${people.map((p) => `- ${p.full_name || p.email} <${p.email}> ${p.title || ''} (${p.status})`).join('\n')}\n\nOpen it in Kokal: ${link}\n`;
+  <p style="color:#666;font-size:13px">Sent by ${escapeHtml(brandName())} when the account was assigned to you.</p></div>`;
+  const text = `Hi ${first},\n\n${co.name} is now an active account and you are its account manager. ${brandName()} has stopped all automated email to them: please continue from your own mailbox.\n\n${people.map((p) => `- ${p.full_name || p.email} <${p.email}> ${p.title || ''} (${p.status})`).join('\n')}\n\nOpen it in Kokal: ${link}\n`;
   return { subject: `New account for you: ${co.name}`, html, text };
 }
 

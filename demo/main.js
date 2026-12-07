@@ -16,6 +16,7 @@ db.exec("CREATE TABLE IF NOT EXISTS demo_mailbox (id INTEGER PRIMARY KEY, mailbo
 
 const app = express.Router();
 app.use(tracking);
+app.get('/api/brand', (req, res) => res.json({ name: 'Kokal CRM', color: '#1240e0', logo: '' }));
 app.get('/api/me', (req, res) => res.json({ authenticated: true, auth_required: false, public_url: config.publicUrl, demo: true }));
 app.post('/api/auth/login', (req, res) => res.json({ ok: true }));
 app.post('/api/auth/logout', (req, res) => res.json({ ok: true }));

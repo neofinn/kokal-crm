@@ -53,7 +53,7 @@ Requires **Node.js 22.5+**. The database is the SQLite engine built into Node, s
 ```bash
 npm install
 KOKAL_NO_AUTH=1 npm start   # one company, no sign-in, http://localhost:3000
-# or with sign-in: cp .env.example .env, set PUBLIC_URL, PLATFORM_ADMINS, MAIL_HOST, SERVER_IP; npm start
+# or with sign-in: npm start, open http://localhost:3000 and enter the setup code from data/.setup-code
 ```
 
 1. **Email setup**: type your main domain, add the DNS records it lists, press **Check everything** (see below). Or add an SMTP mailbox by hand in **Settings → Add account**.
@@ -66,24 +66,35 @@ KOKAL_NO_AUTH=1 npm start   # one company, no sign-in, http://localhost:3000
 
 | Variable | Default | |
 |---|---|---|
-| `PLATFORM_ADMINS` | (none) | Emails of the people who run this Kokal: they see the **All companies** page. |
-| `MAIL_HOST` / `SERVER_IP` | (none) | The shared mail server's name (A record + reverse DNS) and public IPv4. Every company's records point at them. |
+| `SETUP_CODE` | random, in `data/.setup-code` | Needed once, on the first-run screen, to create the first admin and set the branding. |
+| `MAIL_HOST` / `SERVER_IP` | `mail.<your domain>` / detected | This server's mail name (A record + reverse DNS) and public IPv4. The installer sets both. |
+| `MULTI_COMPANY` / `PLATFORM_ADMINS` | off | Optional hosted mode: many companies on one server, each with its own database; `PLATFORM_ADMINS` see **All companies**. |
 | `KOKAL_NO_AUTH` | | `1`: one company, no sign-in, localhost only (development and tests). |
 | `PUBLIC_URL` | `http://localhost:3000` | Public address used in tracking and unsubscribe links. |
 | `PORT` / `HOST` | `3000` / auto | |
-| `DATA_DIR` | `./data` | `platform.sqlite` (companies, people), `workspaces/<domain>.sqlite` (one per company) and the generated secret. |
+| `DATA_DIR` | `./data` | `kokal.sqlite` (the CRM), `platform.sqlite` (people, branding), the setup code and the generated secret. In multi-company mode, also `workspaces/<domain>.sqlite`. |
 | `APP_SECRET` | auto-generated | Encrypts stored SMTP/IMAP passwords (AES-256-GCM) and signs the login cookie. |
 | `DISABLE_WORKERS` | | Set to `1` to run the web UI without the send queue and inbox poller. |
 
 ### Deploying
 
-Any VPS works: `npm ci --omit=dev && npm start`, behind nginx or Caddy with HTTPS, with `PUBLIC_URL=https://crm.yourdomain.com`.
-A `Dockerfile` is included:
+Each company runs its own copy on its own server. Build the package to hand over:
 
 ```bash
-docker build -t kokal-crm .
-docker run -d -p 3000:3000 -v kokal-data:/app/data -p 25:2525 -e INBOUND_SMTP_PORT=2525 -e PLATFORM_ADMINS=you@example.com -e MAIL_HOST=mail.example.com -e SERVER_IP=... -e PUBLIC_URL=https://crm.example.com kokal-crm
+npm run package        # dist/kokal-crm-<version>.zip: the code and installer, no tests or data
 ```
+
+On the company's fresh Ubuntu/Debian VPS:
+
+```bash
+unzip kokal-crm-*.zip -d kokal && cd kokal
+sudo bash install.sh crm.theircompany.com
+```
+
+The installer sets everything up by itself (Docker, firewall, HTTPS, mail ports, secrets, nightly backups) and
+prints a **setup code**. Opening the address shows the first-run screen: setup code, company name and domain,
+CRM name, colour, logo, and the first admin's account. From then on the CRM carries that branding, and only
+people with an email on that domain can sign up (an admin approves them). See [DEPLOY.md](DEPLOY.md).
 
 **Deliverability checklist**: set up SPF, DKIM and DMARC for your sending domain. Warm up new mailboxes and start at
 about 20–50 emails a day. Keep the per-minute limit low, and keep the unsubscribe link switched on.
@@ -131,18 +142,14 @@ testbench/             in-browser test bench (build with npm run build:testbench
 
 `npm run build:demo` builds `demo/dist/`: the whole app, meaning the real UI and the real server code (routes, queue, pacing, inbox classifier, team rules), running in the browser on SQLite compiled to WebAssembly. SMTP, IMAP and DNS are simulated: no email leaves the page, and simulated recipients open, click, reply, go out of office, auto-reply, bounce and unsubscribe. Each viewer's demo data stays in their own browser (IndexedDB) and resets from the Demo badge. Serve the folder from any static host to show the app without a server.
 
-## Companies and sign-in
+## Sign-in and branding
 
-One Kokal serves many companies. People sign up at `/#/signup` with their **work email** (Gmail, Outlook.com, Yahoo and other personal addresses are refused). The email's domain is the company: everyone `@acme.com` shares Acme's workspace.
+Each company's copy is its own: its own server, database, branding and people.
 
-* The **first** person from a domain confirms their email and becomes that company's **admin**.
-* Everyone after them confirms their email, then **waits for an admin to approve them** on the **Users** page (admins get an email). Admins can also make others admin, or turn an account off, which signs it out at once.
-* Each company has **its own database file** (`data/workspaces/<domain>.sqlite`): contacts, emails, settings and senders never mix. Replies, bounces, opens and clicks are filed in the company that sent the email.
-* A company can only set up email for the domain it signed up with.
-* **All companies** (for `PLATFORM_ADMINS`): every company with its people, contacts, emails sent and bounce rate; **Suspend** stops its sign-in and sending and keeps its data.
-* Every company sends from the same server (`MAIL_HOST` / `SERVER_IP`), so one company's spam hurts everyone's delivery. Watch bounce rates on **All companies**; a busy customer can later get its own IP.
+* **First run**: the installer prints a setup code. Whoever enters it names the company and its domain, sets the CRM's name, colour and logo, and becomes the first **admin**. Admins can change the branding later in **Settings → Branding**; it shows on every page, the sign-in screen and the emails the CRM sends the team.
+* **Sign-up** at `/#/signup` is only for emails on the company's domain. People confirm their email, then **wait for an admin to approve them** on the **Users** page (admins get an email). Admins can make others admin or turn an account off, which signs it out at once.
 * Forgotten passwords are reset by email; passwords are stored as scrypt hashes.
-* An existing single-company database (`data/kokal.sqlite`) is adopted by the company whose domain it was set up for, when its first person signs up.
+* Optional hosted mode (`MULTI_COMPANY=1`): one server for many companies, each with its own database file, sign-up with any work email (the domain is the company), and an **All companies** page for `PLATFORM_ADMINS` with **Suspend**. Companies then share one sending IP.
 
 ## Email setup in one step
 
