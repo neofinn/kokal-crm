@@ -87,7 +87,7 @@ npm run package        # dist/kokal-crm-<version>.zip: the code and installer, n
 On the company's fresh Ubuntu/Debian VPS:
 
 ```bash
-unzip kokal-crm-*.zip -d kokal && cd kokal
+unzip kokal-crm-*.zip && cd kokal-crm
 sudo bash install.sh crm.theircompany.com
 ```
 

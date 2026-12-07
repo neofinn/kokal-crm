@@ -26,7 +26,7 @@ The example below uses **kokallogistics.com** with the CRM at **https://crm.koka
 
    ```bash
    apt-get install -y unzip
-   unzip kokal-crm-*.zip -d kokal && cd kokal
+   unzip kokal-crm-*.zip && cd kokal-crm
    sudo bash install.sh crm.kokallogistics.com
    ```
 
