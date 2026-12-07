@@ -10,6 +10,7 @@ const LABEL_TEXT = {
   auto_reply: 'Auto-reply', out_of_office: 'Out of office', left_company: 'Left company', opened_no_reply: 'Opened, no reply',
   ignored: 'Ignored', bounced: 'Bounced', bounce: 'Bounced', blocked: 'Blocked', unsubscribed: 'Unsubscribed', unsubscribe: 'Unsubscribe',
   failed: 'Failed', cancelled: 'Cancelled', do_not_contact: 'Do not contact', reply: 'Reply', delayed: 'Delayed',
+  lead: 'Lead', active: 'Active account', churned: 'Churned',
   initial: 'Outreach', referral: 'Referral', return_followup: 'Back-in-office follow-up', manual: 'Manual',
 };
 const CONTACT_STATUSES = ['new', 'queued', 'contacted', 'opened', 'clicked', 'opened_no_reply', 'ignored', 'auto_reply', 'replied',
@@ -118,9 +119,10 @@ const routes = [
   [/^\/inbox$/, 'inbox', renderInbox],
   [/^\/settings$/, 'settings', renderSettings],
   [/^\/domains$/, 'domains', renderDomains],
+  [/^\/team$/, 'team', renderTeam],
 ];
 const NAV_TITLES = { dashboard: 'Dashboard', contacts: 'Contacts', companies: 'Companies', lists: 'Lists', import: 'Import', templates: 'Templates',
-  campaigns: 'Campaigns', inbox: 'Inbox', settings: 'Settings', domains: 'Domains' };
+  campaigns: 'Campaigns', inbox: 'Inbox', settings: 'Settings', domains: 'Domains', team: 'Team' };
 actions['open-side'] = () => $('#shell').classList.add('nav-open');
 actions['close-side'] = () => $('#shell').classList.remove('nav-open');
 $('#gsearch').addEventListener('submit', (e) => {
@@ -462,7 +464,7 @@ async function renderContact(id) {
       </div>
     </div>`;
   $('#send-one').addEventListener('click', () => openSendModal({ contact_ids: [c.id] }, 1, `${name(c)} <${c.email}>`));
-  $('#status-sel').addEventListener('change', (e) => run(async () => { if (!e.target.value) return; await api('PATCH', `/contacts/${c.id}`, { status: e.target.value }); toast('Status updated'); route(); }));
+  $('#status-sel').addEventListener('change', (e) => run(async () => { if (!e.target.value) return; const r = await api('PATCH', `/contacts/${c.id}`, { status: e.target.value }); if (r.account) accountToast(r.account); else toast('Status updated'); route(); }));
   $('#notes').addEventListener('change', (e) => run(async () => { await api('PATCH', `/contacts/${c.id}`, { notes: e.target.value }); toast('Notes saved'); }));
   $('#unsuppress')?.addEventListener('click', () => run(async () => { await api('DELETE', `/suppressions/${encodeURIComponent(c.email)}`); route(); }));
   $('#edit-contact').addEventListener('click', () => editContact(c));
@@ -499,18 +501,22 @@ actions['view-message'] = (el) => run(async () => {
 
 // ------------------------------------------------------------------ companies
 async function renderCompanies(query) {
-  const q = { q: '', offset: 0, ...query };
+  const q = { q: '', offset: 0, stage: '', manager: '', ...query };
   q.offset = Number(q.offset) || 0;
+  const team = await GET('/team');
   view.innerHTML = `<div class="head"><h1>Companies</h1><span class="muted" id="count"></span></div>
-    <div class="toolbar"><input class="search" id="f-q" placeholder="Search company, domain, industry…" value="${esc(q.q)}"></div>
+    <div class="toolbar"><input class="search" id="f-q" placeholder="Search company, domain, industry…" value="${esc(q.q)}">
+      <select id="f-stage" aria-label="Stage"><option value="">All stages</option>${['lead', 'active', 'churned'].map((s) => `<option value="${s}" ${q.stage === s ? 'selected' : ''}>${LABEL_TEXT[s]}</option>`).join('')}</select>
+      <select id="f-man" aria-label="Account manager"><option value="">Any account manager</option><option value="none" ${q.manager === 'none' ? 'selected' : ''}>Unassigned</option>${team.members.map((m) => `<option value="${m.id}" ${String(q.manager) === String(m.id) ? 'selected' : ''}>${esc(m.name)}</option>`).join('')}</select></div>
     <div class="table-wrap" id="tbl"></div>`;
   const load = () => run(async () => {
-    setQuery({ q: $('#f-q').value, offset: q.offset || '' });
-    const d = await GET(`/companies?${new URLSearchParams({ q: $('#f-q').value, limit: 50, offset: q.offset })}`);
+    const f = { q: $('#f-q').value, stage: $('#f-stage').value, manager: $('#f-man').value };
+    setQuery({ ...f, offset: q.offset || '' });
+    const d = await GET(`/companies?${new URLSearchParams({ ...f, limit: 50, offset: q.offset })}`);
     $('#count').textContent = `${d.total.toLocaleString()} total`;
-    $('#tbl').innerHTML = d.items.length ? `<table><thead><tr><th>Company</th><th>Industry</th><th>Contacts</th><th>Contacted</th><th>Opened</th><th>Replied</th><th>Last contacted</th></tr></thead>
+    $('#tbl').innerHTML = d.items.length ? `<table><thead><tr><th>Company</th><th>Stage</th><th>Account manager</th><th>Contacts</th><th>Contacted</th><th>Opened</th><th>Replied</th><th>Last contacted</th></tr></thead>
       <tbody>${d.items.map((co) => `<tr class="click" data-id="${co.id}"><td><div class="who">${avatar(co.name, 'sq')}<div><b>${esc(co.name)}</b><div class="sub">${esc(co.domain || '')}</div></div></div></td>
-        <td>${esc(co.industry || '')}</td><td>${co.contacts}</td><td>${co.contacted}</td><td>${co.opened}</td><td>${co.replied ? `<span class="badge b-replied">${co.replied}</span>` : 0}</td>
+        <td>${badge(co.stage || 'lead')}</td><td>${co.manager_name ? esc(co.manager_name) : co.stage === 'active' ? '<span class="err">Unassigned</span>' : '<span class="muted">—</span>'}</td><td>${co.contacts}</td><td>${co.contacted}</td><td>${co.opened}</td><td>${co.replied ? `<span class="badge b-replied">${co.replied}</span>` : 0}</td>
         <td class="nowrap">${fmtDate(co.last_contacted_at)}</td></tr>`).join('')}</tbody></table>
       <div class="pager"><button class="btn sm" id="prev" ${q.offset ? '' : 'disabled'}>‹ Prev</button><button class="btn sm" id="next" ${q.offset + d.items.length < d.total ? '' : 'disabled'}>Next ›</button></div>`
       : '<div class="empty">No companies yet. Companies are created automatically when you import contacts.</div>';
@@ -520,15 +526,16 @@ async function renderCompanies(query) {
   });
   let t;
   $('#f-q').addEventListener('input', () => { clearTimeout(t); t = setTimeout(() => { q.offset = 0; load(); }, 250); });
+  ['#f-stage', '#f-man'].forEach((s) => $(s).addEventListener('change', () => { q.offset = 0; load(); }));
   load();
 }
 
 async function renderCompany(id) {
-  const co = await GET(`/companies/${id}`);
+  const [co, team] = await Promise.all([GET(`/companies/${id}`), GET('/team')]);
   view.innerHTML = `
     <div class="head"><a href="#/companies"><svg><use href="#i-back"/></svg>Companies</a></div>
     <div class="head">${avatar(co.name, 'lg sq')}<div><h1>${esc(co.name)}</h1>${co.domain ? `<a class="muted" href="https://${esc(co.domain)}" target="_blank" rel="noopener">${esc(co.domain)}</a>` : ''}</div>
-      <div class="spacer"></div><button class="btn primary" id="send-co">Email everyone at ${esc(co.name)}</button></div>
+      ${co.stage && co.stage !== 'lead' ? badge(co.stage) : ''}<div class="spacer"></div><button class="btn primary" id="send-co">Email everyone at ${esc(co.name)}</button></div>
     <div class="grid g3">
       <div>
         <div class="card"><h2>People (${co.contacts.length})</h2>
@@ -539,15 +546,20 @@ async function renderCompany(id) {
         <div class="card"><h2>Responses</h2>${co.inbound.length ? `<ul class="timeline">${co.inbound.map((i) => `<li><div class="small muted">${fmtDate(i.received_at)}</div>
           <div>${badge(i.classification)} <a href="#/contact/${i.contact_id}">${esc(i.contact_name || i.from_email)}</a><div class="snippet small">${esc(i.snippet || '')}</div></div></li>`).join('')}</ul>` : '<p class="muted">No responses yet.</p>'}</div>
       </div>
-      <div class="card"><h2>Company profile</h2>
+      <div>${accountCard(co, team)}<div class="card"><h2>Company profile</h2>
         <form class="form" id="co-form">
           ${[['name', 'Name'], ['website', 'Website'], ['industry', 'Industry'], ['size', 'Employees'], ['location', 'Location'], ['phone', 'Phone'], ['linkedin', 'LinkedIn']]
     .map(([k, l]) => `<label>${l}<input name="${k}" value="${esc(co[k] || '')}"></label>`).join('')}
           <label>Description<textarea name="description" style="min-height:70px;font-family:inherit">${esc(co.description || '')}</textarea></label>
           <label>Notes<textarea name="notes" style="min-height:70px;font-family:inherit">${esc(co.notes || '')}</textarea></label>
           <button class="btn primary">Save</button>
-        </form></div>
+        </form></div></div>
     </div>`;
+  $('#co-am')?.addEventListener('change', (e) => run(async () => {
+    const r = await api('POST', `/companies/${co.id}/assign`, { member_id: Number(e.target.value) || null });
+    toast(r.member ? `Assigned to ${r.member.name}` : 'Unassigned');
+    route();
+  }));
   $$('tr.click').forEach((tr) => tr.addEventListener('click', (e) => { if (!e.target.closest('input')) go(`#/contact/${tr.dataset.id}`); }));
   $('#send-co').addEventListener('click', () => {
     const sel = $$('.sel').filter((x) => x.checked).map((x) => Number(x.value));
@@ -556,6 +568,165 @@ async function renderCompany(id) {
   });
   $('#co-form').addEventListener('submit', (e) => run(async () => { e.preventDefault(); await api('PATCH', `/companies/${co.id}`, Object.fromEntries(new FormData(e.target))); toast('Saved'); }));
 }
+
+
+// ------------------------------------------------------------------ team & account assignment
+const ROLE_TEXT = { account_manager: 'Account manager', sales: 'Sales', admin: 'Admin' };
+const RULE_TEXT = { least_loaded: 'Least loaded first', round_robin: 'Round robin', manual: 'Manual (I choose)' };
+const managerOptions = (members, current, blank = 'Unassigned') => `<option value="">${esc(blank)}</option>${members
+  .filter((m) => m.active && m.role === 'account_manager').map((m) => `<option value="${m.id}" ${m.id === current ? 'selected' : ''}>${esc(m.name)} (${m.load}/${m.capacity})</option>`).join('')}`;
+const loadBar = (m) => {
+  const p = Math.min(100, Math.round((m.load / Math.max(1, m.capacity)) * 100));
+  const col = p >= 100 ? 'var(--red)' : p >= 80 ? 'var(--amber)' : 'var(--accent)';
+  return `<div class="load"><span style="width:${p}%;background:${col}"></span></div><div class="sub">${m.load} of ${m.capacity} accounts</div>`;
+};
+function accountToast(acc) {
+  if (!acc) return;
+  toast(acc.manager ? `${acc.company_name} is an active account, assigned to ${acc.manager.name}`
+    : `${acc.company_name} is an active account. No account manager is free: assign one on the Team page.`);
+}
+
+async function renderTeam() {
+  const t = await GET('/team');
+  const ams = t.members.filter((m) => m.active && m.role === 'account_manager');
+  const unassigned = t.accounts.filter((a) => !a.account_manager_id);
+  const byId = Object.fromEntries(t.members.map((m) => [m.id, m]));
+  const cap = ams.reduce((a, m) => a + m.capacity, 0);
+  view.innerHTML = `
+    <div class="head"><div><h1>Team</h1><div class="muted">Converted leads become active accounts and go to an account manager.</div></div><div class="spacer"></div>
+      <button class="btn primary" data-action="add-member"><svg><use href="#i-user"/></svg>Add team member</button></div>
+    <div class="tiles">
+      <div class="tile hl"><div class="l">Active accounts</div><div class="v">${t.accounts.length}</div></div>
+      <div class="tile"><div class="l">Unassigned</div><div class="v" style="${unassigned.length ? 'color:var(--red)' : ''}">${unassigned.length}</div></div>
+      <div class="tile"><div class="l">Account managers</div><div class="v">${ams.length}</div></div>
+      <div class="tile"><div class="l">Capacity used</div><div class="v">${cap ? Math.round(((t.accounts.length - unassigned.length) / cap) * 100) : 0}%</div></div>
+    </div>
+    ${!ams.length ? '<div class="notice">Add at least one account manager. Until then, converted accounts wait in the unassigned queue.</div>' : ''}
+    <div class="grid g3">
+      <div>
+        <div class="card"><div class="head"><h2 style="margin:0">People</h2></div>
+          ${t.members.length ? `<div class="table-wrap"><table><thead><tr><th>Member</th><th>Load</th><th>Last 30 days</th><th></th></tr></thead><tbody>
+          ${t.members.map((m) => `<tr><td><div class="who">${avatar(m.name)}<div><b>${esc(m.name)}</b>${m.active ? '' : ' <span class="badge">inactive</span>'}<div class="sub">${esc(ROLE_TEXT[m.role] || m.role)} · ${esc(m.email)}</div></div></div></td>
+            <td style="min-width:120px">${m.role === 'account_manager' ? loadBar(m) : '<span class="muted">—</span>'}</td>
+            <td>${m.assigned_30d} assigned</td>
+            <td class="nowrap"><button class="btn sm" data-action="edit-member" data-id="${m.id}">Edit</button>
+              <a class="btn sm" href="#/companies?manager=${m.id}&stage=active">Accounts</a></td></tr>`).join('')}
+          </tbody></table></div>` : '<div class="empty">No team members yet.</div>'}
+        </div>
+        <div class="card"><div class="head"><h2 style="margin:0">Active accounts</h2><div class="spacer"></div>
+          ${unassigned.length && ams.length ? `<button class="btn" data-action="auto-assign">Auto-assign ${unassigned.length} unassigned</button>` : ''}</div>
+          ${t.accounts.length ? `<div class="table-wrap"><table><thead><tr><th>Account</th><th>Converted</th><th>Account manager</th></tr></thead><tbody>
+          ${t.accounts.map((a) => `<tr><td><div class="who">${avatar(a.name, 'sq')}<div><a href="#/company/${a.id}"><b>${esc(a.name)}</b></a><div class="sub">${esc(a.domain || '')} · ${a.contacts} contact${a.contacts === 1 ? '' : 's'}</div></div></div></td>
+            <td class="nowrap">${fmtDate(a.converted_at)}</td>
+            <td><select class="assign-sel" data-id="${a.id}" aria-label="Account manager for ${esc(a.name)}" style="${a.account_manager_id ? '' : 'border-color:var(--red)'}">${managerOptions(t.members, a.account_manager_id)}</select></td></tr>`).join('')}
+          </tbody></table></div>` : '<div class="empty">No active accounts yet. Mark a contact as <b>Customer</b>, or open a company and press <b>Convert to active account</b>.</div>'}
+        </div>
+      </div>
+      <div>
+        <div class="card"><h2>Assignment rules</h2>
+          <form class="form" id="rules">
+            <label>When a lead becomes an active account<select name="assignment_rule">${Object.entries(RULE_TEXT).map(([k, v]) => `<option value="${k}" ${t.rule === k ? 'selected' : ''}>${v}</option>`).join('')}</select></label>
+            <p class="muted small" style="margin:0">Least loaded gives it to the manager with the most free capacity. Round robin takes turns. Managers at capacity are skipped. Manual leaves it in the unassigned queue for you.</p>
+            <label class="check"><input type="checkbox" name="notify_account_manager" ${t.notify ? 'checked' : ''}> Email the account manager a handover (contacts, latest reply, link)</label>
+            <button class="btn primary">Save rules</button>
+          </form></div>
+        <div class="card"><h2>Recent assignments</h2>
+          ${t.history.length ? `<ul class="timeline">${t.history.map((h) => `<li><div class="small muted">${fmtDate(h.assigned_at)}</div>
+            <div><a href="#/company/${h.company_id}"><b>${esc(h.company_name)}</b></a> → ${esc(h.member_name || 'removed member')}
+            <div class="small muted">${h.method === 'auto' ? 'automatic' : 'manual'}${h.note ? ` · ${esc(h.note)}` : ''}${h.ended_at ? ` · ended ${fmtDate(h.ended_at)}` : ''}</div></div></li>`).join('')}</ul>`
+    : '<p class="muted">Nothing assigned yet.</p>'}</div>
+      </div>
+    </div>`;
+  $$('.assign-sel').forEach((sel) => sel.addEventListener('change', () => run(async () => {
+    const r = await api('POST', `/companies/${sel.dataset.id}/assign`, { member_id: sel.value ? Number(sel.value) : null });
+    toast(r.member ? `${r.company.name} assigned to ${r.member.name}` : `${r.company.name} unassigned`);
+    renderTeam();
+  })));
+  $('#rules').addEventListener('submit', (e) => run(async () => {
+    e.preventDefault();
+    const f = e.target;
+    await api('PUT', '/settings', { assignment_rule: f.assignment_rule.value, notify_account_manager: f.notify_account_manager.checked ? '1' : '0' });
+    toast('Assignment rules saved');
+  }));
+  actions['edit-member'] = (el) => memberModal(byId[el.dataset.id]);
+}
+actions['add-member'] = () => memberModal(null);
+actions['auto-assign'] = () => run(async () => { const r = await api('POST', '/team/auto-assign'); toast(`Assigned ${r.assigned} account${r.assigned === 1 ? '' : 's'}`); renderTeam(); });
+
+function memberModal(m) {
+  modal(`<h2>${m ? `Edit ${esc(m.name)}` : 'Add team member'}</h2>
+    <form class="form" id="mf">
+      <div class="row"><label>Name<input name="name" required value="${esc(m?.name || '')}"></label>
+        <label>Email<input name="email" type="email" required value="${esc(m?.email || '')}"></label></div>
+      <div class="row"><label>Role<select name="role">${Object.entries(ROLE_TEXT).map(([k, v]) => `<option value="${k}" ${(m?.role || 'account_manager') === k ? 'selected' : ''}>${v}</option>`).join('')}</select></label>
+        <label>Max active accounts<input name="capacity" type="number" min="1" value="${m?.capacity ?? 25}"></label></div>
+      ${m ? `<label class="check"><input type="checkbox" name="active" ${m.active ? 'checked' : ''}> Active (can receive accounts)</label>
+        <p class="muted small" style="margin:0">Deactivating ${esc(m.name)} moves their ${m.load} account${m.load === 1 ? '' : 's'} back to the queue and reassigns them by your rule.</p>` : ''}
+    </form>
+    <div class="modal-actions">${m ? '<button class="btn danger" id="m-del" style="margin-right:auto">Remove</button>' : ''}
+      <button class="btn" data-action="close-modal">Cancel</button><button class="btn primary" id="m-save">${m ? 'Save' : 'Add'}</button></div>`, (box) => {
+    $('#m-save', box).addEventListener('click', () => run(async () => {
+      const f = $('#mf', box);
+      if (!f.reportValidity()) return;
+      const body = { name: f.name.value, email: f.email.value, role: f.role.value, capacity: Number(f.capacity.value) };
+      if (m) body.active = f.active.checked;
+      const r = await api(m ? 'PATCH' : 'POST', m ? `/team/${m.id}` : '/team', body);
+      closeModal();
+      const moved = (r.redistributed || r.auto_assigned || 0);
+      toast(`${m ? 'Saved' : `${r.name} added`}${moved ? ` · ${moved} account${moved === 1 ? '' : 's'} assigned` : ''}${r.released && !r.redistributed ? ` · ${r.released} back in the queue` : ''}`);
+      renderTeam();
+    }));
+    $('#m-del', box)?.addEventListener('click', () => {
+      const b = $('#m-del', box);
+      if (b.dataset.armed !== '1') { b.dataset.armed = '1'; b.textContent = `Click again to remove ${m.name}`; return; }
+      run(async () => { const r = await api('DELETE', `/team/${m.id}`); closeModal(); toast(`Removed${r.released ? ` · ${r.released} account${r.released === 1 ? '' : 's'} reassigned or queued` : ''}`); renderTeam(); });
+    });
+  });
+}
+
+function accountCard(co, team) {
+  const stage = co.stage || 'lead';
+  if (stage === 'lead') {
+    return `<div class="card acct"><h2>Account</h2><p class="muted" style="margin-top:0">This company is a lead. When they buy, convert it to an active account and it goes to an account manager.</p>
+      <button class="btn primary" data-action="convert-co" data-id="${co.id}">Convert to active account</button></div>`;
+  }
+  const m = co.manager;
+  return `<div class="card acct"><div class="head" style="margin-bottom:10px"><h2 style="margin:0">Account</h2>${badge(stage)}</div>
+    ${stage === 'active' ? `<div class="who" style="margin-bottom:12px">${m ? `${avatar(m.name)}<div><b>${esc(m.name)}</b><div class="sub">Account manager · <a href="mailto:${esc(m.email)}">${esc(m.email)}</a></div></div>`
+    : '<div class="notice" style="margin:0;flex:1">No account manager yet.</div>'}</div>
+    <label class="small muted" for="co-am">${m ? 'Reassign to' : 'Assign to'}</label>
+    <select id="co-am" style="width:100%;margin:4px 0 12px">${managerOptions(team.members, m?.id)}</select>` : ''}
+    <dl class="kv small"><dt>Converted</dt><dd>${fmtDate(co.converted_at) || '—'}</dd>
+      ${co.assignments.length ? `<dt>History</dt><dd>${co.assignments.slice(0, 4).map((a) => `${esc(a.member_name || 'removed member')} · ${fmtDate(a.assigned_at)}${a.ended_at ? '' : ' (current)'}`).join('<br>')}</dd>` : ''}</dl>
+    <div class="toolbar" style="margin:14px 0 0">
+      ${stage === 'active' ? `<button class="btn sm" data-action="stage-co" data-id="${co.id}" data-stage="churned">Mark churned</button>${m ? `<button class="btn sm" data-action="handover" data-id="${co.id}">Handover email</button>` : ''}`
+    : `<button class="btn sm primary" data-action="stage-co" data-id="${co.id}" data-stage="active">Reactivate</button>`}
+    </div></div>`;
+}
+actions['convert-co'] = (el) => run(async () => {
+  const team = await GET('/team');
+  const ams = team.members.filter((m) => m.active && m.role === 'account_manager');
+  modal(`<h2>Convert to active account</h2>
+    <p class="muted">The company moves from lead to active account and gets an account manager${team.notify ? ', who receives a handover email' : ''}.</p>
+    <div class="form"><label>Account manager<select id="cv-m"><option value="">Automatic: ${esc(RULE_TEXT[team.rule === 'manual' ? 'least_loaded' : team.rule])}</option>
+      ${ams.map((m) => `<option value="${m.id}">${esc(m.name)} (${m.load}/${m.capacity})</option>`).join('')}</select></label>
+      ${ams.length ? '' : '<div class="notice" style="margin:0">No account managers yet: the account will wait in the unassigned queue. <a href="#/team">Add one on the Team page</a>.</div>'}</div>
+    <div class="modal-actions"><button class="btn" data-action="close-modal">Cancel</button><button class="btn primary" id="cv-go">Convert</button></div>`, (box) => {
+    $('#cv-go', box).addEventListener('click', () => run(async () => {
+      const r = await api('POST', `/companies/${el.dataset.id}/convert`, { member_id: Number($('#cv-m', box).value) || null });
+      closeModal();
+      accountToast({ company_name: r.company.name, manager: r.member });
+      route();
+    }));
+  });
+});
+actions['stage-co'] = (el) => run(async () => { await api('POST', `/companies/${el.dataset.id}/stage`, { stage: el.dataset.stage }); toast(el.dataset.stage === 'churned' ? 'Marked as churned' : 'Account reactivated'); route(); });
+actions.handover = (el) => run(async () => {
+  const h = await GET(`/companies/${el.dataset.id}/handover-preview`);
+  modal(`<h2>Handover email</h2><p class="muted small">Sent automatically to the account manager when an account is assigned to them (if enabled under Team → Assignment rules).</p>
+    <div class="preview"><div class="subj">${esc(h.subject)}</div><iframe sandbox style="width:100%;border:0;height:360px" srcdoc="${esc(h.html)}"></iframe></div>
+    <div class="modal-actions"><button class="btn" data-action="close-modal">Close</button></div>`);
+});
 
 // ------------------------------------------------------------------ lists
 async function renderLists() {

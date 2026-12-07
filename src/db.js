@@ -204,6 +204,32 @@ CREATE TABLE IF NOT EXISTS sending_domains (
 `);
 addColumn('sending_domains', 'ms_tenant', 'TEXT');
 
+// Team: account managers own converted (active) accounts.
+db.exec(`
+CREATE TABLE IF NOT EXISTS team_members (
+  id INTEGER PRIMARY KEY,
+  name TEXT NOT NULL,
+  email TEXT NOT NULL UNIQUE COLLATE NOCASE,
+  role TEXT NOT NULL DEFAULT 'account_manager',  -- account_manager | sales | admin
+  capacity INTEGER NOT NULL DEFAULT 25,          -- max active accounts before auto-assignment skips them
+  active INTEGER NOT NULL DEFAULT 1,
+  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE TABLE IF NOT EXISTS assignments (
+  id INTEGER PRIMARY KEY,
+  company_id INTEGER NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
+  member_id INTEGER REFERENCES team_members(id) ON DELETE SET NULL,
+  method TEXT NOT NULL DEFAULT 'manual',          -- auto | manual
+  note TEXT,
+  assigned_at TEXT NOT NULL DEFAULT (datetime('now')),
+  ended_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_assignments_company ON assignments(company_id);
+`);
+addColumn('companies', 'stage', "TEXT NOT NULL DEFAULT 'lead'");   // lead | active | churned
+addColumn('companies', 'account_manager_id', 'INTEGER REFERENCES team_members(id) ON DELETE SET NULL');
+addColumn('companies', 'converted_at', 'TEXT');
+
 export const all = (sql, ...p) => db.prepare(sql).all(...p);
 export const get = (sql, ...p) => db.prepare(sql).get(...p);
 export const run = (sql, ...p) => db.prepare(sql).run(...p);
@@ -242,6 +268,9 @@ const DEFAULT_SETTINGS = {
   protect_primary_domain: '1',     // never send bulk outreach from accounts on the primary domain
   cloudflare_api_token: '',        // optional: lets the domain wizard create DNS records for you
   bounce_pause_rate: '0.08',       // auto-pause an account when >8% of its last 50 emails bounced
+  assignment_rule: 'least_loaded', // least_loaded | round_robin | manual: who gets a newly converted account
+  assignment_last_member: '',      // round-robin pointer
+  notify_account_manager: '1',     // email the account manager a handover when an account is assigned to them
 };
 
 export function getSettings() {
