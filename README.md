@@ -120,3 +120,7 @@ public/                single-page UI (vanilla JS, no build step)
 test/                  node:test suites + sample emails
 testbench/             in-browser test bench (build with npm run build:testbench)
 ```
+
+## Browser demo
+
+`npm run build:demo` builds `demo/dist/`: the whole app, meaning the real UI and the real server code (routes, queue, pacing, inbox classifier, team rules), running in the browser on SQLite compiled to WebAssembly. SMTP, IMAP and DNS are simulated: no email leaves the page, and simulated recipients open, click, reply, go out of office, auto-reply, bounce and unsubscribe. Each viewer's demo data stays in their own browser (IndexedDB) and resets from the Demo badge. Serve the folder from any static host to show the app without a server.

@@ -7,7 +7,8 @@
     "start": "node --disable-warning=ExperimentalWarning src/server.js",
     "dev": "node --disable-warning=ExperimentalWarning --watch src/server.js",
     "test": "node --disable-warning=ExperimentalWarning --test \"test/**/*.test.js\"",
-    "build:testbench": "node testbench/build.mjs"
+    "build:testbench": "node testbench/build.mjs",
+    "build:demo": "node demo/build.mjs"
   },
   "repository": {
     "type": "git",
@@ -31,7 +32,8 @@
   "devDependencies": {
     "esbuild": "^0.28.2",
     "postal-mime": "^4.2.1",
-    "smtp-server": "^3.21.9"
+    "smtp-server": "^3.21.9",
+    "sql.js": "^1.17.0"
   },
   "type": "module",
   "private": true,
