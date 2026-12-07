@@ -6,23 +6,77 @@ sending subdomains of your domain, receives every reply and bounce in one built-
 over IMAP), and labels every email automatically: **replied, opened, clicked, ignored, opened with no reply,
 out of office, left the company, bounced, blocked, unsubscribed**.
 
-## Install on your server
+## Main points
 
-On a fresh Ubuntu VPS, after pointing `crm.yourcompany.com` and `mail.yourcompany.com` at it:
+* **Yours, on your own server.** Each company installs its own copy under its own domain
+  (`crm.yourcompany.com`), with its own name, colour and logo. Only people with an email on your domain can
+  sign up, and an admin approves each one.
+* **Its own mail server.** There's no mailbox provider or SMTP password to set up. Kokal sends from 1–8 sending
+  subdomains of your domain, never from the main domain, so your Outlook or Google mail and its DNS stay as they
+  are. Every email has the same reply address, so replies and bounces come back to one inbox, inside Kokal.
+* **Only real questions reach your Outlook.** Replies are sorted automatically: replied, out of office, bounced,
+  unsubscribed and so on. Replies from a person that need an answer are forwarded to your Outlook. Everything
+  else stays in Kokal.
+* **Safe sending.** Each sending subdomain warms up on its own, from 10 emails a day to 120, on weekdays during
+  office hours. Kokal pauses a sender by itself if receiving servers push back or bounces rise.
+* **Big imports are quick.** An Excel or CSV file of 1,000 contacts imports in under a second, and 20,000 in a few
+  seconds. Contacts are cleaned up, de-duplicated and grouped by company.
+* **DNS made simple.** Type your domain in **Email setup**. Kokal lists every DNS record, checks them, and gives
+  them as a printable **PDF** checklist.
+* **One-line install, or let an AI do it.** Updates are the same line again. Backups run every night.
 
-```bash
-curl -fsSL https://raw.githubusercontent.com/neofinn/kokal-crm/main/get.sh | sudo bash -s crm.yourcompany.com
-```
+## Install in 3 steps
 
-Or let an AI agent (Claude Code or Codex) do the whole install, checks included:
+1. **Get a server:** a VPS with Ubuntu 24.04 where port 25 is allowed (see [Which server](#which-server)).
+2. **Add two DNS records** pointing to its IP, `crm` and `mail`. In the VPS panel, set **Reverse DNS** to
+   `mail.yourcompany.com`.
+3. **Run one line** on the server:
+
+   ```bash
+   curl -fsSL https://raw.githubusercontent.com/neofinn/kokal-crm/main/get.sh | sudo bash -s crm.yourcompany.com
+   ```
+
+Open `https://crm.yourcompany.com` and enter the setup code it prints. To update later, run the same line
+without the address.
+
+**Or let an AI agent install it.** Claude Code is used by default; add ` codex` at the end for OpenAI Codex. It
+checks the server and your DNS, installs, checks that it worked, and hands you the setup code:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/neofinn/kokal-crm/main/ai-install.sh | sudo bash -s crm.yourcompany.com
 ```
 
-Then open `https://crm.yourcompany.com` and enter the setup code the installer prints. To update later, run the
-same line without the address. Full guide, with other ways to install and using an AI agent:
-**[INSTALL.md](INSTALL.md)**.
+Already have the code open in Claude Code, VS Code (Copilot) or Cursor? Type **`/install-kokal`**.
+Full guide, with other ways to install: **[INSTALL.md](INSTALL.md)**.
+
+## Which server
+
+| | |
+|---|---|
+| ✅ **Works** | A **VPS** with root access, Ubuntu 24.04 or Debian 12, and port 25 open. 1 vCPU and 2–4 GB RAM is plenty. Example: **Hostinger KVM 1** (1 vCPU, 4 GB RAM, 50 GB disk). Take **KVM 2** (8 GB) only if you'll import files of 20,000+ contacts often, or host other things on it. |
+| ❌ **Doesn't work** | **Shared or cPanel hosting** (Hostinger web hosting, HostyCare cPanel plans and similar). There's no root access or Docker, port 25 is blocked, and you can't set reverse DNS on a shared IP. |
+
+Check a new server's IP against spam blocklists before you rely on it. **Email setup → Check everything** does
+that for you.
+
+## How fast you can send
+
+Each sending subdomain warms up on its own. More subdomains send more each day without pushing any single one
+harder. **Email setup** shows these numbers for the count you pick.
+
+| Sending subdomains | First 1,000 emails (while warming up) | Per day once warmed up (after about 5 weeks) |
+|---|---|---|
+| 3 | about 11 working days | 360 |
+| **5 (recommended)** | about 8 working days | 600 |
+| 8 (the most) | about 6 working days | 960 |
+
+## Guides
+
+| | |
+|---|---|
+| [INSTALL.md](INSTALL.md) | Every way to install: one line, AI agent, Docker step by step, without Docker. Also first run, Email setup, backups, updates and troubleshooting. |
+| [DEPLOY.md](DEPLOY.md) | A walk-through for kokallogistics.com on a Hostinger VPS, and the DNS and sending details. |
+| [AGENTS.md](AGENTS.md) | Instructions that AI coding agents read: how to install and check the result, and what never to touch. |
 
 ## What it does
 
@@ -60,10 +114,6 @@ same line without the address. Full guide, with other ways to install and using 
 * Open and click tracking only work if `PUBLIC_URL` is a public address that recipients' mail clients can reach.
 * Reply, auto-reply and bounce detection need either the built-in reply inbox (port 25 reachable) or IMAP access to the mailbox you send from.
 
-## Going live
-
-See **[DEPLOY.md](DEPLOY.md)** to run Kokal on a Hostinger VPS (or any Docker host) at `https://crm.yourdomain.com`, with automatic HTTPS and Hostinger Email presets.
-
 ## Quick start
 
 Requires **Node.js 22.5+**. The database is the SQLite engine built into Node, so there is nothing to compile.
@@ -74,7 +124,7 @@ KOKAL_NO_AUTH=1 npm start   # one company, no sign-in, http://localhost:3000
 # or with sign-in: npm start, open http://localhost:3000 and enter the setup code from data/.setup-code
 ```
 
-1. **Email setup**: type your main domain, add the DNS records it lists, press **Check everything** (see below). Or add an SMTP mailbox by hand in **Settings → Add account**.
+1. **Email setup**: type your main domain, add the DNS records it lists, press **Check everything** (see below). Or add an SMTP mailbox in **Settings → Add one by hand**.
 2. **Templates → New template**.
 3. **Import**: drop your file, check the column mapping, and optionally tick *Email the contacts as soon as they're saved*.
 4. Or open **Contacts** and click **Send to all**, or open a **List** and click **Send to whole list**.
