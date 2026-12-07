@@ -43,9 +43,11 @@ async function parseXlsx(buffer) {
   const sheet = wb.worksheets.reduce((a, b) => (b.actualRowCount > (a?.actualRowCount ?? -1) ? b : a), null);
   if (!sheet) return [];
   const out = [];
+  // columnCount walks the whole sheet each time it is read: read it once, or big files take minutes.
+  const cols = sheet.columnCount;
   sheet.eachRow({ includeEmpty: false }, (row) => {
     const vals = [];
-    for (let c = 1; c <= sheet.columnCount; c++) vals.push(cellText(row.getCell(c).value));
+    for (let c = 1; c <= cols; c++) vals.push(cellText(row.getCell(c).value));
     out.push(vals);
   });
   return out;

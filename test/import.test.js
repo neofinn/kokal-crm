@@ -48,3 +48,16 @@ test('helpers', () => {
   assert.deepEqual(splitName('Smith, John'), { first: 'John', last: 'Smith' });
   assert.deepEqual(splitName('Dr. Maria de la Cruz'), { first: 'Maria', last: 'de la Cruz' });
 });
+
+test('a 5,000-row Excel file is read in seconds, not minutes', async () => {
+  const wb = new ExcelJS.Workbook();
+  const ws = wb.addWorksheet('Leads');
+  ws.addRow(['First Name', 'Email', 'Company', 'Title', 'City', 'Phone']);
+  for (let i = 0; i < 5000; i++) ws.addRow([`P${i}`, `p${i}@co${i % 300}.com`, `Co ${i % 300}`, 'Manager', 'Pune', '+91 98765 43210']);
+  const buf = Buffer.from(await wb.xlsx.writeBuffer());
+  const t = performance.now();
+  const { rows } = await parseSpreadsheet(buf, 'leads.xlsx');
+  assert.equal(rows.length, 5000);
+  assert.equal(rows[4999].Email, 'p4999@co199.com');
+  assert.ok(performance.now() - t < 4000, `took ${Math.round(performance.now() - t)} ms`);
+});
