@@ -2,40 +2,96 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#1240e0">
   <title>Kokal CRM</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Space+Grotesk:wght@500;600;700&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="/styles.css">
-  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='8' fill='%234f46e5'/><text x='16' y='22' font-size='18' text-anchor='middle' fill='white' font-family='Arial' font-weight='bold'>K</text></svg>">
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='9' fill='%231240e0'/><path d='M11 8v16M11 16l9-8M13.5 14l7 10' stroke='white' stroke-width='3.2' fill='none' stroke-linecap='round' stroke-linejoin='round'/></svg>">
 </head>
 <body>
+  <svg width="0" height="0" style="position:absolute" aria-hidden="true">
+    <defs>
+      <symbol id="i-home" viewBox="0 0 24 24"><path d="M4 11.5 12 5l8 6.5V19a1 1 0 0 1-1 1h-4.5v-5h-5v5H5a1 1 0 0 1-1-1z"/></symbol>
+      <symbol id="i-inbox" viewBox="0 0 24 24"><path d="M4 13.5 6.5 5h11l2.5 8.5V19a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1z"/><path d="M4 13.5h4.5l1.5 2.5h4l1.5-2.5H20"/></symbol>
+      <symbol id="i-user" viewBox="0 0 24 24"><circle cx="12" cy="8.5" r="3.5"/><path d="M5 20c.8-3.6 3.6-5.5 7-5.5s6.2 1.9 7 5.5"/></symbol>
+      <symbol id="i-building" viewBox="0 0 24 24"><path d="M5 20V5.5A1.5 1.5 0 0 1 6.5 4h7A1.5 1.5 0 0 1 15 5.5V20M15 10h3.5a1.5 1.5 0 0 1 1.5 1.5V20M3 20h18M8.5 8h3M8.5 11.5h3M8.5 15h3"/></symbol>
+      <symbol id="i-list" viewBox="0 0 24 24"><path d="M9 6.5h11M9 12h11M9 17.5h11"/><circle cx="4.75" cy="6.5" r=".9"/><circle cx="4.75" cy="12" r=".9"/><circle cx="4.75" cy="17.5" r=".9"/></symbol>
+      <symbol id="i-upload" viewBox="0 0 24 24"><path d="M12 15V4.5M7.5 9 12 4.5 16.5 9M4.5 15v3.5a1.5 1.5 0 0 0 1.5 1.5h12a1.5 1.5 0 0 0 1.5-1.5V15"/></symbol>
+      <symbol id="i-doc" viewBox="0 0 24 24"><path d="M6.5 3.5h7.5l4.5 4.5v11a1.5 1.5 0 0 1-1.5 1.5h-10.5A1.5 1.5 0 0 1 5 19V5a1.5 1.5 0 0 1 1.5-1.5z"/><path d="M13.5 3.5V8.5h5M8.5 12.5h7M8.5 16h5"/></symbol>
+      <symbol id="i-send" viewBox="0 0 24 24"><path d="M20.5 3.5 10 14M20.5 3.5l-6.5 17-4-6.5-6.5-4z"/></symbol>
+      <symbol id="i-globe" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M3.5 12h17M12 3.5c2.4 2.4 3.5 5.3 3.5 8.5s-1.1 6.1-3.5 8.5c-2.4-2.4-3.5-5.3-3.5-8.5s1.1-6.1 3.5-8.5z"/></symbol>
+      <symbol id="i-gear" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></symbol>
+      <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.5"/><path d="m20 20-4.4-4.4"/></symbol>
+      <symbol id="i-menu" viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h16"/></symbol>
+      <symbol id="i-more" viewBox="0 0 24 24"><circle cx="5.5" cy="12" r="1.2"/><circle cx="12" cy="12" r="1.2"/><circle cx="18.5" cy="12" r="1.2"/></symbol>
+      <symbol id="i-out" viewBox="0 0 24 24"><path d="M14 4.5h4A1.5 1.5 0 0 1 19.5 6v12a1.5 1.5 0 0 1-1.5 1.5h-4M10 16.5 5.5 12 10 7.5M5.5 12H15"/></symbol>
+      <symbol id="i-x" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></symbol>
+      <symbol id="i-back" viewBox="0 0 24 24"><path d="M14.5 6 8.5 12l6 6"/></symbol>
+    </defs>
+  </svg>
+
   <div id="login" class="login hidden">
     <form class="card" id="login-form">
       <div class="brand big"><span class="logo">K</span> Kokal CRM</div>
+      <p class="muted small" style="margin:0;text-align:center">Sign in to your outreach workspace</p>
       <input type="password" name="password" placeholder="Password" autofocus required>
       <button class="btn primary" type="submit">Sign in</button>
       <p class="err" id="login-err"></p>
     </form>
   </div>
+
   <div id="shell" class="shell hidden">
-    <nav class="side">
-      <div class="brand"><span class="logo">K</span> Kokal</div>
-      <a href="#/" data-nav="dashboard">Dashboard</a>
-      <a href="#/contacts" data-nav="contacts">Contacts</a>
-      <a href="#/companies" data-nav="companies">Companies</a>
-      <a href="#/lists" data-nav="lists">Lists</a>
-      <a href="#/import" data-nav="import">Import</a>
-      <a href="#/templates" data-nav="templates">Templates</a>
-      <a href="#/campaigns" data-nav="campaigns">Campaigns</a>
-      <a href="#/inbox" data-nav="inbox">Inbox</a>
-      <a href="#/domains" data-nav="domains">Domains</a>
-      <a href="#/settings" data-nav="settings">Settings</a>
+    <aside class="side" id="side">
+      <div class="brand"><span class="logo">K</span><span>Kokal</span><button class="icon-btn close-side" data-action="close-side" aria-label="Close menu"><svg><use href="#i-x"/></svg></button></div>
+      <button class="btn primary quick" data-action="send-all-new"><svg><use href="#i-send"/></svg>Email new contacts</button>
+      <nav aria-label="Main">
+        <a href="#/" data-nav="dashboard"><svg><use href="#i-home"/></svg>Dashboard</a>
+        <a href="#/inbox" data-nav="inbox"><svg><use href="#i-inbox"/></svg>Inbox</a>
+        <div class="nav-h">Audience</div>
+        <a href="#/contacts" data-nav="contacts"><svg><use href="#i-user"/></svg>Contacts</a>
+        <a href="#/companies" data-nav="companies"><svg><use href="#i-building"/></svg>Companies</a>
+        <a href="#/lists" data-nav="lists"><svg><use href="#i-list"/></svg>Lists</a>
+        <a href="#/import" data-nav="import"><svg><use href="#i-upload"/></svg>Import</a>
+        <div class="nav-h">Outreach</div>
+        <a href="#/templates" data-nav="templates"><svg><use href="#i-doc"/></svg>Templates</a>
+        <a href="#/campaigns" data-nav="campaigns"><svg><use href="#i-send"/></svg>Campaigns</a>
+        <div class="nav-h">Setup</div>
+        <a href="#/domains" data-nav="domains"><svg><use href="#i-globe"/></svg>Domains</a>
+        <a href="#/settings" data-nav="settings"><svg><use href="#i-gear"/></svg>Settings</a>
+      </nav>
       <div class="grow"></div>
-      <button class="link" id="logout">Sign out</button>
+      <button class="side-foot" id="logout"><svg><use href="#i-out"/></svg>Sign out</button>
+    </aside>
+    <div class="scrim" data-action="close-side"></div>
+
+    <div class="main-col">
+      <header class="topbar">
+        <button class="icon-btn menu-btn" data-action="open-side" aria-label="Open menu"><svg><use href="#i-menu"/></svg></button>
+        <span class="top-title"><span class="logo">K</span>Kokal</span>
+        <form class="gsearch" id="gsearch" role="search">
+          <svg><use href="#i-search"/></svg>
+          <input id="gsearch-q" type="search" placeholder="Search contacts and companies" aria-label="Search contacts and companies" autocomplete="off">
+          <kbd>/</kbd>
+        </form>
+        <div class="top-actions">
+          <a class="btn" href="#/import"><svg><use href="#i-upload"/></svg><span>Import</span></a>
+        </div>
+      </header>
+      <main id="view"></main>
+    </div>
+
+    <nav class="tabbar" aria-label="Quick">
+      <a href="#/" data-nav="dashboard"><svg><use href="#i-home"/></svg>Home</a>
+      <a href="#/contacts" data-nav="contacts"><svg><use href="#i-user"/></svg>Contacts</a>
+      <a href="#/companies" data-nav="companies"><svg><use href="#i-building"/></svg>Companies</a>
+      <a href="#/inbox" data-nav="inbox"><svg><use href="#i-inbox"/></svg>Inbox</a>
+      <button data-action="open-side"><svg><use href="#i-more"/></svg>More</button>
     </nav>
-    <main id="view"></main>
   </div>
-  <div id="modal" class="modal hidden"><div class="modal-box" id="modal-box"></div></div>
-  <div id="toast" class="toast hidden"></div>
+  <div id="modal" class="modal hidden"><div class="modal-box" id="modal-box" role="dialog" aria-modal="true"></div></div>
+  <div id="toast" class="toast hidden" role="status"></div>
   <script type="module" src="/app.js"></script>
 </body>
 </html>

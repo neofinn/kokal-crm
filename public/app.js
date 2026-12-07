@@ -28,6 +28,14 @@ const fmtDate = (s) => {
     : d.toLocaleDateString([], { day: 'numeric', month: 'short', year: d.getFullYear() === today.getFullYear() ? undefined : 'numeric' })
       + (Math.abs(d - today) < 7 * 864e5 ? ` ${d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}` : '');
 };
+const AV = ['#1240e0', '#0f9d58', '#c2410c', '#7c3aed', '#0e7490', '#be185d', '#4d7c0f', '#b45309'];
+const avatar = (label, cls = '') => {
+  const t = String(label || '?').trim();
+  const parts = t.replace(/@.*/, '').split(/[\s._-]+/).filter(Boolean);
+  const ini = ((parts[0]?.[0] || '?') + (parts.length > 1 ? parts[parts.length - 1][0] : '')).toUpperCase();
+  let h = 0; for (const ch of t) h = (h * 31 + ch.charCodeAt(0)) >>> 0;
+  return `<span class="av ${cls}" style="background:${AV[h % AV.length]}" aria-hidden="true">${esc(ini)}</span>`;
+};
 const pct = (x) => `${Math.round((x || 0) * 1000) / 10}%`;
 const name = (c) => c.full_name || [c.first_name, c.last_name].filter(Boolean).join(' ') || c.email;
 
@@ -111,6 +119,39 @@ const routes = [
   [/^\/settings$/, 'settings', renderSettings],
   [/^\/domains$/, 'domains', renderDomains],
 ];
+const NAV_TITLES = { dashboard: 'Dashboard', contacts: 'Contacts', companies: 'Companies', lists: 'Lists', import: 'Import', templates: 'Templates',
+  campaigns: 'Campaigns', inbox: 'Inbox', settings: 'Settings', domains: 'Domains' };
+actions['open-side'] = () => $('#shell').classList.add('nav-open');
+actions['close-side'] = () => $('#shell').classList.remove('nav-open');
+$('#gsearch').addEventListener('submit', (e) => {
+  e.preventDefault();
+  const q = $('#gsearch-q').value.trim();
+  go(`#/contacts${q ? `?q=${encodeURIComponent(q)}` : ''}`);
+  $('#gsearch-q').blur();
+});
+document.addEventListener('keydown', (e) => {
+  if (e.key === '/' && !e.target.closest('input,textarea,select,[contenteditable]')) { e.preventDefault(); $('#gsearch-q').focus(); }
+});
+
+// Phones show tables as stacked cards: give every cell its column name and mark the lead, checkbox and action cells.
+function labelTables(root) {
+  for (const table of root.querySelectorAll('.table-wrap table')) {
+    const heads = [...table.querySelectorAll('thead th')].map((th) => th.textContent.trim());
+    for (const tr of table.querySelectorAll('tbody tr')) {
+      if (tr.dataset.labelled) continue;
+      tr.dataset.labelled = '1';
+      const cells = [...tr.children];
+      const lead = cells.find((td) => td.querySelector('.who')) || cells.find((td) => !td.querySelector('input[type=checkbox]') && td.querySelector('b'));
+      cells.forEach((td, i) => {
+        if (heads[i]) td.dataset.l = heads[i];
+        if (td.querySelector('input[type=checkbox]') && td.children.length === 1) td.classList.add('sel-cell');
+        else if (!heads[i] && td.querySelector('button, .btn')) td.classList.add('act');
+      });
+      (lead || cells.find((td) => !td.classList.contains('sel-cell')))?.classList.add('lead');
+    }
+  }
+}
+new MutationObserver(() => labelTables(view)).observe(view, { childList: true, subtree: true });
 function parseHash() {
   const h = location.hash.replace(/^#/, '') || '/';
   const [p, qs] = h.split('?');
@@ -121,7 +162,11 @@ async function route() {
   for (const [re, nav, fn] of routes) {
     const m = path.match(re);
     if (m) {
-      $$('.side a').forEach((a) => a.classList.toggle('active', a.dataset.nav === nav));
+      $$('[data-nav]').forEach((a) => a.classList.toggle('active', a.dataset.nav === nav));
+      document.title = `${NAV_TITLES[nav] || 'Kokal'} · Kokal CRM`;
+      $('#shell').classList.remove('nav-open');
+      if (!$('#modal').classList.contains('hidden')) closeModal();
+      window.scrollTo(0, 0);
       view.innerHTML = '<div class="empty">Loading…</div>';
       try { await fn(...m.slice(1), query); } catch (e) { view.innerHTML = `<div class="card err">${esc(e.message)}</div>`; }
       return;
@@ -265,7 +310,7 @@ function dailyChart(rows) {
     return h ? `<rect x="${i * w + w * 0.12 + j * w * 0.26}" width="${w * 0.24}" y="${38 - h}" height="${h}" fill="${color}" rx=".3"><title>${r.d}: ${r.sent} sent, ${r.opened} opened, ${r.replied} replied</title></rect>` : '';
   };
   return `<svg viewBox="0 0 100 40" preserveAspectRatio="none" style="width:100%;height:150px">
-    <line x1="0" x2="100" y1="38" y2="38" stroke="#e5e7eb" stroke-width=".3"/>
+    <line x1="0" x2="100" y1="38" y2="38" stroke="var(--line)" stroke-width=".3"/>
     ${days.map((r, i) => bar(r, i, 'sent', 0, '#a5b4fc') + bar(r, i, 'opened', 1, '#4f46e5') + bar(r, i, 'replied', 2, '#059669')).join('')}
   </svg><div class="legend" style="justify-content:space-between"><span>${days[0].d.slice(5)}</span><span><i style="background:#a5b4fc"></i>Sent <i style="background:#4f46e5;margin-left:10px"></i>Opened <i style="background:#059669;margin-left:10px"></i>Replied</span><span>today</span></div>`;
 }
@@ -308,7 +353,7 @@ async function renderContacts(query) {
       <thead><tr><th style="width:30px"><input type="checkbox" id="sel-all"></th><th>Name</th><th>Title</th><th>Company</th><th>Status</th><th>Last email</th><th>Last contacted</th></tr></thead>
       <tbody>${data.items.map((c) => `<tr class="click" data-id="${c.id}">
         <td><input type="checkbox" class="sel" value="${c.id}" ${selected.has(c.id) ? 'checked' : ''}></td>
-        <td><b>${esc(name(c))}</b><div class="sub">${esc(c.email)}</div></td>
+        <td><div class="who">${avatar(name(c))}<div><b>${esc(name(c))}</b><div class="sub">${esc(c.email)}</div></div></div></td>
         <td>${esc(c.title || '')}</td>
         <td>${c.company_id ? `<a href="#/company/${c.company_id}">${esc(c.company_name)}</a><div class="sub">${esc(c.company_domain || '')}</div>` : '<span class="muted">—</span>'}</td>
         <td>${badge(c.status)}</td><td>${badge(c.last_label)}</td>
@@ -384,8 +429,8 @@ async function renderContact(id) {
   ].sort((a, b) => String(b.at).localeCompare(String(a.at)));
   const extra = Object.entries(c.extra || {}).filter(([, v]) => v);
   view.innerHTML = `
-    <div class="head"><a href="#/contacts">← Contacts</a></div>
-    <div class="head"><h1>${esc(name(c))}</h1>${badge(c.status)}<div class="spacer"></div>
+    <div class="head"><a href="#/contacts"><svg><use href="#i-back"/></svg>Contacts</a></div>
+    <div class="head">${avatar(name(c), 'lg')}<div><h1>${esc(name(c))}</h1><div class="muted">${esc([c.title, c.company?.name].filter(Boolean).join(' at ') || c.email)}</div></div>${badge(c.status)}<div class="spacer"></div>
       <select id="status-sel"><option value="">Set status…</option>${MANUAL_STATUSES.map((s) => `<option value="${s}">${LABEL_TEXT[s]}</option>`).join('')}<option value="auto">Automatic (from emails)</option></select>
       <button class="btn primary" id="send-one">Send email</button></div>
     ${c.suppressed ? `<div class="notice">This address is suppressed (${esc(c.suppressed.reason)}) and won't be emailed. <button class="link" id="unsuppress">Remove from suppression list</button></div>` : ''}
@@ -464,7 +509,7 @@ async function renderCompanies(query) {
     const d = await GET(`/companies?${new URLSearchParams({ q: $('#f-q').value, limit: 50, offset: q.offset })}`);
     $('#count').textContent = `${d.total.toLocaleString()} total`;
     $('#tbl').innerHTML = d.items.length ? `<table><thead><tr><th>Company</th><th>Industry</th><th>Contacts</th><th>Contacted</th><th>Opened</th><th>Replied</th><th>Last contacted</th></tr></thead>
-      <tbody>${d.items.map((co) => `<tr class="click" data-id="${co.id}"><td><b>${esc(co.name)}</b><div class="sub">${esc(co.domain || '')}</div></td>
+      <tbody>${d.items.map((co) => `<tr class="click" data-id="${co.id}"><td><div class="who">${avatar(co.name, 'sq')}<div><b>${esc(co.name)}</b><div class="sub">${esc(co.domain || '')}</div></div></div></td>
         <td>${esc(co.industry || '')}</td><td>${co.contacts}</td><td>${co.contacted}</td><td>${co.opened}</td><td>${co.replied ? `<span class="badge b-replied">${co.replied}</span>` : 0}</td>
         <td class="nowrap">${fmtDate(co.last_contacted_at)}</td></tr>`).join('')}</tbody></table>
       <div class="pager"><button class="btn sm" id="prev" ${q.offset ? '' : 'disabled'}>‹ Prev</button><button class="btn sm" id="next" ${q.offset + d.items.length < d.total ? '' : 'disabled'}>Next ›</button></div>`
@@ -481,15 +526,15 @@ async function renderCompanies(query) {
 async function renderCompany(id) {
   const co = await GET(`/companies/${id}`);
   view.innerHTML = `
-    <div class="head"><a href="#/companies">← Companies</a></div>
-    <div class="head"><h1>${esc(co.name)}</h1>${co.domain ? `<a class="muted" href="https://${esc(co.domain)}" target="_blank" rel="noopener">${esc(co.domain)}</a>` : ''}
+    <div class="head"><a href="#/companies"><svg><use href="#i-back"/></svg>Companies</a></div>
+    <div class="head">${avatar(co.name, 'lg sq')}<div><h1>${esc(co.name)}</h1>${co.domain ? `<a class="muted" href="https://${esc(co.domain)}" target="_blank" rel="noopener">${esc(co.domain)}</a>` : ''}</div>
       <div class="spacer"></div><button class="btn primary" id="send-co">Email everyone at ${esc(co.name)}</button></div>
     <div class="grid g3">
       <div>
         <div class="card"><h2>People (${co.contacts.length})</h2>
           <div class="table-wrap"><table><thead><tr><th></th><th>Name</th><th>Title</th><th>Status</th><th>Last email</th></tr></thead><tbody>
-          ${co.contacts.map((c) => `<tr class="click" data-id="${c.id}"><td><input type="checkbox" class="sel" value="${c.id}"></td><td><b>${esc(name(c))}</b><div class="sub">${esc(c.email)}</div>
-            ${c.referred_by_contact_id ? '<div class="sub">found via auto-reply</div>' : ''}</td><td>${esc(c.title || '')}</td><td>${badge(c.status)}</td><td>${badge(c.last_label)}</td></tr>`).join('')}
+          ${co.contacts.map((c) => `<tr class="click" data-id="${c.id}"><td><input type="checkbox" class="sel" value="${c.id}"></td><td><div class="who">${avatar(name(c))}<div><b>${esc(name(c))}</b><div class="sub">${esc(c.email)}</div>
+            ${c.referred_by_contact_id ? '<div class="sub">found via auto-reply</div>' : ''}</div></div></td><td>${esc(c.title || '')}</td><td>${badge(c.status)}</td><td>${badge(c.last_label)}</td></tr>`).join('')}
           </tbody></table></div></div>
         <div class="card"><h2>Responses</h2>${co.inbound.length ? `<ul class="timeline">${co.inbound.map((i) => `<li><div class="small muted">${fmtDate(i.received_at)}</div>
           <div>${badge(i.classification)} <a href="#/contact/${i.contact_id}">${esc(i.contact_name || i.from_email)}</a><div class="snippet small">${esc(i.snippet || '')}</div></div></li>`).join('')}</ul>` : '<p class="muted">No responses yet.</p>'}</div>
@@ -625,7 +670,7 @@ async function renderTemplateEditor(id) {
   const t = id === 'new' ? { name: '', subject: 'Quick question, {{first_name}}', body: 'Hi {{first_name|there}},\n\nI noticed {{company}} is ...\n\nWould you be open to a 15-minute call next week?\n\nBest,\n{{sender_name}}' }
     : (await templates(true)).find((x) => String(x.id) === id);
   if (!t) throw new Error('Template not found');
-  view.innerHTML = `<div class="head"><a href="#/templates">← Templates</a></div>
+  view.innerHTML = `<div class="head"><a href="#/templates"><svg><use href="#i-back"/></svg>Templates</a></div>
     <div class="grid g2">
       <div class="card"><form class="form" id="tf">
         <label>Template name<input name="name" required value="${esc(t.name)}" placeholder="e.g. Intro — logistics"></label>
@@ -678,7 +723,7 @@ async function renderCampaign(id, query) {
   const c = cs.find((x) => String(x.id) === id);
   if (!c) throw new Error('Campaign not found');
   const tabs = ['', 'queued', 'sent', 'opened', 'clicked', 'replied', 'auto_reply', 'left_company', 'opened_no_reply', 'ignored', 'bounced', 'blocked', 'unsubscribed', 'failed'];
-  view.innerHTML = `<div class="head"><a href="#/campaigns">← Campaigns</a></div>
+  view.innerHTML = `<div class="head"><a href="#/campaigns"><svg><use href="#i-back"/></svg>Campaigns</a></div>
     <div class="head"><h1>${esc(c.name)}</h1><div class="spacer"></div>
       ${c.queued ? `<button class="btn danger" id="cancel">Cancel ${c.queued} queued</button>` : ''}<button class="btn" id="refresh">Refresh</button></div>
     <div class="tiles">
@@ -710,8 +755,8 @@ async function renderInbox(query) {
     ${items.map((i) => {
     const alts = JSON.parse(i.alternate_emails || '[]');
     return `<tr><td class="nowrap">${fmtDate(i.received_at)}</td>
-      <td>${i.contact_id ? `<a href="#/contact/${i.contact_id}">${esc(i.contact_name || i.from_email)}</a>` : esc(i.from_name || i.from_email)}<div class="sub">${esc(i.from_email)}</div>
-        ${i.company_id ? `<div class="sub"><a href="#/company/${i.company_id}">${esc(i.company_name)}</a></div>` : ''}</td>
+      <td><div class="who">${avatar(i.contact_name || i.from_name || i.from_email)}<div>${i.contact_id ? `<a href="#/contact/${i.contact_id}"><b>${esc(i.contact_name || i.from_email)}</b></a>` : `<b>${esc(i.from_name || i.from_email)}</b>`}<div class="sub">${esc(i.from_email)}</div>
+        ${i.company_id ? `<div class="sub"><a href="#/company/${i.company_id}">${esc(i.company_name)}</a></div>` : ''}</div></div></td>
       <td>${badge(i.classification)} ${i.sentiment ? badge(i.sentiment) : ''}</td>
       <td><b>${esc(i.subject || '')}</b><div class="snippet small">${esc((i.snippet || '').slice(0, 300))}</div></td>
       <td class="small">${i.return_date ? `Back ${esc(i.return_date)} — follow-up scheduled after return<br>` : ''}${alts.length ? `Alternates: ${alts.map((a) => esc(a.email)).join(', ')}` : ''}${!i.message_id ? '<span class="muted">not linked to an outreach email</span>' : ''}</td></tr>`;

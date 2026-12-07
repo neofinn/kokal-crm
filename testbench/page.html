@@ -7,40 +7,56 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;600&family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
 <style>
-/* VOICE work: an engineer's bench for checking Kokal's mail rules before real sends
-   IDEA an instrument datasheet: cobalt strip, exact panels, readouts that react to every input
-   PICTURE each tab's live result drawn large: the verdict card, the send timeline, the DNS record sheet
-   COLOUR white / near-black, cobalt #1240e0 lead, pale #eef2ff zones, signal red/amber/green for outcomes
+/* VOICE work: an engineer's bench inside the Kokal app
+   IDEA the Kokal web app itself: same sidebar, cards, badges, so it feels like one product
+   PICTURE each tool's live result drawn large: verdict card, send timeline, DNS record sheet
+   COLOUR app grey ground, white cards, cobalt #1240e0 lead, signal red/amber/green for outcomes
    TYPE Space Grotesk 600 for titles and readouts + Inter for text
-   LAYOUT strip + tabs; inputs left, result right on laptop; stacked title, result, inputs on phone */
-:root{color-scheme:light dark;--bg:light-dark(#ffffff,#0a0d18);--ink:light-dark(#0b0d12,#e8ebf5);--mute:light-dark(#5a6072,#9aa3bd);--zone:light-dark(#eef2ff,#121833);--line:light-dark(#d7dcef,#262e52);--cob:#1240e0;--cob2:light-dark(#1240e0,#7c9bff);--ok:light-dark(#0f7a3d,#4ade80);--okb:light-dark(#e3f6ea,#0f2a1b);--warn:light-dark(#9a5b00,#fbbf24);--warnb:light-dark(#fff3dc,#2b2210);--bad:light-dark(#c0261c,#ff7b72);--badb:light-dark(#fde8e6,#2e1414);--ms:#2f6bff;--g:#0f9d58;--o:#9a6bff}
+   LAYOUT sidebar + content on laptop (inputs left, result right); phone: top bar, result first, bottom tab bar */
+:root{color-scheme:light dark;--bg:light-dark(#f4f5f8,#0b0e17);--panel:light-dark(#ffffff,#121624);--ink:light-dark(#0e1220,#e7eaf3);--mute:light-dark(#5d6478,#98a0b8);--zone:light-dark(#eef2ff,#1a2347);--line:light-dark(#e4e7ee,#242a3d);--hover:light-dark(#f3f5fa,#181d2e);--cob:#1240e0;--cob2:light-dark(#1240e0,#7c9bff);--ok:light-dark(#0f7a3d,#4ade80);--okb:light-dark(#e3f6ea,#0f2a1b);--warn:light-dark(#9a5b00,#fbbf24);--warnb:light-dark(#fff3dc,#2b2210);--bad:light-dark(#c0261c,#ff7b72);--badb:light-dark(#fde8e6,#2e1414);--ms:#2f6bff;--g:#0f9d58;--o:#9a6bff}
 :root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
 *{box-sizing:border-box;min-width:0}
 html,body{margin:0}
-body{background:var(--bg);color:var(--ink);font:16px/1.55 Inter,system-ui,sans-serif;overflow-x:clip}
+body{background:var(--bg);color:var(--ink);font:15px/1.55 Inter,system-ui,sans-serif;overflow-x:clip;-webkit-font-smoothing:antialiased}
 h1,h2,h3,.num{font-family:"Space Grotesk",Inter,system-ui,sans-serif;letter-spacing:-.02em}
-h1{font-size:clamp(28px,4vw,40px);line-height:1.05;margin:0;font-weight:600}
+h1{font-size:28px;line-height:1.1;margin:0 0 8px;font-weight:600}
 h2{font-size:21px;margin:0 0 10px;font-weight:600}
 h3{font-size:16px;margin:18px 0 8px;font-weight:600}
 p{margin:0 0 10px}
-.strip{background:var(--cob);color:#fff;padding:22px max(4vw,16px) 0}
-.strip p{color:#dfe6ff;max-width:70ch;margin:8px 0 16px}
-.tabs{display:flex;gap:4px;flex-wrap:wrap}
-.tabs a{color:#dfe6ff;text-decoration:none;padding:12px 16px;border-radius:10px 10px 0 0;font-weight:600;min-height:44px}
-.tabs a[aria-current=true]{background:var(--bg);color:var(--ink)}
-.tabs a:focus-visible{outline:2px solid #fff;outline-offset:-4px}
-main{padding:22px max(4vw,16px) 40px;max-width:1320px;margin:0 auto}
+.shell{display:grid;grid-template-columns:248px minmax(0,1fr);min-height:100vh}
+.side{background:var(--panel);border-right:1px solid var(--line);padding:16px 12px;position:sticky;top:0;height:100vh;display:flex;flex-direction:column}
+.brand{display:flex;align-items:center;gap:10px;font:700 19px "Space Grotesk",Inter,sans-serif;letter-spacing:-.02em;padding:2px 8px 4px}
+.logo{display:inline-grid;place-items:center;width:32px;height:32px;background:var(--cob);color:#fff;border-radius:9px;font-size:17px}
+.side .sub{font-size:13px;color:var(--mute);padding:0 8px 18px 50px;margin-top:-6px}
+.navh{font-size:12px;font-weight:600;color:var(--mute);padding:4px 10px 6px}
+.tabs{display:grid;gap:2px}
+.tabs a{display:flex;align-items:center;gap:11px;color:var(--ink);text-decoration:none;padding:10px;border-radius:9px;font-weight:500;min-height:42px}
+.tabs a:hover{background:var(--hover)}
+.tabs a svg{color:var(--mute)}
+.tabs a[aria-current=true]{background:var(--zone);color:var(--cob2);font-weight:600}
+.tabs a[aria-current=true] svg{color:var(--cob2)}
+.side .grow{flex:1}
+.side .foot{font-size:13px;color:var(--mute);padding:12px 10px 4px;border-top:1px solid var(--line)}
+.icon{width:18px;height:18px;flex:none;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}
+.topbar{position:sticky;top:0;z-index:20;height:60px;display:flex;align-items:center;gap:12px;padding:0 32px;background:color-mix(in srgb,var(--bg) 88%,transparent);backdrop-filter:blur(10px);border-bottom:1px solid var(--line)}
+.topbar .t{font-weight:600}
+.topbar .pill{margin-left:auto;font-size:13px;font-weight:600;color:var(--ok);background:var(--okb);border-radius:999px;padding:4px 11px}
+.tbrand{display:none;align-items:center;gap:9px;font:700 18px "Space Grotesk",Inter,sans-serif}
+.tbrand .logo{width:28px;height:28px;font-size:15px}
+.tabbar{display:none}
+main{padding:24px 32px 48px;max-width:1360px;margin:0 auto;width:100%}
+.lede{color:var(--mute);margin:-4px 0 18px;max-width:75ch}
 .grid{display:grid;grid-template-columns:minmax(0,5fr) minmax(0,6fr);gap:22px;align-items:start}
-.panel{border:1px solid var(--line);border-radius:12px;padding:18px;background:var(--bg)}
-.zone{background:var(--zone);border-color:transparent}
+.panel{border:1px solid var(--line);border-radius:12px;padding:20px;background:var(--panel);box-shadow:0 1px 2px light-dark(#0e122014,#0006)}
+.zone{background:var(--panel)}
 label{display:grid;gap:4px;font-size:14px;color:var(--mute);font-weight:500}
-input,select,textarea{font:16px/1.4 Inter,system-ui,sans-serif;color:var(--ink);background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:10px 12px;width:100%;min-height:44px}
+input,select,textarea{font:15px/1.4 Inter,system-ui,sans-serif;color:var(--ink);background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:10px 12px;width:100%;min-height:44px}
 textarea{min-height:300px;font:14px/1.5 ui-monospace,Menlo,Consolas,monospace;resize:vertical}
 input:focus-visible,select:focus-visible,textarea:focus-visible,button:focus-visible{outline:2px solid var(--cob2);outline-offset:1px}
-.row{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:12px;margin-bottom:12px}
+.row{display:grid;grid-template-columns:repeat(auto-fit,minmax(105px,1fr));gap:12px;margin-bottom:12px}
 .chk{display:flex;align-items:center;gap:8px;color:var(--ink);min-height:44px}
 .chk input{width:20px;min-height:20px}
-button{font:600 15px Inter,system-ui,sans-serif;border-radius:8px;border:1px solid var(--line);background:var(--bg);color:var(--ink);padding:10px 14px;min-height:44px;cursor:pointer}
+button{font:600 14px Inter,system-ui,sans-serif;border-radius:9px;border:1px solid var(--line);background:var(--panel);color:var(--ink);padding:10px 14px;min-height:44px;cursor:pointer}
 button:hover{border-color:var(--cob2)}
 button.pri{background:var(--cob);color:#fff;border-color:var(--cob)}
 .chips{display:flex;flex-wrap:wrap;gap:6px;margin:0 0 12px}
@@ -54,8 +70,9 @@ dl{display:grid;grid-template-columns:max-content 1fr;gap:6px 16px;margin:0}
 dt{color:var(--mute)}dd{margin:0;overflow-wrap:anywhere}
 ol.acts{margin:0;padding-left:20px}ol.acts li{margin:4px 0}
 .tag{display:inline-block;border-radius:999px;padding:2px 10px;font-size:13px;font-weight:600;background:var(--zone);color:var(--cob2);margin:2px 4px 2px 0}
-.kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(9em,1fr));gap:12px;margin-bottom:16px}
-.kpi{background:var(--zone);border-radius:10px;padding:12px 14px}
+.kpis{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;margin-bottom:16px}
+.kpi{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:14px 16px;box-shadow:0 1px 2px light-dark(#0e122014,#0006)}
+.kpi:first-child{background:var(--cob);border-color:var(--cob);color:#fff}.kpi:first-child span{color:#dbe3ff}
 .kpi b{display:block;font:600 clamp(22px,2.6vw,30px)/1.1 "Space Grotesk",Inter,sans-serif}
 .kpi span{font-size:13px;color:var(--mute)}
 .fig{position:relative;height:150px;margin:6px 0 4px}.fig>svg{position:absolute;inset:0;width:100%;height:100%}
@@ -78,24 +95,30 @@ td small{display:block;color:var(--mute)}
 .ring{width:84px;height:84px;flex:none}
 .note{font-size:13px;color:var(--mute)}
 [hidden]{display:none!important}
-@media(max-width:860px){.grid{grid-template-columns:minmax(0,1fr)}.res{order:-1}}
+@media(max-width:1000px){.shell{grid-template-columns:minmax(0,1fr)}.side{display:none}.tbrand{display:flex}.topbar{padding:0 16px}main{padding:18px 16px calc(92px + env(safe-area-inset-bottom))}
+.tabbar{display:grid;grid-template-columns:repeat(3,1fr);position:fixed;left:0;right:0;bottom:0;z-index:20;background:color-mix(in srgb,var(--panel) 94%,transparent);backdrop-filter:blur(12px);border-top:1px solid var(--line);padding-bottom:env(safe-area-inset-bottom)}
+.tabbar a{display:grid;justify-items:center;gap:3px;padding:8px 0 7px;color:var(--mute);font:600 11.5px Inter,sans-serif;text-decoration:none}.tabbar a .icon{width:23px;height:23px}.tabbar a[aria-current=true]{color:var(--cob2)}}
+@media(max-width:860px){.grid{grid-template-columns:minmax(0,1fr)}.res{order:-1}.topbar .t{display:none}}
 @media(max-width:600px){table{font-size:13px}th,td{padding:6px 4px}.stack thead{display:none}.stack tr{display:grid;padding-block:8px;border-bottom:1px solid var(--line)}.stack td{border:0;display:grid;grid-template-columns:5.5em minmax(0,1fr);gap:8px}.stack td::before{content:attr(data-l);color:var(--mute);font-size:12px}textarea{min-height:220px}}
 @media(prefers-reduced-motion:no-preference){.verdict{transition:background .25s,color .25s}}
 </style>
 </head>
 <body>
-<header class="strip">
-  <h1>Kokal test bench</h1>
-  <p>Runs Kokal's own reply detector, sending-speed rules and domain planner in your browser. Paste real replies, tune speeds, plan DNS. Nothing here sends email.</p>
-  <nav class="tabs" aria-label="Tools">
-    <a href="#replies" data-tab="replies">Reply detector</a>
-    <a href="#speed" data-tab="speed">Sending speed</a>
-    <a href="#domains" data-tab="domains">Subdomain planner</a>
-  </nav>
-</header>
+<div class="shell">
+<aside class="side">
+  <div class="brand"><span class="logo">K</span>Kokal</div>
+  <div class="sub">Test bench</div>
+  <div class="navh">Tools</div>
+  <nav class="tabs" aria-label="Tools"><a href="#replies" data-tab="replies"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 13.5 6.5 5h11l2.5 8.5V19a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1z"/><path d="M4 13.5h4.5l1.5 2.5h4l1.5-2.5H20"/></svg>Reply detector</a><a href="#speed" data-tab="speed"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4.5 16.5a8 8 0 1 1 15 0"/><path d="m12 13 3.5-4.5"/><circle cx="12" cy="13.5" r="1.3"/></svg>Sending speed</a><a href="#domains" data-tab="domains"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M3.5 12h17M12 3.5c2.4 2.4 3.5 5.3 3.5 8.5s-1.1 6.1-3.5 8.5c-2.4-2.4-3.5-5.3-3.5-8.5s1.1-6.1 3.5-8.5z"/></svg>Subdomain planner</a></nav>
+  <div class="grow"></div>
+  <div class="foot">Runs Kokal's real detection, pacing and DNS code in your browser. Nothing here sends email.</div>
+</aside>
+<div>
+<header class="topbar"><span class="tbrand"><span class="logo">K</span>Test bench</span><span class="t" id="ttl"></span><span class="pill">Runs locally · sends nothing</span></header>
 <main>
 
 <section id="t-replies" data-view="replies">
+  <h1>Reply detector</h1><p class="lede">Paste a reply, bounce or auto-reply and see how Kokal labels it and what it does next.</p>
   <div class="grid">
     <div class="panel zone">
       <h2>Paste a reply</h2>
@@ -121,6 +144,7 @@ td small{display:block;color:var(--mute)}
 </section>
 
 <section id="t-speed" data-view="speed" hidden>
+  <h1>Sending speed</h1><p class="lede">Tune a mailbox's pace and see when a campaign finishes and whether Outlook or Gmail would object.</p>
   <div class="grid">
     <div class="panel zone">
       <h2>Mailbox speed settings</h2>
@@ -174,6 +198,7 @@ td small{display:block;color:var(--mute)}
 </section>
 
 <section id="t-domains" data-view="domains" hidden>
+  <h1>Subdomain planner</h1><p class="lede">Pick a sending domain that keeps cold email off your main domain, and get every DNS record for it.</p>
   <div class="grid">
     <div class="panel zone">
       <h2>Plan a sending domain</h2>
@@ -207,6 +232,9 @@ td small{display:block;color:var(--mute)}
   </div>
 </section>
 </main>
+</div>
+</div>
+<nav class="tabbar" aria-label="Tools"><a href="#replies" data-tab="replies"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 13.5 6.5 5h11l2.5 8.5V19a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1z"/><path d="M4 13.5h4.5l1.5 2.5h4l1.5-2.5H20"/></svg>Replies</a><a href="#speed" data-tab="speed"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4.5 16.5a8 8 0 1 1 15 0"/><path d="m12 13 3.5-4.5"/><circle cx="12" cy="13.5" r="1.3"/></svg>Speed</a><a href="#domains" data-tab="domains"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M3.5 12h17M12 3.5c2.4 2.4 3.5 5.3 3.5 8.5s-1.1 6.1-3.5 8.5c-2.4-2.4-3.5-5.3-3.5-8.5s1.1-6.1 3.5-8.5z"/></svg>Domains</a></nav>
 <script>/*__KOKAL_BUNDLE__*/</script>
 <script>
 {
@@ -221,6 +249,7 @@ const showTab = () => {
   const tab = ['replies', 'speed', 'domains'].includes(t) ? t : 'replies';
   document.querySelectorAll('[data-view]').forEach((v) => { v.hidden = v.dataset.view !== tab; });
   document.querySelectorAll('[data-tab]').forEach((a) => a.setAttribute('aria-current', a.dataset.tab === tab));
+  window.scrollTo(0, 0);
 };
 window.addEventListener('hashchange', showTab);
 showTab();
@@ -333,7 +362,7 @@ const drawTimeline = () => {
   const sends = lastSim.sends.filter((x) => x.t < day0.getTime() + 864e5);
   const a = acct(); const toMin = (hm) => { const [h, m] = hm.split(':').map(Number); return h * 60 + m; };
   const startH = Math.max(0, Math.floor(toMin(a.window_start || '00:00') / 60) - 1); const endH = Math.min(24, Math.ceil(toMin(a.window_end || '23:59') / 60) + 1);
-  const L = 8, R = 8, top = 12, base = H - 26;
+  const L = 22, R = 22, top = 12, base = H - 26;
   const x = (t) => L + ((t - day0.getTime() - startH * 3600e3) / ((endH - startH) * 3600e3)) * (W - L - R);
   const step = W < 520 ? 3 : 1;
   let g = `<line x1="${L}" x2="${W - R}" y1="${base}" y2="${base}" stroke="var(--line)"/>`;
