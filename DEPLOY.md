@@ -59,9 +59,12 @@ The example below uses **kokallogistics.com** with the CRM at **https://crm.koka
 Your main email stays on Microsoft 365 / Outlook, and its DNS records stay as they are. Kokal never sends
 outreach from `kokallogistics.com` itself.
 
-1. In Kokal open **Email setup**, type `kokallogistics.com`, choose how many sending subdomains you want (3 is a
-   good start) and, if you like, the Outlook address replies should be forwarded to.
-2. Kokal lists every DNS record. **Add** them where `kokallogistics.com`'s DNS is hosted; don't change the
+1. In Kokal open **Email setup**, type `kokallogistics.com`, choose how many sending subdomains you want
+   (5 is recommended for imports of 1,000+ contacts: up to 600 emails a day once warmed up; the screen shows how long
+   your first 1,000 take) and, if you like, the Outlook address replies that need you should be forwarded to. There is
+   no mailbox provider to pick: Kokal is the mail server.
+2. Kokal lists every DNS record. **Download PDF** gives the same list as a printable checklist for whoever edits
+   your DNS. **Add** them where `kokallogistics.com`'s DNS is hosted; don't change the
    records already there. They are all on new names:
 
    | Name | What it is |

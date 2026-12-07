@@ -318,3 +318,4 @@ details.thread summary { cursor: pointer; font-weight: 500; }
 .brand.big .logo-img { width: 34px; height: 34px; }
 .brand-preview { display: flex; align-items: center; gap: 10px; font-weight: 700; align-self: end; padding-bottom: 8px; }
 input[type=color] { height: 40px; padding: 4px; width: 100%; }
+.plan-note { margin: -4px 0 0; padding: 10px 12px; border-radius: 10px; background: var(--accent-2); }

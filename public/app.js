@@ -1,4 +1,5 @@
 // Kokal CRM — single-page UI (no build step).
+import { dnsPdf } from './dnspdf.js';
 const $ = (sel, root = document) => root.querySelector(sel);
 const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -331,7 +332,7 @@ const routes = [
   [/^\/settings$/, 'settings', renderSettings],
   [/^\/users$/, 'users', renderUsers],
   [/^\/platform$/, 'platform', renderPlatform],
-  [/^\/domains$/, 'domains', renderDomains],
+  [/^\/domains$/, 'setup', renderSetup], // the old Domains page: everything is in Email setup now
   [/^\/team$/, 'team', renderTeam],
   [/^\/setup$/, 'setup', renderSetup],
 ];
@@ -1273,8 +1274,26 @@ actions['reply-reopen'] = (el) => run(async () => { await api('POST', `/inbound/
 function htmlText(html) { const d = document.createElement('div'); d.innerHTML = String(html).replace(/<br\s*\/?>/gi, '\n').replace(/<\/p>/gi, '\n\n'); return d.textContent.trim(); }
 
 // ------------------------------------------------------------------ email setup
+// Each sending subdomain warms up on its own: 10 emails a day, +5 a day, up to 120, on weekdays.
+const WARM = { start: 10, step: 5, cap: 120 };
+/** Working days to send `total` emails from `n` brand-new subdomains, and the daily total once warmed up. */
+function sendingPlan(n, total = 1000) {
+  let days = 0, sent = 0;
+  while (sent < total && days < 400) { sent += n * Math.min(WARM.cap, WARM.start + days * WARM.step); days++; }
+  const perDay = n * WARM.cap;
+  return { firstDays: days, perDay, warmDays: Math.ceil(total / perDay), weeks: Math.ceil((WARM.cap - WARM.start) / WARM.step / 5) };
+}
+/** Offer a generated file. The demo preview blocks plain downloads, so it can supply its own saver. */
+async function saveFile(name, bytes, type) {
+  if (window.kokalSave) return window.kokalSave(name, bytes);
+  const url = URL.createObjectURL(new Blob([bytes], { type }));
+  const a = Object.assign(document.createElement('a'), { href: url, download: name });
+  document.body.append(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 30000);
+}
+
 async function renderSetup() {
-  const ov = await GET('/setup');
+  const [ov, st] = await Promise.all([GET('/setup'), GET('/settings')]);
   const tz = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
   const hasDomains = ov.subdomains.length > 0;
   const srv = ov.server;
@@ -1298,17 +1317,19 @@ async function renderSetup() {
     <div class="card setup-step"><h2><span class="step-n">1</span>Your domain</h2>
       <form class="form" id="s1"><div class="row">
         <label>Main domain<input name="main_domain" required value="${esc(ov.main_domain)}" placeholder="kokallogistics.com" autocapitalize="off" spellcheck="false" ${ov.locked_domain ? 'readonly title="The domain you signed up with"' : ''}></label>
-        <label>Sending subdomains<select name="count">${[2, 3, 4, 5, 6].map((n) => `<option ${Math.max(ov.subdomains.length, 3) === n ? 'selected' : ''}>${n}</option>`).join('')}</select></label>
-      </div><div class="row">
+        <label>How many sending subdomains<select name="count" id="s-count">${[1, 2, 3, 4, 5, 6, 7, 8].filter((n) => n >= ov.subdomains.length).map((n) => `<option value="${n}" ${(ov.subdomains.length || 5) === n ? 'selected' : ''}>${n}${n === 5 ? ' (recommended)' : ''} · ${sendingPlan(n).perDay}/day</option>`).join('')}</select></label>
+      </div>
+      <p class="small plan-note" id="s-plan"></p><div class="row">
         <label>Sender name (what people see)<input name="sender_name" value="${esc(ov.sender_name)}" placeholder="Your company name"></label>
         <label>Forward questions to (optional)<input name="forward_to" type="email" value="${esc(srv.forward_to)}" placeholder="you@${esc(ov.main_domain || 'kokallogistics.com')}"></label>
       </div>
       <details class="sd"><summary class="small muted">More options</summary><div class="row">
         <label>Sender address before @<input name="mailbox_name" value="${esc(ov.mailbox_name)}"></label>
+        <label>Pause a subdomain when bounces exceed<select name="bounce_pause_rate">${['0.03', '0.05', '0.08', '0.12'].map((v) => `<option value="${v}" ${st.bounce_pause_rate === v ? 'selected' : ''}>${Number(v) * 100}% of its last 50 emails</option>`).join('')}</select></label>
         ${srv.ip_fixed ? '' : `<label>Server IP <span class="muted small">(found automatically)</span><input name="server_ip" value="${esc(srv.ip)}" placeholder="72.61.10.20" inputmode="decimal"></label>`}
       </div></details>
       <div><button class="btn primary">${hasDomains ? 'Update' : 'Show my DNS settings'}</button></div></form>
-      <p class="small muted">No mailboxes to create and no passwords. Each subdomain warms up on its own: about 10 emails a day at first, rising to 120 a day, inside office hours.</p>
+      <p class="small muted">No mailboxes, no email provider and no passwords: ${APP} is the mail server. It creates the sending addresses on the subdomains itself. Each subdomain warms up on its own, 10 emails a day at first rising to 120 a day, on weekdays in office hours. More subdomains send more each day without pushing any one of them harder. You can add more later, up to 8.</p>
     </div>
 
     ${hasDomains ? `<div class="card setup-step"><h2><span class="step-n">2</span>Add these DNS records</h2>
@@ -1317,7 +1338,7 @@ async function renderSetup() {
         <li><b>Add</b> the records below. Don't edit or delete any record that's already there: those run your Outlook mail.</li>
         ${srv.shared ? `<li>Nothing to do on a server: ${APP} sends for you from its shared mail server <code>${esc(srv.mail_host)}</code>.</li>` : `<li>In Hostinger hPanel, open your VPS → Settings → <b>Reverse DNS (PTR)</b> and set it to <code>${esc(srv.mail_host)}</code>.</li>`}
       </ol>
-      <div class="toolbar"><button class="btn" data-action="copy" data-v="${esc(ov.dns_text)}">Copy all records</button><button class="btn" id="s-check">Check everything</button><span class="small muted" id="s-check-out"></span></div>
+      <div class="toolbar"><button class="btn" id="s-pdf">Download PDF</button><button class="btn" data-action="copy" data-v="${esc(ov.dns_text)}">Copy all records</button><button class="btn" id="s-check">Check everything</button><span class="small muted" id="s-check-out"></span></div>
       <details class="sd" ${allOk(srv.records, srvChk) ? '' : 'open'}><summary class="sd-head"><b>${srv.shared ? 'Reply inbox' : 'Mail server and reply inbox'}</b> ${allOk(srv.records, srvChk) ? '<span class="badge b-replied">all records found</span>' : ''}<span class="muted small">${esc(srv.mail_host)} · ${esc(srv.ip || 'IP not known yet')}</span></summary>
         ${srv.ip ? '' : '<p class="err small">' + APP + ' couldn\'t find this server\'s IP. Enter it under “More options” in step 1 (Hostinger hPanel → VPS → Overview).</p>'}
         ${recTable(srv.records, srvChk)}</details>
@@ -1363,10 +1384,22 @@ async function renderSetup() {
         <td class="small">${d.account.paused ? `<span class="badge b-bounced">paused</span> ${esc(d.account.pause_reason || '')}` : '<span class="badge b-replied">ready</span>'}</td></tr>`).join('')}
       </tbody></table></div><p class="small">Replies go to <b>${esc(srv.reply_to)}</b>${srv.forward_to ? `; the ones that need you are forwarded to <b>${esc(srv.forward_to)}</b>` : ''}.${ov.main_mailbox ? ` Manual replies from ${APP} go out from <b>${esc(ov.main_mailbox.email)}</b>.` : ''}</p></div>` : ''}`;
 
+  const showPlan = () => {
+    const n = Number($('#s-count').value), p = sendingPlan(n);
+    $('#s-plan').innerHTML = `With ${n} subdomain${n > 1 ? 's' : ''}: your first 1,000 emails take about <b>${p.firstDays} working days</b> while the subdomains warm up. After about ${p.weeks} weeks they are at full speed: up to <b>${p.perDay.toLocaleString()} emails a day</b>, so 1,000 contacts take ${p.warmDays === 1 ? 'a day' : `${p.warmDays} days`}.`;
+  };
+  $('#s-count').addEventListener('change', showPlan);
+  showPlan();
+  $('#s-pdf')?.addEventListener('click', () => run(async () => {
+    const r = await saveFile(`DNS settings ${ov.main_domain}.pdf`, dnsPdf(ov, { brand: APP, color: BRAND.color }), 'application/pdf');
+    if (r !== false) toast('PDF ready');
+  }));
   $('#s1').addEventListener('submit', (e) => run(async () => {
     e.preventDefault();
     const b = Object.fromEntries(new FormData(e.target));
     b.timezone = tz;
+    if (b.bounce_pause_rate !== st.bounce_pause_rate) await api('PUT', '/settings', { bounce_pause_rate: b.bounce_pause_rate });
+    delete b.bounce_pause_rate;
     await api('POST', '/setup/domains', b);
     toast('DNS settings ready'); cache.accounts = null; route();
   }));
@@ -1431,7 +1464,7 @@ async function renderSettings() {
           <button class="btn sm" data-action="test-send" data-id="${a.id}">Send test</button>
           <button class="btn sm" data-action="edit-acc" data-id="${a.id}">Edit</button>
           <button class="btn sm danger" data-action="del-acc" data-id="${a.id}">Delete</button></td></tr>`).join('')}</tbody></table></div>`
-    : '<p class="muted">Connect the mailbox you send from. SMTP sends the emails; IMAP lets ' + APP + ' read replies, out-of-office messages and bounces.</p>'}
+    : `<p class="muted">No senders yet. Open <a href="#/setup">Email setup</a>, type your main domain and ${APP} creates them on its own mail server.</p>`}
     </div>
     <div class="card"><h2>Tracking & automation</h2>
       <form class="form" id="sf">
@@ -1637,102 +1670,13 @@ async function accountForm(a) {
 
 // ------------------------------------------------------------------ domains
 const STATUS_TEXT = { ok: 'Found', missing: 'Missing', different: 'Wrong value' };
-async function renderDomains() {
-  const [s, list] = await Promise.all([GET('/settings'), GET('/domains')]);
-  view.innerHTML = `<div class="head"><h1>Sending domains</h1><span class="muted">keep cold email off your main domain</span></div>
-    <div class="grid g3">
-      <div class="card"><h2>Your main domain</h2>
-        <p class="small muted">Your everyday email (invoices, customers, your team) lives on the main domain. If cold outreach from it gets
-        marked as spam, that email starts landing in junk too. Send outreach from <b>subdomains</b> (hello.${esc(s.primary_domain || 'acme.com')}, which has its own SPF, DKIM and reputation)
-        or <b>lookalike domains</b> (get${esc((s.primary_domain || 'acme.com').split('.')[0])}.com, which isolates reputation completely and is safest for high volume).</p>
-        <form class="form" id="pf"><div class="row">
-          <label>Main domain<input name="primary_domain" value="${esc(s.primary_domain)}" placeholder="acme.com"></label>
-          <p class="small" style="align-self:end">${APP} never sends outreach from ${esc(s.primary_domain || 'your main domain')}. Always on.</p></div>
-          <div class="row"><label>Cloudflare API token (optional, to create DNS records for you)<input name="cloudflare_api_token" type="password" value="${esc(s.cloudflare_api_token)}" placeholder="Zone → DNS → Edit permission"></label>
-          <label>Pause a mailbox when bounces exceed<select name="bounce_pause_rate">${['0.03', '0.05', '0.08', '0.12'].map((v) => `<option value="${v}" ${s.bounce_pause_rate === v ? 'selected' : ''}>${Number(v) * 100}% of last 50</option>`).join('')}</select></label></div>
-          <div><button class="btn primary">Save</button> <button type="button" class="btn" id="suggest">Suggest sending domains</button></div></form>
-        <div id="sugg"></div>
-      </div>
-      <div class="card"><h2>Add a sending domain</h2>
-        <form class="form" id="nf">
-          <label>Domain<input name="domain" id="nd" required placeholder="hello.acme.com"></label>
-          <label>Mailboxes on it are hosted by<select name="provider"><option value="hostinger">Hostinger Email</option><option value="microsoft">Microsoft 365 / Outlook</option><option value="google">Google Workspace</option><option value="custom">Other SMTP (${APP} signs DKIM)</option></select></label>
-          <label>Extra SPF sources (other SMTP only)<input name="spf_extra" placeholder="include:mailgun.org ip4:203.0.113.5"></label>
-          <button class="btn primary">Create DNS plan</button>
-        </form>
-        <p class="small muted">After creating it, add a mailbox on that domain with your provider (an alias won't do: it needs its own login), then add it under Settings → Sending accounts.</p>
-      </div>
-    </div>
-    <div id="dlist">${list.map(domainCard).join('') || '<div class="card empty">No sending domains yet. Click “Suggest sending domains” to start.</div>'}</div>`;
-  $('#pf').addEventListener('submit', (e) => run(async () => {
-    e.preventDefault();
-    const fd = new FormData(e.target);
-    const b = Object.fromEntries(fd);
-    await api('PUT', '/settings', b); toast('Saved');
-  }));
-  $('#suggest').addEventListener('click', () => run(async () => {
-    const d = new FormData($('#pf')).get('primary_domain');
-    $('#sugg').innerHTML = '<p class="muted small">Checking which lookalike domains are still free…</p>';
-    const r = await GET(`/domains/suggest?domain=${encodeURIComponent(d)}`);
-    const item = (x) => `<div class="sugg"><button type="button" class="link" data-action="pick-domain" data-d="${esc(x.domain)}">${esc(x.domain)}</button>
-      <span class="small muted">${x.availability ? esc(x.availability) : 'subdomain'}</span></div>`;
-    $('#sugg').innerHTML = `<div class="grid g2" style="margin-top:14px"><div><h3>Subdomains (free)</h3>${r.subdomains.map(item).join('')}</div>
-      <div><h3>Lookalike domains (register first)</h3>${r.lookalikes.map(item).join('')}</div></div>
-      <p class="small muted">Words like “outreach”, “sales” or “promo” are left out on purpose: spam filters score them. Use 2–3 domains with 2–3 mailboxes each and rotate.</p>`;
-  }));
-  $('#nf').addEventListener('submit', (e) => run(async () => {
-    e.preventDefault();
-    const b = Object.fromEntries(new FormData(e.target));
-    await api('POST', '/domains', b); toast('Domain added. Now add its DNS records.'); route();
-  }));
-}
-actions['pick-domain'] = (el) => { $('#nd').value = el.dataset.d; $('#nd').focus(); };
-
 function healthBadge(h) {
   if (h == null) return '<span class="badge">not checked</span>';
   const cls = h >= 80 ? 'b-replied' : h >= 55 ? 'b-auto_reply' : 'b-bounced';
   return `<span class="badge ${cls}">Health ${h}/100</span>`;
 }
 
-function domainCard(d) {
-  const chk = Object.fromEntries((d.last_check?.checks || []).map((c) => [`${c.type}:${c.name}`, c]));
-  return `<div class="card" id="dom-${d.id}"><div class="head"><h2 style="margin:0">${esc(d.domain)}</h2>${healthBadge(d.health)}
-      <span class="badge">${esc(d.kind)}</span><span class="muted small">${esc({ google: 'Google Workspace', microsoft: 'Microsoft 365', hostinger: 'Hostinger Email', custom: 'Other SMTP' }[d.mail_provider])}</span><div class="spacer"></div>
-      <button class="btn sm" data-action="check-domain" data-id="${d.id}">Check DNS now</button>
-      <button class="btn sm" data-action="cf-domain" data-id="${d.id}">Create in Cloudflare</button>
-      <button class="btn sm danger" data-action="del-domain" data-id="${d.id}">Remove</button></div>
-    ${d.mail_provider === 'microsoft' ? `<div class="toolbar small">Microsoft tenant name (contoso in contoso.onmicrosoft.com): <input value="${esc(d.ms_tenant || '')}" data-tenant="${d.id}" placeholder="contoso" style="width:160px"></div>` : ''}
-    <div class="table-wrap"><table><thead><tr><th>Type</th><th>Host / name</th><th>Value</th><th>Status</th><th></th></tr></thead><tbody>
-      ${d.records.map((r) => { const c = chk[`${r.type}:${r.name}`]; return `<tr><td>${r.type}</td><td class="small"><code>${esc(r.name)}</code><div class="sub">${esc(r.purpose)}</div></td>
-        <td class="small" style="max-width:420px"><code style="overflow-wrap:anywhere">${r.priority != null ? `${r.priority} ` : ''}${esc(r.value)}</code></td>
-        <td>${c ? `<span class="badge ${c.status === 'ok' ? 'b-replied' : 'b-bounced'}">${STATUS_TEXT[c.status]}</span>${c.status !== 'ok' && c.found?.length ? `<div class="sub">now: ${esc(c.found.join(' | ').slice(0, 120))}</div>` : ''}` : '<span class="muted small">—</span>'}${r.required ? '' : '<div class="sub">optional</div>'}</td>
-        <td><button class="btn sm" data-action="copy" data-v="${esc(r.value)}">Copy</button></td></tr>`; }).join('')}
-    </tbody></table></div>
-    ${d.last_check ? `<div style="margin-top:10px">${d.last_check.notes.map((n) => `<div class="small">• ${esc(n)}</div>`).join('') || '<div class="small ok">All checks passed.</div>'}
-      <div class="small muted">Checked ${fmtDate(d.last_check.checked_at)} · blocklists: ${d.last_check.blacklisted.length ? `<span class="err">${esc(d.last_check.blacklisted.join(', '))}</span>` : 'clean'}</div></div>` : ''}
-    <div class="small" style="margin-top:8px">Mailboxes: ${d.accounts.map((a) => `${esc(a.from_email)}${a.paused_until ? ' <span class="badge b-bounced">paused</span>' : ''}`).join(', ') || '<span class="muted">none yet. Add one under Settings.</span>'}
-     · Sent ${d.stats.sent} · bounced ${d.stats.bounced} · replies ${d.stats.replied}</div>
-  </div>`;
-}
-actions['check-domain'] = (el) => run(async () => {
-  el.disabled = true; el.textContent = 'Checking…';
-  const d = await api('POST', `/domains/${el.dataset.id}/check`);
-  $(`#dom-${d.id}`).outerHTML = domainCard(d);
-});
-actions['cf-domain'] = (el) => run(async () => {
-  el.disabled = true; el.textContent = 'Creating…';
-  try {
-    const r = await api('POST', `/domains/${el.dataset.id}/cloudflare`);
-    modal(`<h2>Cloudflare</h2>${r.map((x) => `<div class="small"><code>${esc(x.name)}</code>: ${esc(x.result)}</div>`).join('')}
-      <p class="small muted">DNS changes usually show up within a few minutes. Then click “Check DNS now”.</p><div class="modal-actions"><button class="btn" data-action="close-modal">Close</button></div>`);
-  } finally { el.disabled = false; el.textContent = 'Create in Cloudflare'; }
-});
-actions['del-domain'] = (el) => run(async () => { if (confirm('Remove this domain plan? (DNS records are not touched)')) { await api('DELETE', `/domains/${el.dataset.id}`); route(); } });
 actions.copy = (el) => run(async () => { await navigator.clipboard.writeText(el.dataset.v); toast('Copied'); });
-document.addEventListener('change', (e) => {
-  const id = e.target.dataset?.tenant;
-  if (id) run(async () => { const d = await api('PATCH', `/domains/${id}`, { ms_tenant: e.target.value.trim() }); $(`#dom-${d.id}`).outerHTML = domainCard(d); });
-});
 actions['resume-acc'] = (el) => run(async () => { await api('POST', `/accounts/${el.dataset.id}/resume`); toast('Account resumed'); route(); });
 
 boot();

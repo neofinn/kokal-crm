@@ -62,6 +62,16 @@ export function install({ reset, fresh }) {
       <div class="actions" style="display:flex;gap:8px;justify-content:flex-end;margin-top:12px"><button class="btn" data-close>Close</button><button class="btn primary" id="demo-copy">Copy CSV</button></div>`);
     $('#demo-copy').addEventListener('click', async (e) => { try { await navigator.clipboard.writeText(text); e.target.textContent = 'Copied'; } catch { $('#modal-box textarea').select(); } });
   };
+  // Generated files (the DNS settings PDF) go through the viewer's downloads capability.
+  window.kokalSave = async (filename, bytes) => {
+    const downloads = await window.claude?.use?.('downloads').catch(() => null);
+    if (!downloads) throw new Error('Downloads are not available in this preview. On your own server the button saves the PDF.');
+    try { await downloads.save({ filename, data: new Blob([bytes], { type: 'application/pdf' }) }); return true; } catch (e) {
+      if (e?.code === 'declined') return false;
+      if (e?.code === 'rate_limited') throw new Error('A save is already waiting for you: answer it first.');
+      throw new Error(`Couldn't save the PDF here (${e?.code || e?.message || 'unavailable'}). On your own server the button saves it directly.`);
+    }
+  };
   let welcomed = false;
   try { welcomed = localStorage.getItem('kokal-demo-welcomed') === '1'; } catch { /* storage off */ }
   if (fresh || !welcomed) setTimeout(() => about(reset, true), 600);
