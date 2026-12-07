@@ -123,13 +123,18 @@ export function serverRecords(opts = {}) {
   const mail = normaliseDomain(opts.mailHost);
   const reply = normaliseDomain(opts.replyDomain);
   const rua = opts.reportEmail ? `; rua=mailto:${opts.reportEmail}` : '';
-  const recs = [
+  // A shared Kokal server (several companies) has its own name and reverse DNS, set up once by
+  // whoever runs it; a company then only points its reply domain at it.
+  const own = opts.ownServer !== false;
+  const recs = own ? [
     { type: 'A', name: mail, value: ip, purpose: 'Your Kokal server, as a mail server', required: true },
     { type: 'PTR', name: ip, value: mail, purpose: 'Reverse DNS: set it in Hostinger → VPS → Settings → Reverse DNS (not in the DNS zone)', required: true, panel: true },
     { type: 'TXT', name: mail, value: `v=spf1 ip4:${ip} -all`, purpose: 'SPF for the server name it introduces itself with', required: true },
+  ] : [];
+  recs.push(
     { type: 'MX', name: reply, value: mail, priority: 10, purpose: `MX: replies and bounces for every email go to ${reply}, which is Kokal`, required: true },
     { type: 'TXT', name: reply, value: `v=spf1 ip4:${ip} -all`, purpose: 'SPF for the bounce address on every email', required: true },
-  ];
+  );
   if (opts.dkimPublic) recs.push({ type: 'TXT', name: `${opts.dkimSelector || 'kokal'}._domainkey.${reply}`, value: `v=DKIM1; k=rsa; p=${opts.dkimPublic}`, purpose: 'DKIM for the replies Kokal forwards to your team', required: true });
   recs.push({ type: 'TXT', name: `_dmarc.${reply}`, value: `v=DMARC1; p=none${rua}; adkim=r; aspf=r; pct=100`, purpose: 'DMARC for the reply domain', required: true });
   return recs;

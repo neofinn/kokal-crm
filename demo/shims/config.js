@@ -5,7 +5,10 @@ export const config = {
   dataDir: '',
   dbPath: ':memory:',
   secret: 'kokal-demo',
-  adminPassword: '',
+  noAuth: true,
+  platformAdmins: [],
+  mailHost: '',
+  serverIp: '',
   publicUrl: 'https://crm.kokallogistics.com',
   workers: true,
 };

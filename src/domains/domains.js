@@ -39,7 +39,8 @@ export function recordsFor(row, s = getSettings()) {
   // DMARC reports go to Kokal's own reply domain when there is one (no mailbox needed).
   const reportEmail = reply ? `dmarc@${reply}` : primary ? `dmarc@${primary}` : null;
   if (row.kind === 'reply') {
-    return serverRecords({ serverIp: s.server_ip, mailHost: s.mail_host, replyDomain: row.domain, reportEmail, dkimSelector: row.dkim_selector, dkimPublic: row.dkim_public });
+    const ownServer = !primary || !s.mail_host || String(s.mail_host).endsWith(`.${primary}`);
+    return serverRecords({ serverIp: s.server_ip, mailHost: s.mail_host, replyDomain: row.domain, reportEmail, dkimSelector: row.dkim_selector, dkimPublic: row.dkim_public, ownServer });
   }
   if (row.mail_provider === 'kokal') {
     return buildRecords(row.domain, { provider: 'kokal', dkimSelector: row.dkim_selector, dkimPublic: row.dkim_public, reportEmail, serverIp: s.server_ip, mailHost: s.mail_host });

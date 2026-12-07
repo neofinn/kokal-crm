@@ -1,9 +1,14 @@
 #!/usr/bin/env bash
 # Installs Kokal CRM on a fresh Ubuntu/Debian server (e.g. a Hostinger VPS) with HTTPS.
-# Run from the repository folder on the server:  sudo bash deploy/install.sh crm.kokallogistics.com
+# Run from the repository folder on the server:
+#   sudo bash deploy/install.sh crm.kokallogistics.com you@kokallogistics.com
+# The email is the platform admin: the person who sees every company using this Kokal.
 set -euo pipefail
 
 DOMAIN="${1:-crm.kokallogistics.com}"
+OWNER="${2:-}"
+# The shared mail server name: mail.<main domain of the CRM address>, e.g. mail.kokallogistics.com
+MAILHOST="mail.${DOMAIN#*.}"
 HERE="$(cd "$(dirname "$0")" && pwd)"
 
 if ! command -v docker >/dev/null 2>&1; then
@@ -12,17 +17,19 @@ if ! command -v docker >/dev/null 2>&1; then
 fi
 
 if [ ! -f "$HERE/.env" ]; then
-  PASS="$(openssl rand -base64 18 | tr -d '/+=' | cut -c1-20)"
   SECRET="$(openssl rand -hex 32)"
+  SERVERIP="$(curl -fsS https://api.ipify.org || true)"
   cat > "$HERE/.env" <<EOF
 DOMAIN=$DOMAIN
 PUBLIC_URL=https://$DOMAIN
-ADMIN_PASSWORD=$PASS
+PLATFORM_ADMINS=$OWNER
+MAIL_HOST=$MAILHOST
+SERVER_IP=$SERVERIP
 APP_SECRET=$SECRET
 EOF
   chmod 600 "$HERE/.env"
-  echo "Created deploy/.env with a new admin password: $PASS"
-  echo "(It is stored in deploy/.env. Change it there and re-run 'docker compose up -d' any time.)"
+  echo "Created deploy/.env (mail server name $MAILHOST, IP ${SERVERIP:-unknown: set SERVER_IP})."
+  echo "Open https://$DOMAIN and create your account with ${OWNER:-your company email}."
 fi
 
 # Open the web ports and the mail port (25) if ufw is active.

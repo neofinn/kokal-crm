@@ -12,7 +12,7 @@ process.env.DATA_DIR = dir;
 process.env.DB_PATH = path.join(dir, 'test.sqlite');
 process.env.DISABLE_WORKERS = '1';
 process.env.KOKAL_NO_DNS = '1';
-process.env.ADMIN_PASSWORD = '';
+process.env.KOKAL_NO_AUTH = '1';
 
 // "The internet": every recipient's mail server. Direct delivery is pointed at it.
 const received = [];

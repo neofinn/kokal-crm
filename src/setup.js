@@ -13,6 +13,8 @@ import { SPEED_PRESETS, dailyAllowance } from './mail/pacing.js';
 import { isMainAccount } from './mail/queue.js';
 import { inboxAccount } from './mail/receive.js';
 import { createDirectTransport } from './mail/direct.js';
+import { config } from './config.js';
+import { currentWorkspace } from './db.js';
 
 /** SMTP for your main mailbox, used only if you want to answer replies from inside Kokal. */
 export const MAIL_HOSTS = {
@@ -67,13 +69,17 @@ export function overview() {
   const reply = replyDomainRow();
   const mainAcc = accounts.find((a) => a.role === 'main') || accounts.find((a) => isMainAccount(a, s) && a.role !== 'inbox');
   const check = json(s.server_check, null);
+  const ws = currentWorkspace();
   return {
-    main_domain: main,
+    main_domain: main || ws?.domain || '',
+    locked_domain: ws?.domain || null,      // a company can only set up the domain it signed up with
     sender_name: s.company_name || '',
     mailbox_name: s.setup_mailbox || 'hello',
     server: {
       ip: s.server_ip || '', mail_host: s.mail_host || '', reply_domain: s.reply_domain || '', reply_to: s.reply_to_address || '',
       forward_to: s.forward_replies_to || '',
+      shared: !!(s.mail_host && main && !s.mail_host.endsWith(`.${main}`)),   // a Kokal server several companies use
+      ip_fixed: !!config.serverIp,
       inbound_port: process.env.INBOUND_SMTP_PORT ? Number(process.env.INBOUND_SMTP_PORT) : null,
       records: reply ? reply.records.map(rel) : [],
       last_check: reply?.last_check || null,
@@ -97,12 +103,14 @@ function insertAccount(values) {
  */
 export async function setupDomain({ mainDomain, count = 3, senderName, mailboxName, serverIp, forwardTo, timezone } = {}) {
   const s = getSettings();
-  const main = normaliseDomain(mainDomain || s.primary_domain);
+  const ws = currentWorkspace();
+  const main = normaliseDomain(mainDomain || s.primary_domain || ws?.domain);
   if (!isValidDomain(main)) throw new Error('Enter your main domain, like kokallogistics.com');
+  if (ws && main !== ws.domain) throw new Error(`You signed up with ${ws.domain}, so Kokal sends for ${ws.domain} only`);
   if (main.split('.').length > 3) throw new Error('Enter the main domain itself (kokallogistics.com), not a subdomain');
   const local = String(mailboxName || s.setup_mailbox || 'hello').trim().toLowerCase().replace(/@.*/, '');
   if (!/^[a-z0-9][a-z0-9._-]{0,40}$/.test(local)) throw new Error('The sender name before @ can use letters, numbers, dots, dashes and underscores');
-  let ip = String(serverIp ?? '').trim() || s.server_ip || (await detectServerIp()) || '';
+  let ip = config.serverIp || String(serverIp ?? '').trim() || s.server_ip || (await detectServerIp()) || '';
   if (ip && !IPV4.test(ip)) throw new Error('The server IP should look like 72.61.10.20');
   const fwd = forwardTo === undefined ? s.forward_replies_to : String(forwardTo || '').trim().toLowerCase();
   if (fwd && !EMAIL.test(fwd)) throw new Error('Enter the address to forward replies to, like you@' + main);
@@ -112,7 +120,7 @@ export async function setupDomain({ mainDomain, count = 3, senderName, mailboxNa
 
   setSettings({
     primary_domain: main, protect_primary_domain: '1', mail_provider: 'kokal', setup_mailbox: local,
-    server_ip: ip, mail_host: `mail.${main}`, reply_domain: replyDomain, reply_to_address: `replies@${replyDomain}`,
+    server_ip: ip, mail_host: config.mailHost || `mail.${main}`, reply_domain: replyDomain, reply_to_address: `replies@${replyDomain}`,
     forward_replies_to: fwd || '', ...(name ? { company_name: name } : {}),
   });
   const preset = SPEED_PRESETS[SPEED];
@@ -120,7 +128,7 @@ export async function setupDomain({ mainDomain, count = 3, senderName, mailboxNa
   tx(() => {
     const taken = all('SELECT domain FROM sending_domains').map((r) => r.domain);
     // reply. is Kokal's inbox, mail. its server name: never send outreach from them.
-    const fresh = suggestSubdomains(main, [...taken, replyDomain, `mail.${main}`]).map((x) => x.domain);
+    const fresh = suggestSubdomains(main, [...taken, replyDomain, `mail.${main}`, config.mailHost].filter(Boolean)).map((x) => x.domain);
     for (let i = sendingDomains(main).length; i < n && fresh.length; i++) createDomain({ domain: fresh.shift(), provider: 'kokal', parent: main });
     run("UPDATE sending_domains SET mail_provider = 'kokal' WHERE kind = 'subdomain' AND parent_domain = ?", main);
     if (!get('SELECT 1 FROM sending_domains WHERE domain = ?', replyDomain)) {

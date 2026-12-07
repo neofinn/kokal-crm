@@ -1,4 +1,4 @@
-import { all, get, run, tx, logEvent, getSettings } from '../db.js';
+import { all, get, run, tx, logEvent, getSettings, wsKey } from '../db.js';
 import { token } from '../crypto.js';
 import { FREE_DOMAINS } from '../util.js';
 import { sendQueued, isSuppressed } from './sender.js';
@@ -133,8 +133,8 @@ export function enqueue({
 // the send window, the warm-up allowance, a random gap between emails, and an hourly cap per
 // recipient provider (Microsoft / Google / other). Throttle answers pause the account.
 
-const nextAt = new Map();
-let running = false;
+const nextAt = new Map();      // `${workspace}:${account}` → earliest next send
+const running = new Set();     // workspaces whose queue is being processed
 
 export function resetPacing() { nextAt.clear(); }
 
@@ -163,8 +163,9 @@ export function pauseAccount(id, minutes, reason) {
 }
 
 export async function processQueue({ maxPerTick = 50 } = {}) {
-  if (running) return 0;
-  running = true;
+  const ws = wsKey();
+  if (running.has(ws)) return 0;
+  running.add(ws);
   let sent = 0;
   try {
     // Nothing is mid-send when a tick starts, so any "sending" row is left over from a crash.
@@ -185,7 +186,7 @@ export async function processQueue({ maxPerTick = 50 } = {}) {
       progress = false;
       for (const acc of all("SELECT * FROM mail_accounts WHERE active = 1 AND (paused_until IS NULL OR paused_until <= datetime('now'))")) {
         if (sent >= maxPerTick) break;
-        if ((nextAt.get(acc.id) || 0) > Date.now()) continue;
+        if ((nextAt.get(`${ws}:${acc.id}`) || 0) > Date.now()) continue;
         if (!inSendWindow(acc)) continue;
         const today = get("SELECT COUNT(*) n FROM messages WHERE account_id = ? AND sent_at >= datetime('now', '-1 day')", acc.id).n;
         if (today >= dailyAllowance(acc)) continue;
@@ -203,7 +204,7 @@ export async function processQueue({ maxPerTick = 50 } = {}) {
         if (!msg) continue;
 
         if (!acc.warmup_started_at) run("UPDATE mail_accounts SET warmup_started_at = datetime('now') WHERE id = ?", acc.id);
-        nextAt.set(acc.id, Date.now() + nextDelayMs(acc));
+        nextAt.set(`${ws}:${acc.id}`, Date.now() + nextDelayMs(acc));
         const r = await sendQueued(msg);
         if (msg.contact_id) markContactStatus(msg.contact_id);
         if (r === 'sent') sent++;
@@ -211,7 +212,7 @@ export async function processQueue({ maxPerTick = 50 } = {}) {
       }
     }
   } finally {
-    running = false;
+    running.delete(ws);
   }
   return sent;
 }

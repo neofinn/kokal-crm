@@ -1,7 +1,7 @@
 import express from 'express';
 import multer from 'multer';
 import { ImapFlow } from 'imapflow';
-import { all, get, run, tx, getSettings, setSettings, logEvent } from '../db.js';
+import { all, get, run, tx, getSettings, setSettings, logEvent, wsKey } from '../db.js';
 import { encrypt, decrypt, token } from '../crypto.js';
 import { parseSpreadsheet } from '../import/parse.js';
 import { detectMapping, FIELDS } from '../import/columns.js';
@@ -305,7 +305,7 @@ api.post('/import/preview', upload.single('file'), wrap(async (req, res) => {
   if (!rows.length) return res.status(400).json({ error: 'No data rows found in the file' });
   for (const [k, v] of uploads) if (Date.now() - v.at > 3600e3) uploads.delete(k);
   const id = token(8);
-  uploads.set(id, { headers, rows, filename: req.file.originalname, at: Date.now() });
+  uploads.set(id, { headers, rows, filename: req.file.originalname, at: Date.now(), ws: wsKey() });
   const mapping = detectMapping(headers);
   const withEmail = rows.filter((r) => mapRow(r, mapping).email).length;
   res.json({ upload_id: id, filename: req.file.originalname, headers, mapping, fields: FIELDS, total: rows.length, with_email: withEmail, sample: rows.slice(0, 5) });
@@ -313,7 +313,7 @@ api.post('/import/preview', upload.single('file'), wrap(async (req, res) => {
 
 api.post('/import/commit', (req, res) => {
   const b = req.body || {};
-  const up = uploads.get(b.upload_id);
+  const up = uploads.get(b.upload_id)?.ws === wsKey() ? uploads.get(b.upload_id) : null;
   if (!up) return res.status(400).json({ error: 'Upload expired, please upload the file again' });
   const mapping = b.mapping || detectMapping(up.headers);
   const result = importRows(up.rows, mapping, { listName: b.list_name, sourceFile: up.filename, overwrite: !!b.overwrite });

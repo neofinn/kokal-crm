@@ -33,15 +33,7 @@
     </defs>
   </svg>
 
-  <div id="login" class="login hidden">
-    <form class="card" id="login-form">
-      <div class="brand big"><span class="logo">K</span> Kokal CRM</div>
-      <p class="muted small" style="margin:0;text-align:center">Sign in to your outreach workspace</p>
-      <input type="password" name="password" placeholder="Password" autofocus required>
-      <button class="btn primary" type="submit">Sign in</button>
-      <p class="err" id="login-err"></p>
-    </form>
-  </div>
+  <div id="login" class="login hidden"><div class="card" id="auth-card"></div></div>
 
   <div id="shell" class="shell hidden">
     <aside class="side" id="side">
@@ -64,8 +56,11 @@
         <a href="#/setup" data-nav="setup"><svg><use href="#i-send"/></svg>Email setup</a>
         <a href="#/domains" data-nav="domains"><svg><use href="#i-globe"/></svg>Domains</a>
         <a href="#/settings" data-nav="settings"><svg><use href="#i-gear"/></svg>Settings</a>
+        <a href="#/users" data-nav="users" class="hidden" data-admin><svg><use href="#i-team"/></svg>Users</a>
+        <a href="#/platform" data-nav="platform" class="hidden" data-platform><svg><use href="#i-building"/></svg>All companies</a>
       </nav>
       <div class="grow"></div>
+      <div class="side-user hidden" id="side-user"></div>
       <button class="side-foot" id="logout"><svg><use href="#i-out"/></svg>Sign out</button>
     </aside>
     <div class="scrim" data-action="close-side"></div>

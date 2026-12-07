@@ -26,16 +26,23 @@ function loadSecret() {
 }
 
 const port = Number(process.env.PORT || 3000);
-const adminPassword = process.env.ADMIN_PASSWORD || '';
+// KOKAL_NO_AUTH=1: one company, no sign-in (local development, tests). Only ever on localhost.
+const noAuth = process.env.KOKAL_NO_AUTH === '1';
 
 export const config = {
   port,
-  // Without a password the UI is only exposed on localhost.
-  host: process.env.HOST || (adminPassword ? '0.0.0.0' : '127.0.0.1'),
+  noAuth,
+  // Without sign-in the UI is only exposed on localhost.
+  host: process.env.HOST || (noAuth ? '127.0.0.1' : '0.0.0.0'),
   dataDir,
   dbPath: process.env.DB_PATH || path.join(dataDir, 'kokal.sqlite'),
   secret: loadSecret(),
-  adminPassword,
+  // People who run this Kokal for every company: they see the Platform page (companies, suspend).
+  platformAdmins: String(process.env.PLATFORM_ADMINS || '').toLowerCase().split(/[\s,;]+/).filter(Boolean),
+  // The shared mail server: its name (A record + reverse DNS) and public IPv4. Every company's
+  // sending subdomains point their SPF at this IP and their reply domain's MX at this name.
+  mailHost: String(process.env.MAIL_HOST || '').toLowerCase().trim(),
+  serverIp: String(process.env.SERVER_IP || '').trim(),
   // Public URL used in tracking pixels / click links / unsubscribe links.
   // Must be reachable by recipients' mail clients for open/click tracking to work.
   publicUrl: (process.env.PUBLIC_URL || `http://localhost:${port}`).replace(/\/+$/, ''),

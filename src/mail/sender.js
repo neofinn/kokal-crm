@@ -1,5 +1,5 @@
 import nodemailer from 'nodemailer';
-import { get, run, logEvent, getSettings, sqlTime } from '../db.js';
+import { get, run, logEvent, getSettings, sqlTime, wsKey } from '../db.js';
 import { decrypt } from '../crypto.js';
 import { renderEmail } from './render.js';
 import { htmlToText } from '../util.js';
@@ -22,14 +22,14 @@ export function transportFor(account) {
   if (account.transport === 'direct') {
     const helo = getSettings().mail_host || undefined;
     const key = `direct:${helo}:${dkim?.domainName || ''}:${dkim?.keySelector || ''}`;
-    const cached = transports.get(account.id);
+    const cached = transports.get(`${wsKey()}:${account.id}`);
     if (cached && cached.key === key) return cached.transport;
     const transport = createDirectTransport({ heloName: helo, dkim });
-    transports.set(account.id, { key, transport });
+    transports.set(`${wsKey()}:${account.id}`, { key, transport });
     return transport;
   }
   const key = `${account.id}:${account.smtp_host}:${account.smtp_port}:${account.smtp_user}:${account.smtp_pass}:${account.smtp_secure}:${dkim?.keySelector || ''}`;
-  const cached = transports.get(account.id);
+  const cached = transports.get(`${wsKey()}:${account.id}`);
   if (cached && cached.key === key) return cached.transport;
   if (cached) cached.transport.close();
   const transport = nodemailer.createTransport({
@@ -45,7 +45,7 @@ export function transportFor(account) {
     socketTimeout: 30000,
     tls: process.env.SMTP_ALLOW_SELF_SIGNED === '1' ? { rejectUnauthorized: false } : undefined,
   });
-  transports.set(account.id, { key, transport });
+  transports.set(`${wsKey()}:${account.id}`, { key, transport });
   return transport;
 }
 

@@ -1,12 +1,22 @@
-// The SMTP server that receives replies and bounces for Kokal's reply domain.
-// Receive-only: it never relays, accepts no logins, and only takes mail for Kokal's own domains.
+// The SMTP server that receives replies and bounces for every company's reply domain.
+// Receive-only: it never relays, accepts no logins, and only takes mail for domains a company
+// set up in Kokal. Each message is filed in the company the address belongs to.
 import { SMTPServer } from 'smtp-server';
-import { getSettings } from '../db.js';
+import { config } from '../config.js';
+import { inWorkspace } from '../db.js';
 import { receiveMessage, ourMailDomains } from './receive.js';
+import { workspaceForMailDomain } from '../platform.js';
+
+/** The company that takes mail for this domain: null (refuse), or 0 in single-company mode. */
+function ownerOf(domain) {
+  if (config.noAuth) return ourMailDomains().has(domain) ? 0 : null;
+  const ws = workspaceForMailDomain(domain);
+  return ws && inWorkspace(ws, () => ourMailDomains().has(domain)) ? ws : null;
+}
 
 export function startInboundServer(port = 2525, host = '0.0.0.0') {
   const server = new SMTPServer({
-    name: getSettings().mail_host || undefined,
+    name: config.mailHost || undefined,
     banner: 'Kokal',
     authOptional: true,
     disabledCommands: ['AUTH'],
@@ -14,8 +24,10 @@ export function startInboundServer(port = 2525, host = '0.0.0.0') {
     logger: false,
     onRcptTo(address, session, cb) {
       const domain = address.address.split('@')[1]?.toLowerCase();
-      if (!domain || !ourMailDomains().has(domain)) return cb(Object.assign(new Error('Relay access denied'), { responseCode: 554 }));
+      const owner = domain ? ownerOf(domain) : null;
+      if (owner === null) return cb(Object.assign(new Error('Relay access denied'), { responseCode: 554 }));
       if (session.envelope.rcptTo.length >= 20) return cb(Object.assign(new Error('Too many recipients'), { responseCode: 452 }));
+      (session.owners ||= new Map()).set(address.address.toLowerCase(), owner);
       return cb();
     },
     onData(stream, session, cb) {
@@ -24,8 +36,14 @@ export function startInboundServer(port = 2525, host = '0.0.0.0') {
       stream.on('end', () => {
         if (stream.sizeExceeded) return cb(Object.assign(new Error('Message too big'), { responseCode: 552 }));
         cb();   // accepted; process after answering so the sender isn't kept waiting
-        receiveMessage(Buffer.concat(chunks), { rcpt: session.envelope.rcptTo.map((r) => r.address) })
-          .catch((e) => console.error('[inbound smtp]', e.message));
+        const raw = Buffer.concat(chunks);
+        // One copy per company the message was addressed to.
+        const byOwner = new Map();
+        for (const [rcpt, owner] of session.owners || []) byOwner.set(owner, [...(byOwner.get(owner) || []), rcpt]);
+        for (const [owner, rcpt] of byOwner) {
+          const job = () => receiveMessage(raw, { rcpt });
+          (owner ? inWorkspace(owner, job) : job()).catch((e) => console.error('[inbound smtp]', e.message));
+        }
       });
     },
   });

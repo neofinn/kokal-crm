@@ -13,21 +13,30 @@ The CRM will live at **https://crm.kokallogistics.com**.
    | Type | Name | Value |
    |---|---|---|
    | A | `crm` | your VPS IP |
+   | A | `mail` | your VPS IP (the shared mail server; also set the VPS Reverse DNS to `mail.kokallogistics.com`) |
 
 3. Connect to the server (hPanel → VPS → **Browser terminal**, or `ssh root@IP`) and run:
 
    ```bash
    apt-get update && apt-get install -y git
    git clone https://github.com/neofinn/kokal-crm.git && cd kokal-crm
-   sudo bash deploy/install.sh crm.kokallogistics.com
+   sudo bash deploy/install.sh crm.kokallogistics.com you@kokallogistics.com
    ```
+
+   The email is yours as the person who runs Kokal: you'll see every company on the **All companies** page.
 
    The repository is private, so `git clone` asks for your GitHub username and a
    [personal access token](https://github.com/settings/tokens) (read access to this repository) as the password.
 
-4. The script installs Docker, creates `deploy/.env` with a strong admin password and encryption key (it prints the
-   password once), and starts Kokal behind Caddy, which gets the HTTPS certificate by itself.
-   Open **https://crm.kokallogistics.com** and sign in.
+4. The script installs Docker, creates `deploy/.env` (encryption key, server IP, mail server name
+   `mail.kokallogistics.com`), and starts Kokal behind Caddy, which gets the HTTPS certificate by itself.
+5. Open **https://crm.kokallogistics.com**, choose **Create an account** and sign up with your
+   `@kokallogistics.com` email. Confirm it from the email Kokal sends: you're the company's admin. Colleagues sign
+   up the same way and you approve them on the **Users** page. Other companies sign up with their own work email
+   and get their own separate workspace.
+
+   The confirmation email needs the mail server records from step 2 (A record for `mail`, reverse DNS). Until they
+   are live it may not arrive; the link is also written to the server log (`docker compose logs kokal`).
 
 Update later with `git pull && cd deploy && docker compose up -d --build`. Data lives in the `kokal-data` Docker
 volume. Back it up with `docker compose cp kokal:/app/data ./backup`.

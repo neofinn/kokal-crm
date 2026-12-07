@@ -45,7 +45,7 @@ async function api(method, url, body) {
   if (body instanceof FormData) opts.body = body;
   else if (body !== undefined) { opts.headers['Content-Type'] = 'application/json'; opts.body = JSON.stringify(body); }
   const r = await fetch(`/api${url}`, opts);
-  if (r.status === 401 && url !== '/login') { showLogin(); throw new Error('Login required'); }
+  if (r.status === 401 && !url.startsWith('/auth/')) { showLogin(); throw new Error('Sign in to continue'); }
   const data = r.headers.get('content-type')?.includes('json') ? await r.json() : await r.text();
   if (!r.ok) throw new Error(data?.error || `Request failed (${r.status})`);
   return data;
@@ -81,27 +81,159 @@ actions['close-modal'] = closeModal;
 const run = async (fn) => { try { await fn(); } catch (e) { toast(e.message, true); } };
 
 // ------------------------------------------------------------------ auth
+// Sign in, create an account (work email only), forgot / reset password. The hash says which.
+const AUTH_PATHS = ['/login', '/signup', '/forgot', '/reset'];
+function authScreen() {
+  const { path, query } = parseHash();
+  const mode = path === '/signup' ? 'signup' : path === '/forgot' ? 'forgot' : path === '/reset' ? 'reset' : 'login';
+  const note = query.verified === 'active' ? ['ok', 'Email confirmed. You are the admin of your company on Kokal: sign in to start.']
+    : query.verified === 'pending' ? ['ok', 'Email confirmed. An admin of your company needs to approve you; you will get an email when they do.']
+      : query.error ? ['err', query.error] : null;
+  const head = (sub) => `<div class="brand big"><span class="logo">K</span> Kokal CRM</div><p class="muted small auth-sub">${sub}</p>
+    ${note ? `<p class="${note[0]} small">${esc(note[1])}</p>` : ''}`;
+  const forms = {
+    login: `${head('Sign in to your company workspace')}
+      <form class="form" data-auth="login"><input type="email" name="email" placeholder="Work email" autocomplete="username" required autofocus>
+        <input type="password" name="password" placeholder="Password" autocomplete="current-password" required>
+        <button class="btn primary" type="submit">Sign in</button></form>
+      <p class="small auth-links"><a href="#/forgot">Forgot password?</a> · New here? <a href="#/signup">Create an account</a></p>`,
+    signup: `${head('Use your company email: your domain is your company workspace')}
+      <form class="form" data-auth="signup"><input name="name" placeholder="Your name" autocomplete="name" required autofocus>
+        <input type="email" name="email" placeholder="you@yourcompany.com" autocomplete="email" required>
+        <input name="company" placeholder="Company name (if you're the first from your company)" autocomplete="organization">
+        <input type="password" name="password" placeholder="Password (8+ characters)" autocomplete="new-password" minlength="8" required>
+        <button class="btn primary" type="submit">Create account</button></form>
+      <p class="small muted">The first person from a company becomes its admin. Colleagues who sign up later wait for an admin to approve them.</p>
+      <p class="small auth-links">Have an account? <a href="#/login">Sign in</a></p>`,
+    forgot: `${head('We will email you a link to choose a new password')}
+      <form class="form" data-auth="forgot"><input type="email" name="email" placeholder="Work email" required autofocus>
+        <button class="btn primary" type="submit">Send reset link</button></form>
+      <p class="small auth-links"><a href="#/login">Back to sign in</a></p>`,
+    reset: `${head('Choose a new password')}
+      <form class="form" data-auth="reset"><input type="password" name="password" placeholder="New password (8+ characters)" autocomplete="new-password" minlength="8" required autofocus>
+        <button class="btn primary" type="submit">Save password</button></form>`,
+  };
+  $('#auth-card').innerHTML = `${forms[mode]}<p class="err small" id="auth-err"></p>`;
+  const done = (title, html) => { $('#auth-card').innerHTML = `${head(title)}${html}<p class="small auth-links"><a href="#/login">Back to sign in</a></p>`; };
+  $('#auth-card form').addEventListener('submit', (e) => {
+    e.preventDefault();
+    const b = Object.fromEntries(new FormData(e.target));
+    const btn = e.target.querySelector('button');
+    btn.disabled = true;
+    (async () => {
+      if (mode === 'login') {
+        await api('POST', '/auth/login', b);
+        ME = {};
+        location.hash = '#/';
+        return boot();
+      }
+      if (mode === 'signup') {
+        const r = await api('POST', '/auth/signup', b);
+        const ws = r.workspace;
+        return done('Check your email', `<p>We sent a link to <b>${esc(r.user.email)}</b>. Open it to confirm your address${ws?.created ? `. You'll be the admin of <b>${esc(ws.domain)}</b> on Kokal.` : ws ? `, then an admin of ${esc(ws.domain)} approves you.` : '.'}</p>
+          ${r.email_sent === false ? '<p class="err small">The email could not be sent right now. Ask whoever runs your Kokal to check its mail server.</p>' : ''}`);
+      }
+      if (mode === 'forgot') {
+        await api('POST', '/auth/forgot', b);
+        return done('Check your email', `<p>If there is an account for <b>${esc(b.email)}</b>, a reset link is on its way. It works for 2 hours.</p>`);
+      }
+      const r = await api('POST', '/auth/reset', { token: query.token, password: b.password });
+      if (r.status === 'active') { ME = {}; location.hash = '#/'; return boot(); }
+      location.hash = `#/login?verified=${r.status}`;
+      return undefined;
+    })().catch((err) => { $('#auth-err').textContent = err.message; btn.disabled = false; });
+  });
+}
 function showLogin() {
   $('#shell').classList.add('hidden');
   $('#login').classList.remove('hidden');
+  if (!AUTH_PATHS.includes(parseHash().path)) history.replaceState(null, '', '#/login');
+  authScreen();
 }
-$('#login-form').addEventListener('submit', async (e) => {
-  e.preventDefault();
-  try {
-    await api('POST', '/login', { password: e.target.password.value });
-    $('#login').classList.add('hidden');
-    boot();
-  } catch (err) { $('#login-err').textContent = err.message; }
-});
-$('#logout').addEventListener('click', async () => { await api('POST', '/logout'); showLogin(); });
+$('#logout').addEventListener('click', async () => { await api('POST', '/auth/logout'); ME = {}; showLogin(); });
 
 let ME = {};
 async function boot() {
   ME = await GET('/me');
   if (!ME.authenticated) return showLogin();
+  $('#login').classList.add('hidden');
   $('#shell').classList.remove('hidden');
-  route();
+  if (AUTH_PATHS.includes(parseHash().path)) history.replaceState(null, '', '#/');
+  $$('[data-admin]').forEach((el) => el.classList.toggle('hidden', !ME.is_admin));
+  $$('[data-platform]').forEach((el) => el.classList.toggle('hidden', !ME.platform_admin));
+  $('#logout').classList.toggle('hidden', !ME.auth_required);
+  const su = $('#side-user');
+  su.classList.toggle('hidden', !ME.user);
+  if (ME.user) su.innerHTML = `<b>${esc(ME.user.name)}</b><span>${esc(ME.user.email)}</span><span>${esc(ME.workspace.name)} · ${ME.is_admin ? 'admin' : 'member'}</span>`;
+  return route();
 }
+
+// ------------------------------------------------------------------ users (company admins)
+const USER_STATUS = { active: ['b-replied', 'Active'], pending: ['b-out_of_office', 'Waiting for approval'], unverified: ['', 'Email not confirmed'], disabled: ['b-bounced', 'Turned off'] };
+async function renderUsers() {
+  const users = await GET('/users');
+  const pending = users.filter((u) => u.status === 'pending');
+  const btn = (u, action, label, cls = '') => `<button class="btn sm ${cls}" data-action="user-act" data-id="${u.id}" data-act="${action}">${label}</button>`;
+  view.innerHTML = `<div class="head"><h1>Users</h1><span class="muted">people at ${esc(ME.workspace.domain)} who can use Kokal</span></div>
+    <div class="notice">Anyone with an <b>@${esc(ME.workspace.domain)}</b> email can ask to join at <code>${esc(ME.public_url)}/#/signup</code>. They confirm their email, then wait here until an admin approves them.</div>
+    ${pending.length ? `<div class="card"><h2>Waiting for approval (${pending.length})</h2>
+      ${pending.map((u) => `<div class="needs-row"><div><b>${esc(u.name)}</b> <span class="muted">${esc(u.email)}</span><div class="sub">asked ${fmtDate(u.verified_at || u.created_at)}</div></div>
+        <div class="btn-row">${btn(u, 'approve', 'Approve', 'primary')}${btn(u, 'decline', 'Decline', 'danger')}</div></div>`).join('')}</div>` : ''}
+    <div class="card"><div class="table-wrap"><table><thead><tr><th>Person</th><th>Role</th><th>Status</th><th>Last sign-in</th><th></th></tr></thead><tbody>
+      ${users.map((u) => {
+    const me = u.id === ME.user.id;
+    const [cls, label] = USER_STATUS[u.status] || ['', u.status];
+    return `<tr><td><b>${esc(u.name)}</b>${me ? ' <span class="muted small">(you)</span>' : ''}<div class="sub">${esc(u.email)}</div></td>
+        <td>${u.role === 'admin' ? '<span class="badge b-lead">Admin</span>' : 'Member'}</td>
+        <td><span class="badge ${cls}">${label}</span></td>
+        <td class="small">${u.last_login_at ? fmtDate(u.last_login_at) : '<span class="muted">never</span>'}</td>
+        <td class="nowrap" style="text-align:right">${me ? '' : [
+          u.status === 'active' && u.role === 'member' ? btn(u, 'make_admin', 'Make admin') : '',
+          u.status === 'active' && u.role === 'admin' ? btn(u, 'make_member', 'Make member') : '',
+          u.status === 'active' ? btn(u, 'disable', 'Turn off', 'danger') : '',
+          u.status === 'disabled' ? btn(u, 'enable', 'Turn on') : '',
+          u.status === 'unverified' ? btn(u, 'decline', 'Remove', 'danger') : '',
+        ].join(' ')}</td></tr>`;
+  }).join('')}</tbody></table></div>
+      <p class="small muted">Admins approve people, manage users and can change Email setup. Turning someone off signs them out at once.</p></div>`;
+}
+actions['user-act'] = (el) => run(async () => {
+  const act = el.dataset.act;
+  if ((act === 'decline' || act === 'disable') && !confirm(act === 'decline' ? 'Remove this request?' : 'Turn off this account? They are signed out at once.')) return;
+  await api('POST', `/users/${el.dataset.id}/${act}`);
+  toast({ approve: 'Approved: they can sign in now', decline: 'Removed', disable: 'Turned off', enable: 'Turned on', make_admin: 'Now an admin', make_member: 'Now a member' }[act]);
+  route();
+});
+
+// ------------------------------------------------------------------ all companies (platform admins)
+async function renderPlatform() {
+  const r = await GET('/platform/workspaces');
+  view.innerHTML = `<div class="head"><h1>All companies</h1><span class="muted">everyone using this Kokal</span></div>
+    <div class="card"><h2>Shared mail server</h2>
+      ${r.mail_host ? `<p>Every company sends from <b>${esc(r.server_ip || 'this server')}</b> as <b>${esc(r.mail_host)}</b>, and their reply domains point their MX at it. One company's spam hurts everyone's delivery: suspend a company if its bounces climb.</p>`
+    : '<p class="err">Set <code>MAIL_HOST</code> and <code>SERVER_IP</code> in the server\'s <code>.env</code> so every company shares one mail server name with reverse DNS.</p>'}
+      <p class="small muted">Reply inbox ${r.inbound ? 'is listening on port 25' : 'is off (start Kokal with the deploy kit)'}.</p></div>
+    <div class="card"><div class="table-wrap"><table><thead><tr><th>Company</th><th>People</th><th>Contacts</th><th>Sent (7 days)</th><th>Bounced</th><th>Status</th><th></th></tr></thead><tbody>
+      ${r.workspaces.map((w) => {
+    const rate = w.sent_7d ? w.bounced_7d / w.sent_7d : 0;
+    return `<tr><td><b>${esc(w.name)}</b><div class="sub">${esc(w.domain)} · since ${fmtDate(w.created_at)}</div><div class="sub">${esc(w.admins.join(', ') || 'no admin yet')}</div></td>
+        <td>${w.users}${w.pending ? ` <span class="badge b-out_of_office">${w.pending} waiting</span>` : ''}</td>
+        <td>${w.contacts ?? '–'}</td><td>${w.sent_7d ?? '–'}</td>
+        <td class="${rate > 0.05 ? 'err' : ''}">${w.sent_7d ? pct(rate) : '–'}</td>
+        <td>${w.status === 'active' ? '<span class="badge b-replied">Active</span>' : `<span class="badge b-bounced">Suspended</span><div class="sub">${esc(w.status_reason || '')}</div>`}</td>
+        <td style="text-align:right">${w.domain === ME.workspace.domain ? '' : w.status === 'active'
+      ? `<button class="btn sm danger" data-action="ws-status" data-id="${w.id}" data-status="suspended">Suspend</button>`
+      : `<button class="btn sm" data-action="ws-status" data-id="${w.id}" data-status="active">Reactivate</button>`}</td></tr>`;
+  }).join('')}</tbody></table></div>
+      <p class="small muted">A suspended company can't sign in and nothing is sent for it; its data is kept.</p></div>`;
+}
+actions['ws-status'] = (el) => run(async () => {
+  let reason = '';
+  if (el.dataset.status === 'suspended') { reason = prompt('Why? (shown on the companies list)'); if (reason === null) return; }
+  await api('POST', `/platform/workspaces/${el.dataset.id}/${el.dataset.status}`, { reason });
+  toast(el.dataset.status === 'suspended' ? 'Suspended' : 'Reactivated');
+  route();
+});
 
 // ------------------------------------------------------------------ router
 const routes = [
@@ -118,11 +250,13 @@ const routes = [
   [/^\/campaign\/(\d+)$/, 'campaigns', renderCampaign],
   [/^\/inbox$/, 'inbox', renderInbox],
   [/^\/settings$/, 'settings', renderSettings],
+  [/^\/users$/, 'users', renderUsers],
+  [/^\/platform$/, 'platform', renderPlatform],
   [/^\/domains$/, 'domains', renderDomains],
   [/^\/team$/, 'team', renderTeam],
   [/^\/setup$/, 'setup', renderSetup],
 ];
-const NAV_TITLES = { dashboard: 'Dashboard', contacts: 'Contacts', companies: 'Companies', lists: 'Lists', import: 'Import', templates: 'Templates',
+const NAV_TITLES = { users: 'Users', platform: 'All companies', dashboard: 'Dashboard', contacts: 'Contacts', companies: 'Companies', lists: 'Lists', import: 'Import', templates: 'Templates',
   campaigns: 'Campaigns', inbox: 'Inbox', settings: 'Settings', domains: 'Domains', team: 'Team', setup: 'Email setup' };
 actions['open-side'] = () => $('#shell').classList.add('nav-open');
 actions['close-side'] = () => $('#shell').classList.remove('nav-open');
@@ -162,6 +296,11 @@ function parseHash() {
 }
 async function route() {
   const { path, query } = parseHash();
+  if (AUTH_PATHS.includes(path) || !$('#login').classList.contains('hidden')) {
+    if (!(ME.authenticated && ME.auth_required)) return showLogin();
+    location.hash = '#/';
+    return undefined;
+  }
   for (const [re, nav, fn] of routes) {
     const m = path.match(re);
     if (m) {
@@ -1078,7 +1217,7 @@ async function renderSetup() {
 
     <div class="card setup-step"><h2><span class="step-n">1</span>Your domain</h2>
       <form class="form" id="s1"><div class="row">
-        <label>Main domain<input name="main_domain" required value="${esc(ov.main_domain)}" placeholder="kokallogistics.com" autocapitalize="off" spellcheck="false"></label>
+        <label>Main domain<input name="main_domain" required value="${esc(ov.main_domain)}" placeholder="kokallogistics.com" autocapitalize="off" spellcheck="false" ${ov.locked_domain ? 'readonly title="The domain you signed up with"' : ''}></label>
         <label>Sending subdomains<select name="count">${[2, 3, 4, 5, 6].map((n) => `<option ${Math.max(ov.subdomains.length, 3) === n ? 'selected' : ''}>${n}</option>`).join('')}</select></label>
       </div><div class="row">
         <label>Sender name (what people see)<input name="sender_name" value="${esc(ov.sender_name)}" placeholder="Kokal Logistics"></label>
@@ -1086,7 +1225,7 @@ async function renderSetup() {
       </div>
       <details class="sd"><summary class="small muted">More options</summary><div class="row">
         <label>Sender address before @<input name="mailbox_name" value="${esc(ov.mailbox_name)}"></label>
-        <label>Server IP <span class="muted small">(found automatically)</span><input name="server_ip" value="${esc(srv.ip)}" placeholder="72.61.10.20" inputmode="decimal"></label>
+        ${srv.ip_fixed ? '' : `<label>Server IP <span class="muted small">(found automatically)</span><input name="server_ip" value="${esc(srv.ip)}" placeholder="72.61.10.20" inputmode="decimal"></label>`}
       </div></details>
       <div><button class="btn primary">${hasDomains ? 'Update' : 'Show my DNS settings'}</button></div></form>
       <p class="small muted">No mailboxes to create and no passwords. Each subdomain warms up on its own: about 10 emails a day at first, rising to 120 a day, inside office hours.</p>
@@ -1096,10 +1235,10 @@ async function renderSetup() {
       <ol class="steps">
         <li>Open the DNS editor for <b>${esc(ov.main_domain)}</b> (wherever its nameservers point: Hostinger, Microsoft, or another host).</li>
         <li><b>Add</b> the records below. Don't edit or delete any record that's already there: those run your Outlook mail.</li>
-        <li>In Hostinger hPanel, open your VPS → Settings → <b>Reverse DNS (PTR)</b> and set it to <code>${esc(srv.mail_host)}</code>.</li>
+        ${srv.shared ? `<li>Nothing to do on a server: Kokal sends for you from its shared mail server <code>${esc(srv.mail_host)}</code>.</li>` : `<li>In Hostinger hPanel, open your VPS → Settings → <b>Reverse DNS (PTR)</b> and set it to <code>${esc(srv.mail_host)}</code>.</li>`}
       </ol>
       <div class="toolbar"><button class="btn" data-action="copy" data-v="${esc(ov.dns_text)}">Copy all records</button><button class="btn" id="s-check">Check everything</button><span class="small muted" id="s-check-out"></span></div>
-      <details class="sd" ${allOk(srv.records, srvChk) ? '' : 'open'}><summary class="sd-head"><b>Mail server and reply inbox</b> ${allOk(srv.records, srvChk) ? '<span class="badge b-replied">all records found</span>' : ''}<span class="muted small">${esc(srv.mail_host)} · ${esc(srv.ip || 'IP not known yet')}</span></summary>
+      <details class="sd" ${allOk(srv.records, srvChk) ? '' : 'open'}><summary class="sd-head"><b>${srv.shared ? 'Reply inbox' : 'Mail server and reply inbox'}</b> ${allOk(srv.records, srvChk) ? '<span class="badge b-replied">all records found</span>' : ''}<span class="muted small">${esc(srv.mail_host)} · ${esc(srv.ip || 'IP not known yet')}</span></summary>
         ${srv.ip ? '' : '<p class="err small">Kokal couldn\'t find this server\'s IP. Enter it under “More options” in step 1 (Hostinger hPanel → VPS → Overview).</p>'}
         ${recTable(srv.records, srvChk)}</details>
       ${ov.subdomains.map((d) => {
@@ -1116,7 +1255,7 @@ async function renderSetup() {
         <tr><td>Outgoing port 25</td><td>${!ck ? state(false, false, 'not checked') : ck.port25 === 'ok' ? state(true, false, 'open') : state(false, true, ck.port25 === 'blocked' ? 'blocked' : 'error')}</td>
           <td class="small muted">${ck?.port25 && ck.port25 !== 'ok' ? (ck.port25 === 'blocked' ? 'This server can\'t reach other mail servers. Open outgoing port 25 in the VPS firewall (Hostinger VPS allows it).' : esc(ck.port25)) : 'Kokal hands each email straight to the recipient\'s mail server.'}</td></tr>
         <tr><td>Reverse DNS</td><td>${!ck?.ptr ? state(false, false, 'not checked') : ck.ptr.ok ? state(true, false, 'OK') : state(false, true, ck.ptr.found[0] || 'not set')}</td>
-          <td class="small muted">Must be <code>${esc(srv.mail_host)}</code>. Outlook and Gmail reject or junk mail from servers without it.</td></tr>
+          <td class="small muted">Must be <code>${esc(srv.mail_host)}</code>. Outlook and Gmail reject or junk mail from servers without it.${srv.shared ? ' Set once by whoever runs this Kokal.' : ''}</td></tr>
         <tr><td>IP blocklists</td><td>${!ck?.blocklists ? state(false, false, 'not checked') : ck.blocklists.length ? state(false, true, `listed on ${ck.blocklists.length}`) : state(true, false, 'clean')}</td>
           <td class="small muted">${ck?.blocklists?.length ? `Listed on ${esc(ck.blocklists.join(', '))}. Ask for delisting on each site before sending.` : 'A listed IP gets mail rejected no matter how good the domain is.'}</td></tr>
         <tr><td>Reply inbox</td><td>${srv.inbound_port ? state(true, false, 'listening') : state(false, true, 'off')}</td>
@@ -1187,6 +1326,10 @@ const PRESETS = {
 async function renderSettings() {
   const [accs, s, sup, tpls] = await Promise.all([accounts(true), GET('/settings'), GET('/suppressions'), templates(true)]);
   view.innerHTML = `<div class="head"><h1>Settings</h1></div>
+    ${ME.user ? `<div class="card"><h2>Your account</h2><p class="small muted">${esc(ME.user.name)} · ${esc(ME.user.email)} · ${ME.is_admin ? 'admin' : 'member'} of ${esc(ME.workspace.name)}</p>
+      <form class="form" id="pwf"><div class="row"><label>Current password<input type="password" name="current" autocomplete="current-password" required></label>
+        <label>New password<input type="password" name="password" autocomplete="new-password" minlength="8" required></label></div>
+        <div><button class="btn">Change password</button></div></form></div>` : ''}
     <div class="card"><div class="head"><h2 style="margin:0">Mailboxes</h2><div class="spacer"></div><a class="btn primary" href="#/setup">Email setup</a><button class="btn" id="add-acc">Add one by hand</button></div>
       <p class="small muted">Senders are created in <a href="#/setup">Email setup</a> from your main domain: no passwords, no server names. Edit one here only to change its speed, hours or signature.</p>
       ${accs.filter((a) => a.paused).map((a) => `<div class="notice"><b>${esc(a.from_email)} is paused</b> until ${fmtDate(a.paused_until)}: ${esc(a.pause_reason || '')}
@@ -1231,6 +1374,11 @@ async function renderSettings() {
       <div style="max-height:260px;overflow:auto">${sup.map((x) => `<div class="small">${esc(x.email)} <span class="badge b-${esc(x.reason)}">${esc(LABEL_TEXT[x.reason] || x.reason)}</span> <button class="link small" data-action="unsup" data-email="${esc(x.email)}">remove</button></div>`).join('')}</div>
     </div>`;
   $('#add-acc').addEventListener('click', () => accountForm({}));
+  $('#pwf')?.addEventListener('submit', (e) => run(async () => {
+    e.preventDefault();
+    await api('POST', '/auth/password', Object.fromEntries(new FormData(e.target)));
+    e.target.reset(); toast('Password changed. Other devices are signed out.');
+  }));
   $('#sf').addEventListener('submit', (e) => run(async () => {
     e.preventDefault();
     const fd = new FormData(e.target);

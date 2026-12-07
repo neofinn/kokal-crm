@@ -1,7 +1,12 @@
 import { DatabaseSync } from 'node:sqlite';
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { config } from './config.js';
 
-export const db = new DatabaseSync(config.dbPath);
+// Each company (workspace) has its own SQLite file; the platform database (platform.js) lists them.
+// Every request and every background job runs inside one workspace (inWorkspace), and all/get/run
+// below use that workspace's file. Outside any workspace (single-company mode, tests, the demo)
+// they use the default file, DB_PATH.
+function migrate(db) {
 db.exec('PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;');
 
 db.exec(`
@@ -251,26 +256,51 @@ CREATE TABLE IF NOT EXISTS manual_replies (
   sent_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
 `);
+}
 
-export const all = (sql, ...p) => db.prepare(sql).all(...p);
-export const get = (sql, ...p) => db.prepare(sql).get(...p);
-export const run = (sql, ...p) => db.prepare(sql).run(...p);
+const opened = new Map();
+/** Open (once) and migrate a workspace database file. */
+export function openDb(file) {
+  if (opened.has(file)) return opened.get(file);
+  const d = new DatabaseSync(file);
+  migrate(d);
+  opened.set(file, d);
+  return d;
+}
 
-let depth = 0;
-/** Run fn inside a transaction (nesting-safe). */
+export const db = openDb(config.dbPath);
+
+const als = new AsyncLocalStorage();
+const cur = () => als.getStore()?.db || db;
+/** Run fn (sync or async) with every query going to this workspace's database. */
+export function inWorkspace(ws, fn) {
+  return als.run({ ws, db: openDb(ws.db_file) }, fn);
+}
+/** The workspace this code runs in, or null in single-company mode. */
+export const currentWorkspace = () => als.getStore()?.ws || null;
+/** Key to separate in-memory caches by workspace. */
+export const wsKey = () => als.getStore()?.ws?.id ?? 0;
+
+export const all = (sql, ...p) => cur().prepare(sql).all(...p);
+export const get = (sql, ...p) => cur().prepare(sql).get(...p);
+export const run = (sql, ...p) => cur().prepare(sql).run(...p);
+
+const depth = new Map();
+/** Run fn inside a transaction (nesting-safe; fn must be synchronous). */
 export function tx(fn) {
-  if (depth > 0) return fn();
-  depth++;
-  db.exec('BEGIN');
+  const d = cur();
+  if (depth.get(d) > 0) return fn();
+  depth.set(d, 1);
+  d.exec('BEGIN');
   try {
     const r = fn();
-    db.exec('COMMIT');
+    d.exec('COMMIT');
     return r;
   } catch (e) {
-    db.exec('ROLLBACK');
+    d.exec('ROLLBACK');
     throw e;
   } finally {
-    depth--;
+    depth.set(d, 0);
   }
 }
 

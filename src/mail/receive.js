@@ -2,7 +2,7 @@
 // and bounces go to bounce+<token>@reply.<your domain>; that domain's MX points at Kokal, so all
 // of it arrives here (see inbound-server.js) and goes through the same classifier as IMAP mail.
 import { simpleParser } from 'mailparser';
-import { all, get, run, getSettings } from '../db.js';
+import { all, get, run, getSettings, wsKey } from '../db.js';
 import { handleInbound } from './inbox.js';
 import { createDirectTransport } from './direct.js';
 import { decrypt } from '../crypto.js';
@@ -33,7 +33,7 @@ export function ourMailDomains() {
   return set;
 }
 
-let forwarder = null;
+const forwarders = new Map();
 /**
  * Forward a reply that needs a person (written by a human, asking something or showing interest) to your
  * team mailbox, e.g. in Outlook. Reply-To is the prospect, so pressing Reply answers them. Everything else
@@ -48,13 +48,12 @@ async function forwardReply(inboundId) {
   const reply = s.reply_domain;
   const dom = reply && get("SELECT * FROM sending_domains WHERE domain = ? AND dkim_private IS NOT NULL", reply);
   const dkim = dom ? { domainName: dom.domain, keySelector: dom.dkim_selector, privateKey: decrypt(dom.dkim_private) } : undefined;
-  forwarder ||= { key: '', t: null };
-  const key = `${s.mail_host}:${dom?.dkim_selector}`;
-  if (forwarder.key !== key) forwarder = { key, t: createDirectTransport({ heloName: s.mail_host || undefined, dkim }) };
+  const key = `${wsKey()}:${s.mail_host}:${dom?.domain}:${dom?.dkim_selector}`;
+  if (!forwarders.has(key)) forwarders.set(key, createDirectTransport({ heloName: s.mail_host || undefined, dkim }));
   const who = i.from_name || i.from_email;
   const tag = '[Needs reply] ';
   const text = `${i.body || i.snippet || ''}\n\n---\n${who} <${i.from_email}> replied to your outreach. Kokal flagged it: ${i.response_reason}.\nPress Reply to answer them directly from your mailbox.\nIn Kokal: ${config.publicUrl}/#/inbox?needs=1`;
-  return forwarder.t.sendMail({
+  return forwarders.get(key).sendMail({
     from: { name: `${who} via Kokal`, address: s.reply_to_address || `replies@${reply}` },
     to,
     replyTo: i.from_name ? { name: i.from_name, address: i.from_email } : i.from_email,

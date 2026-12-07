@@ -12,7 +12,7 @@ process.env.DB_PATH = path.join(dir, 'test.sqlite');
 process.env.DISABLE_WORKERS = '1';
 process.env.KOKAL_NO_DNS = '1';
 process.env.PUBLIC_URL = 'https://crm.kokallogistics.com';
-process.env.ADMIN_PASSWORD = '';
+process.env.KOKAL_NO_AUTH = '1';
 
 const received = [];
 let smtp, server, base, db, queue;
