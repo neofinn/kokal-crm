@@ -63,7 +63,7 @@ authPublic.post('/api/auth/signup', wrap(async (req, res) => {
 authPublic.post('/api/install', wrap(async (req, res) => {
   const b = req.body || {};
   const u = install({ code: b.setup_code, company: b.company, domain: b.domain, name: b.name, email: b.email, password: b.password,
-    brandName: b.brand_name, color: b.color, logo: b.logo });
+    brandName: b.brand_name, color: b.color, logo: b.logo, office: b.office_location });
   setSession(req, res, u);
   res.json({ ok: true });
 }));

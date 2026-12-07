@@ -339,8 +339,9 @@ const DEFAULT_SETTINGS = {
   shift_end: '17:00',
   shift_first_day: '1',            // 0 = Sunday … 6 = Saturday; Monday to Friday by default
   shift_last_day: '5',             // the range wraps, so Sunday (0) to Thursday (4) works for the Gulf
-  shift_by_recipient: '1',         // 1: in each company's own time zone (from its office location); 0: all in shift_timezone
-  shift_timezone: '',              // your office's time zone: used when a company's is unknown (set from the browser)
+  shift_by_recipient: '0',         // 0: all in your office's time zone (your team's working hours); 1: in each client's own time zone
+  shift_timezone: '',              // your office's time zone, set by hand; empty: worked out from office_location
+  office_location: '',             // where your office is, e.g. "Mumbai, India": sets the time zone of your sending hours
 };
 
 export function getSettings() {

@@ -8,7 +8,7 @@ import { parseSpreadsheet } from '../import/parse.js';
 import { detectMapping, FIELDS } from '../import/columns.js';
 import { importRows, upsertContact, mapRow, summarizeImport } from '../import/importer.js';
 import nodemailer from 'nodemailer';
-import { enqueue, processQueue, resetPacing, estimate, outreachAccounts, isMainAccount, mainAccount, currentShift, companyTimeZone } from '../mail/queue.js';
+import { enqueue, processQueue, resetPacing, estimate, outreachAccounts, isMainAccount, mainAccount, currentShift, officeZone, companyTimeZone } from '../mail/queue.js';
 import { isTimeZone } from '../timezones.js';
 import { overview as setupOverview, setupDomain, connectMainMailbox, checkServer, sendTest, dnsText, MAIL_HOSTS } from '../setup.js';
 import { SPEED_PRESETS, simulate, speedWarnings, dailyAllowance, inShift, nextShiftOpening } from '../mail/pacing.js';
@@ -656,8 +656,6 @@ const setupView = () => { const ov = setupOverview(); return { ...ov, dns_text: 
 api.get('/setup', (req, res) => res.json(setupView()));
 api.post('/setup/domains', wrap(async (req, res) => {
   const b = req.body || {};
-  // The browser's time zone is the office's, until it is set in Settings → Sending hours.
-  if (isTimeZone(b.timezone) && !getSettings().shift_timezone) setSettings({ shift_timezone: b.timezone });
   try {
     await setupDomain({ mainDomain: b.main_domain, count: b.count, senderName: b.sender_name, mailboxName: b.mailbox_name,
       serverIp: b.server_ip, forwardTo: b.forward_to, timezone: b.timezone });
@@ -716,11 +714,13 @@ function shiftError(b) {
 api.get('/shift', (req, res) => {
   const s = getSettings();
   const shift = currentShift(s);
+  const office = officeZone(s);
   const zones = all("SELECT timezone tz, COUNT(*) n FROM companies WHERE timezone IS NOT NULL AND timezone != '' GROUP BY timezone ORDER BY n DESC");
   const unknown = get("SELECT COUNT(*) n FROM companies WHERE timezone IS NULL OR timezone = ''").n;
   const now = new Date();
   res.json({
-    ...shift, office_tz: shift.tz, settings_tz: s.shift_timezone || '',
+    ...shift, office_tz: office.tz, office_tz_from: office.from, office_location: s.office_location || '', settings_tz: s.shift_timezone || '',
+    office_open: inShift(shift, office.tz, now), office_next: nextShiftOpening(shift, office.tz, now).toISOString(),
     zones: zones.slice(0, 8).map((z) => ({ ...z, open: inShift(shift, z.tz, now), next: nextShiftOpening(shift, z.tz, now).toISOString() })),
     zone_count: zones.length, unknown,
     waiting: get("SELECT COUNT(*) n FROM messages WHERE status = 'queued' AND scheduled_at > datetime('now')").n,

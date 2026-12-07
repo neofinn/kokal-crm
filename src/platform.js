@@ -192,7 +192,7 @@ export function workspaceForToken(token) {
  * First run of a company's own Kokal: the person holding the setup code (printed by the
  * installer) names the CRM, gives the company domain and becomes its first admin.
  */
-export function install({ code, company, domain, name, email, password, brandName, color, logo }) {
+export function install({ code, company, domain, name, email, password, brandName, color, logo, office }) {
   if (!needsInstall()) throw err('This CRM is already set up. Sign in instead.', 409);
   const given = Buffer.from(String(code || '').trim().toUpperCase());
   const want = Buffer.from(config.setupCode.toUpperCase());
@@ -209,6 +209,9 @@ export function install({ code, company, domain, name, email, password, brandNam
   setBrand({ name: brandName || `${co} CRM`, ...(color ? { color } : {}), ...(logo !== undefined ? { logo } : {}) });
   const ws = ownerWorkspace() || createWorkspace(d, co);
   if (ws.domain !== d) prun('UPDATE workspaces SET domain = ?, name = ? WHERE id = ?', d, co, ws.id);
+  // Where the office is sets the time zone of the sending hours (Settings → Sending hours).
+  const where = String(office || '').trim().slice(0, 200);
+  if (where) inWorkspace(ws, () => setSettings({ office_location: where }));
   const r = prun("INSERT INTO users (workspace_id, email, name, pass_hash, role, status, verified_at, approved_at) VALUES (?, ?, ?, ?, 'admin', 'active', datetime('now'), datetime('now'))",
     ws.id, addr, who, hashPassword(password));
   return userById(Number(r.lastInsertRowid));

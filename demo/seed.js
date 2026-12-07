@@ -59,8 +59,9 @@ export async function seed(request) {
   };
   setSettings({ physical_address: 'Kokal Logistics, Mumbai, India' });
   // Demo: sending hours open every day at any hour so you can watch it work whenever you visit.
-  // Change them in Settings → Sending hours and new emails wait for each company's office hours.
-  setSettings({ shift_start: '00:00', shift_end: '00:00', shift_first_day: '0', shift_last_day: '6', shift_timezone: 'Asia/Kolkata' });
+  // Change them in Settings → Sending hours and new emails wait for your office's working hours
+  // (Mumbai time, from the office location), or each client's if you choose that.
+  setSettings({ office_location: 'Mumbai, India', shift_start: '00:00', shift_end: '00:00', shift_first_day: '0', shift_last_day: '6' });
 
   // Email setup, the way a user does it: main domain in; three sending subdomains, the reply
   // inbox and every DNS record out. Replies are also forwarded to the team's Outlook mailbox,

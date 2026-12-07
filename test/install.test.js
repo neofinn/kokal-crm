@@ -37,7 +37,7 @@ const api = async (method, url, body) => {
 };
 const LOGO = `data:image/png;base64,${Buffer.from('fake-png').toString('base64')}`;
 const first = { setup_code: 'ab12cd34ef', company: 'Kokal Logistics', domain: 'https://www.kokallogistics.com', brand_name: 'Kokal CRM', color: '#0a7d5a', logo: LOGO,
-  name: 'Rahul', email: 'rahul@kokallogistics.com', password: 'correct horse 1' };
+  name: 'Rahul', email: 'rahul@kokallogistics.com', password: 'correct horse 1', office_location: ' Mumbai, India ' };
 
 test('a fresh install asks for the setup code, then the first person is the admin', async () => {
   const me = await api('GET', '/me');
@@ -53,6 +53,10 @@ test('a fresh install asks for the setup code, then the first person is the admi
   assert.equal(after.workspace.domain, 'kokallogistics.com');
   assert.equal(after.platform_admin, false, 'no All companies page on a company install');
   assert.equal((await api('GET', '/settings')).primary_domain, 'kokallogistics.com');
+  // The office location sets the time zone of the sending hours.
+  assert.equal((await api('GET', '/settings')).office_location, 'Mumbai, India');
+  const shift = await api('GET', '/shift');
+  assert.deepEqual([shift.office_tz, shift.office_tz_from, shift.byRecipient], ['Asia/Kolkata', 'office', false]);
   await assert.rejects(api('POST', '/install', first), /already set up/);
   // The single-company database is the default file, so an older install keeps its data.
   assert.ok(fs.existsSync(path.join(dir, 'kokal.sqlite')));

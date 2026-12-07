@@ -38,12 +38,20 @@ export function mainAccount() {
 
 // ---- Sending hours
 
-/** Your office's time zone: set in Settings → Sending hours (from the browser), else the senders'. */
-export function officeTimeZone(s = getSettings()) {
-  if (isTimeZone(s.shift_timezone)) return s.shift_timezone;
+/**
+ * Your office's time zone, and where it came from: set by hand in Settings → Sending hours, else
+ * worked out from your office location (or the postal address in your emails), else your mailboxes'.
+ */
+export function officeZone(s = getSettings()) {
+  if (isTimeZone(s.shift_timezone)) return { tz: s.shift_timezone, from: 'manual' };
+  for (const [key, from] of [['office_location', 'office'], ['physical_address', 'address']]) {
+    const g = s[key] && guessTimeZone({ location: s[key] });
+    if (g) return { tz: g.tz, from };
+  }
   const acc = get("SELECT timezone FROM mail_accounts WHERE role = 'outreach' AND timezone IS NOT NULL AND timezone != 'UTC' ORDER BY id LIMIT 1");
-  return acc?.timezone || 'UTC';
+  return acc?.timezone ? { tz: acc.timezone, from: 'mailbox' } : { tz: 'UTC', from: 'default' };
 }
+export const officeTimeZone = (s = getSettings()) => officeZone(s).tz;
 export const currentShift = (s = getSettings()) => shiftFrom(s, officeTimeZone(s));
 
 /**

@@ -131,6 +131,7 @@ function installScreen() {
       <h3>Your company</h3>
       <div class="row"><label>Company name<input name="company" required placeholder="Kokal Logistics" autocomplete="organization"></label>
         <label>Company domain<input name="domain" required placeholder="kokallogistics.com" autocapitalize="off" spellcheck="false"></label></div>
+      <label>Office location<input name="office_location" placeholder="Mumbai, India" autocomplete="address-level2"><span class="muted small hint">City and country. Sets the time zone of your sending hours.</span></label>
       <p class="muted small hint" id="i-dom"></p>
       <h3>Branding</h3>
       <label>Name of your CRM<input name="brand_name" placeholder="Kokal CRM"></label>
@@ -463,11 +464,11 @@ const BROWSER_TZ = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
 const ALL_TZ = (() => { try { return Intl.supportedValuesOf('timeZone'); } catch { return [BROWSER_TZ]; } })();
 const zoneName = (tz) => String(tz || '').split('/').pop().replace(/_/g, ' ');
 const clockIn = (tz, d = new Date()) => { try { return d.toLocaleTimeString(undefined, { timeZone: tz, hour: 'numeric', minute: '2-digit' }); } catch { return ''; } };
-/** "Monday to Friday, 09:00–17:00, in each company's own time zone" */
+/** "Monday to Friday, 09:00–17:00, Kolkata time (your office)" */
 function shiftText(sh) {
   const days = sh.days.length === 7 ? 'Every day' : sh.days.length === 1 ? DAY_NAMES[sh.days[0]] : `${DAY_NAMES[sh.days[0]]} to ${DAY_NAMES[sh.days.at(-1)]}`;
   const hours = sh.start === sh.end ? 'at any hour' : `${sh.start}–${sh.end}`;
-  return `${days}, ${hours}, ${sh.byRecipient ? 'in each company\'s own time zone' : `${zoneName(sh.tz)} time`}`;
+  return `${days}, ${hours}, ${sh.byRecipient ? 'in each company\'s own time zone' : `${zoneName(sh.tz)} time (your office)`}`;
 }
 
 // ------------------------------------------------------------------ send modal (one click send)
@@ -513,7 +514,7 @@ async function openSendModal(target, count, label) {
       $('#send-est').innerHTML = r.estimate ? `Estimated to finish <b>${new Date(r.estimate.finish).toLocaleString([], { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })}</b> (about ${r.estimate.days} day${r.estimate.days > 1 ? 's' : ''}) using ${r.accounts} mailbox${r.accounts > 1 ? 'es' : ''}.` : '';
     });
     est();
-    GET('/shift').then((sh) => { $('#send-hours').innerHTML = `Sending hours: <b>${esc(shiftText(sh))}</b>. Anyone outside them now gets the email when their office opens. <a href="#/settings" data-action="to-hours">Change</a>`; }).catch(() => {});
+    GET('/shift').then((sh) => { $('#send-hours').innerHTML = `Sending hours: <b>${esc(shiftText(sh))}</b>. ${sh.byRecipient ? 'Anyone outside them now gets the email when their office opens.' : 'Emails queued outside them go out when they open.'} <a href="#/settings" data-action="to-hours">Change</a>`; }).catch(() => {});
     $('[name=account_id]', box).addEventListener('change', () => { preview(); est(); });
     $('[name=schedule]', box).addEventListener('change', (e) => $('#sched-at').classList.toggle('hidden', !e.target.checked));
     preview();
@@ -527,7 +528,7 @@ async function openSendModal(target, count, label) {
       });
       closeModal();
       const managedSkips = r.skipped.filter((x) => /^active account/.test(x.reason)).length;
-      toast(`Queued ${r.queued} email${r.queued === 1 ? '' : 's'}${r.later ? ` · ${r.later} wait for their office hours` : ''}${r.skipped.length ? ` · skipped ${r.skipped.length}` : ''}${managedSkips ? ` (${managedSkips} at active accounts, handled in Outlook)` : ''}`);
+      toast(`Queued ${r.queued} email${r.queued === 1 ? '' : 's'}${r.later ? ` · ${r.later} wait for sending hours` : ''}${r.skipped.length ? ` · skipped ${r.skipped.length}` : ''}${managedSkips ? ` (${managedSkips} at active accounts, handled in Outlook)` : ''}`);
       if (r.campaign_id && r.queued) go(`#/campaign/${r.campaign_id}`);
     }).finally(() => { const b = $('#send-go'); if (b) b.disabled = false; }));
   });
@@ -871,7 +872,7 @@ async function renderCompany(id) {
           ${[['name', 'Name'], ['website', 'Website'], ['industry', 'Industry'], ['size', 'Employees'], ['location', 'Location'], ['phone', 'Phone'], ['linkedin', 'LinkedIn']]
     .map(([k, l]) => `<label>${l}<input name="${k}" value="${esc(co[k] || '')}"></label>`).join('')}
           <label>Time zone<input name="timezone" list="all-tz" value="${esc(co.timezone || '')}" placeholder="Not known: uses your office's" spellcheck="false" autocapitalize="off">
-            <span class="small muted hint">${co.timezone ? `Their time now: <b>${esc(clockIn(co.timezone))}</b> · ${esc({ city: 'found from the city', state: 'found from the state', country: 'found from the country', website: 'found from the website', manual: 'set by hand' }[co.timezone_from] || '')}. Emails go out in their office hours.` : 'Add a location, or pick a time zone, so emails arrive in their office hours.'}
+            <span class="small muted hint">${co.timezone ? `Their time now: <b>${esc(clockIn(co.timezone))}</b> · ${esc({ city: 'found from the city', state: 'found from the state', country: 'found from the country', website: 'found from the website', manual: 'set by hand' }[co.timezone_from] || '')}. Used when sending in each client's own time zone.` : 'Add a location, or pick a time zone, to send in their office hours.'}
             ${co.timezone_from === 'manual' ? ' Clear it to work it out from the location again.' : ''}</span></label>
           <datalist id="all-tz">${ALL_TZ.map((z) => `<option value="${z}">`).join('')}</datalist>
           <label>Description<textarea name="description" style="min-height:70px;font-family:inherit">${esc(co.description || '')}</textarea></label>
@@ -1184,7 +1185,7 @@ async function preview(file) {
     if (!$('#send-now').checked || !sum) return;
     const count = $('#imp-who').value === 'all' ? sum.new + sum.existing : sum.new;
     const r = await GET(`/send/estimate?count=${count}&account_id=${$('#imp-acc').value}`);
-    $('#imp-est').innerHTML = r.estimate ? `At today's warm-up pace, ${count.toLocaleString()} ${count === 1 ? 'email takes' : 'emails take'} about <b>${r.estimate.days} working ${r.estimate.days === 1 ? 'day' : 'days'}</b>, each sent in the company's office hours. Replies show up in the Inbox.` : 'Nothing new to email.';
+    $('#imp-est').innerHTML = r.estimate ? `At today's warm-up pace, ${count.toLocaleString()} ${count === 1 ? 'email takes' : 'emails take'} about <b>${r.estimate.days} working ${r.estimate.days === 1 ? 'day' : 'days'}</b>, each sent inside your sending hours. Replies show up in the Inbox.` : 'Nothing new to email.';
   });
   showSum();
   $$('select[data-h]').forEach((s) => s.addEventListener('change', () => run(async () => {
@@ -1688,9 +1689,14 @@ async function renderSettings() {
       <form class="form" id="pwf"><div class="row"><label>Current password<input type="password" name="current" autocomplete="current-password" required></label>
         <label>New password<input type="password" name="password" autocomplete="new-password" minlength="8" required></label></div>
         <div><button class="btn">Change password</button></div></form></div>` : ''}
-    <div class="card" id="hours"><div class="card-head"><h2>Sending hours</h2><span class="muted small">B2B email lands best in office hours</span></div>
-      <p class="small muted">Outreach goes out only inside these hours and days. ${APP} works out each company's time zone from its office location (or its website's country), so a company in New York and one in Dubai each hear from you in their own working day.</p>
+    <div class="card" id="hours"><div class="card-head"><h2>Sending hours</h2><span class="muted small">Your team's working hours</span></div>
+      <p class="small muted">Outreach goes out only inside these hours and days, in your office's time zone. ${APP} picks the time zone from your office location, so replies come in while your team is at work.</p>
       <form class="form" id="shf">
+        <div class="row">
+          <label>Office location<input name="office_location" value="${esc(s.office_location || '')}" placeholder="e.g. Mumbai, India" autocomplete="off"></label>
+          <label>Home time zone<input name="shift_timezone" list="all-tz" value="${esc(s.shift_timezone || '')}" placeholder="Automatic" spellcheck="false" autocapitalize="off"></label>
+        </div>
+        <p class="small muted hint" id="sh-office"></p>
         <div class="row">
           <label>Start<input type="time" name="shift_start" value="${esc(s.shift_start)}" required></label>
           <label>End<input type="time" name="shift_end" value="${esc(s.shift_end)}" required></label>
@@ -1698,10 +1704,9 @@ async function renderSettings() {
           <label>Last day<select name="shift_last_day">${DAY_NAMES.map((d, i) => `<option value="${i}" ${String(i) === s.shift_last_day ? 'selected' : ''}>${d}</option>`).join('')}</select></label>
         </div>
         <div class="choice">
-          <label class="check"><input type="radio" name="shift_by_recipient" value="1" ${s.shift_by_recipient !== '0' ? 'checked' : ''}> <span><b>In each company's own time zone</b> (recommended)<br><span class="muted small">Found from the office location. Companies with no location get your office's.</span></span></label>
-          <label class="check"><input type="radio" name="shift_by_recipient" value="0" ${s.shift_by_recipient === '0' ? 'checked' : ''}> <span><b>In your office's time zone, for everyone</b><br><span class="muted small">For lists all in one country.</span></span></label>
+          <label class="check"><input type="radio" name="shift_by_recipient" value="0" ${s.shift_by_recipient !== '1' ? 'checked' : ''}> <span><b>In your office's time zone</b> (recommended)<br><span class="muted small">Every email goes out in your team's working day.</span></span></label>
+          <label class="check"><input type="radio" name="shift_by_recipient" value="1" ${s.shift_by_recipient === '1' ? 'checked' : ''}> <span><b>In each client's own time zone</b><br><span class="muted small">The same hours, but in each company's working day, found from its office location. For clients abroad. Companies with no location get your office's.</span></span></label>
         </div>
-        <label>Your office's time zone<input name="shift_timezone" list="all-tz" value="${esc(s.shift_timezone || BROWSER_TZ)}" spellcheck="false" autocapitalize="off"></label>
         <datalist id="all-tz">${ALL_TZ.map((z) => `<option value="${z}">`).join('')}</datalist>
         <p class="plan-note small" id="sh-sum"></p>
         <div><button class="btn primary">Save sending hours</button></div>
@@ -1778,14 +1783,16 @@ ${a.warnings.length ? `<div class="sub err">${a.warnings.length} speed warning${
   if (location.hash.includes('hours')) $('#hours').scrollIntoView();
 }
 
-/** Settings → Sending hours: a live summary while editing, and where your companies are right now. */
+/** Settings → Sending hours: a live summary while editing, your office's time zone, and where your companies are. */
+const OFFICE_FROM = { manual: 'set by hand', office: 'found from your office location', address: 'found from the postal address in your emails', mailbox: 'from the browser used for Email setup', default: 'no office location yet' };
 function wireShift() {
   const f = $('#shf');
+  let office = { office_tz: BROWSER_TZ };
   const cur = () => {
     const b = Object.fromEntries(new FormData(f));
     const days = [];
     for (let d = Number(b.shift_first_day); ; d = (d + 1) % 7) { days.push(d); if (d === Number(b.shift_last_day) || days.length === 7) break; }
-    return { start: b.shift_start, end: b.shift_end, days, byRecipient: b.shift_by_recipient !== '0', tz: b.shift_timezone || BROWSER_TZ };
+    return { start: b.shift_start, end: b.shift_end, days, byRecipient: b.shift_by_recipient === '1', tz: b.shift_timezone || office.office_tz };
   };
   const sum = () => {
     const sh = cur();
@@ -1800,17 +1807,25 @@ function wireShift() {
     toast('Sending hours saved. Emails already waiting follow the new hours.');
     zones();
   }));
+  const when = (iso) => { const d = new Date(iso); return d.toDateString() === new Date().toDateString() ? clockIn(BROWSER_TZ, d) : d.toLocaleString(undefined, { weekday: 'short', hour: 'numeric', minute: '2-digit' }); };
   const zones = () => run(async () => {
     const sh = await GET('/shift');
-    const when = (iso) => { const d = new Date(iso); return d.toDateString() === new Date().toDateString() ? clockIn(BROWSER_TZ, d) : d.toLocaleString(undefined, { weekday: 'short', hour: 'numeric', minute: '2-digit' }); };
-    $('#sh-zones').innerHTML = !sh.zones.length ? '<p class="small muted">Where your companies are shows here once contacts are imported.</p>' : `
+    office = sh;
+    f.shift_timezone.placeholder = `Automatic: ${sh.office_tz}`;
+    sum();
+    $('#sh-office').innerHTML = `Your office time now: <b>${esc(clockIn(sh.office_tz))}</b> · ${esc(sh.office_tz)}, ${esc(OFFICE_FROM[sh.office_tz_from] || '')}.
+      ${sh.office_tz_from === 'default' || sh.office_tz_from === 'mailbox' ? 'Add your office location to set it.' : ''} Leave the time zone blank to keep it automatic.`;
+    const status = sh.office_open ? '<span class="badge b-replied">open now</span>' : `<span class="badge">opens ${esc(when(sh.office_next))} your time</span>`;
+    const waiting = sh.waiting ? `${sh.waiting.toLocaleString()} ${sh.waiting === 1 ? 'email is' : 'emails are'} waiting for sending hours.` : '';
+    if (!sh.byRecipient) { $('#sh-zones').innerHTML = `<p class="small muted">Sending: ${status} ${waiting}</p>`; return; }
+    $('#sh-zones').innerHTML = !sh.zones.length ? `<p class="small muted">Where your companies are shows here once contacts are imported. ${waiting}</p>` : `
       <h3 style="margin-top:18px">Where your companies are</h3>
       <div class="table-wrap"><table class="zone-table"><thead><tr><th>Time zone</th><th class="r">Companies</th><th>Their time now</th><th>Sending</th></tr></thead><tbody>
       ${sh.zones.map((z) => `<tr><td data-l="Time zone"><b>${esc(zoneName(z.tz))}</b><div class="sub">${esc(z.tz)}</div></td><td class="r" data-l="Companies">${z.n.toLocaleString()}</td>
         <td data-l="Their time now">${esc(clockIn(z.tz))}</td>
         <td data-l="Sending">${z.open ? '<span class="badge b-replied">open now</span>' : `<span class="badge">opens ${esc(when(z.next))} your time</span>`}</td></tr>`).join('')}
       </tbody></table></div>
-      <p class="small muted">${sh.zone_count > sh.zones.length ? `And ${sh.zone_count - sh.zones.length} more time zones. ` : ''}${sh.unknown ? `${sh.unknown.toLocaleString()} ${sh.unknown === 1 ? 'company has' : 'companies have'} no location yet: they get ${esc(zoneName(sh.office_tz))} hours until you add one on the company page. ` : ''}${sh.waiting ? `${sh.waiting.toLocaleString()} ${sh.waiting === 1 ? 'email is' : 'emails are'} waiting for office hours.` : ''}</p>`;
+      <p class="small muted">${sh.zone_count > sh.zones.length ? `And ${sh.zone_count - sh.zones.length} more time zones. ` : ''}${sh.unknown ? `${sh.unknown.toLocaleString()} ${sh.unknown === 1 ? 'company has' : 'companies have'} no location yet: they get ${esc(zoneName(sh.office_tz))} hours until you add one on the company page. ` : ''}${waiting}</p>`;
   });
   zones();
 }

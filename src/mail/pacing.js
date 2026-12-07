@@ -136,7 +136,7 @@ export function shiftFrom(s = {}, fallbackTz = 'UTC') {
   return {
     start: s.shift_start || '09:00', end: s.shift_end || '17:00',
     days: shiftDays(s.shift_first_day ?? 1, s.shift_last_day ?? 5),
-    byRecipient: String(s.shift_by_recipient ?? '1') !== '0',
+    byRecipient: String(s.shift_by_recipient ?? '0') === '1',
     tz: s.shift_timezone || fallbackTz || 'UTC',
   };
 }

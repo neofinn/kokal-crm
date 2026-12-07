@@ -69,8 +69,21 @@ before(async () => {
 });
 after(() => fs.rmSync(dir, { recursive: true, force: true }));
 
+test('sending hours are your office\'s working hours, in the time zone of your office location', () => {
+  assert.equal(queue.currentShift().byRecipient, false);                   // your office's time zone by default
+  assert.deepEqual(queue.officeZone(), { tz: 'UTC', from: 'default' });
+  db.setSettings({ physical_address: 'Kokal Logistics, 4 Marine Drive, Mumbai, India' });
+  assert.deepEqual(queue.officeZone(), { tz: 'Asia/Kolkata', from: 'address' });
+  db.setSettings({ office_location: 'Dubai' });
+  assert.deepEqual(queue.officeZone(), { tz: 'Asia/Dubai', from: 'office' });
+  db.setSettings({ shift_timezone: 'Europe/London' });
+  assert.deepEqual(queue.officeZone(), { tz: 'Europe/London', from: 'manual' });  // set by hand wins
+  db.setSettings({ shift_timezone: '', office_location: 'Mumbai, India' });
+  assert.equal(queue.currentShift().tz, 'Asia/Kolkata');
+});
+
 test('each email is scheduled inside its company\'s office hours, in the company\'s own time zone', async () => {
-  db.setSettings({ shift_start: '09:00', shift_end: '17:00', shift_first_day: '1', shift_last_day: '5', shift_timezone: 'Asia/Kolkata', shift_by_recipient: '1' });
+  db.setSettings({ shift_start: '09:00', shift_end: '17:00', shift_first_day: '1', shift_last_day: '5', shift_by_recipient: '1' });
   db.run("INSERT INTO mail_accounts (name, from_email, smtp_host, role) VALUES ('s', 'hello@go.kokal.test', '127.0.0.1', 'outreach')");
   const tpl = Number(db.run("INSERT INTO templates (name, subject, body) VALUES ('t','s','b')").lastInsertRowid);
   const co = (name, extra) => Number(db.run(`INSERT INTO companies (name, location, website) VALUES (?, ?, ?)`, name, extra.location || null, extra.website || null).lastInsertRowid);
@@ -118,6 +131,13 @@ test('each email is scheduled inside its company\'s office hours, in the company
     const shift = (await call('GET', '/shift')).body;
     assert.deepEqual(shift.days, [0, 1, 2, 3, 4]);
     assert.equal(shift.office_tz, 'Asia/Kolkata');
+    assert.equal(shift.office_tz_from, 'office');
+    assert.equal(typeof shift.office_open, 'boolean');
+    // In your office's time zone, every email waits for your office's hours, wherever the client is.
+    assert.equal((await call('PUT', '/settings', { shift_by_recipient: '0' })).status, 200);
+    const r2 = queue.enqueue({ contactIds: [person('f@kyoto.test', co('Kyoto Co', { location: 'Kyoto, Japan' }))], templateId: tpl, accountId: 'rotate' });
+    assert.equal(r2.queued, 1);
+    assert.equal(m('f@kyoto.test').recipient_tz, 'Asia/Kolkata');
     assert.ok(shift.zones.some((z) => z.tz === 'Asia/Tokyo' && typeof z.open === 'boolean' && z.next));
   } finally { server.close(); }
 });

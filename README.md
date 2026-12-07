@@ -19,10 +19,10 @@ out of office, left the company, bounced, blocked, unsubscribed**.
   else stays in Kokal.
 * **Safe sending.** Each sending subdomain warms up on its own, from 10 emails a day to 120. Kokal pauses a sender
   by itself if receiving servers push back or bounces rise.
-* **Sending hours in each company's own time zone.** Set a start and end time and a first and last day (Monday to
-  Friday, or Sunday to Thursday for the Gulf). Kokal works out each company's time zone from its office location,
-  or its website's country domain, and every email arrives in that company's working day. You can change any
-  company's time zone on its page.
+* **Sending hours: your team's working hours.** Set a start and end time and a first and last day (Monday to
+  Friday, or Sunday to Thursday for the Gulf). They run in your office's time zone, picked from the office location
+  you give at first run. Selling abroad? Switch to each client's own time zone: Kokal works out each company's from
+  its office location, or its website's country domain, and you can change it on the company's page.
 * **Big imports are quick.** An Excel or CSV file of 1,000 contacts imports in under a second, and 20,000 in a few
   seconds. Contacts are cleaned up, de-duplicated and grouped by company.
 * **DNS made simple.** Type your domain in **Email setup**. Kokal lists every DNS record, checks them, and gives
