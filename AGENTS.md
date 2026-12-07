@@ -17,9 +17,12 @@ Follow [INSTALL.md](INSTALL.md). In short:
    * whether `crm.<domain>` and `mail.<domain>` resolve to that IP: `dig +short A crm.<domain> @1.1.1.1`.
 2. If a DNS record is missing, tell the user the exact record (type, name, value) and wait. You can't add DNS
    records for them. Reverse DNS (PTR) is set in their VPS provider's panel: tell them, don't guess.
-3. Install with the installer, from the repository root: `sudo bash install.sh crm.<domain>`. It installs Docker,
+3. Install with the installer. If the code isn't on the server yet:
+   `curl -fsSL https://raw.githubusercontent.com/neofinn/kokal-crm/main/get.sh | sudo bash -s crm.<domain>`
+   downloads it to `/opt/kokal-crm` and runs the installer. From a copy of the repository, run
+   `sudo bash install.sh crm.<domain>` in its root folder. It installs Docker,
    opens ports 22/80/443/25 with ufw, writes `deploy/.env`, starts the app behind Caddy (HTTPS), and schedules
-   backups. It's safe to run again. Prefer it over doing the steps by hand. Use INSTALL.md section B or C only
+   backups. It's safe to run again. Prefer it over doing the steps by hand. Use the "Other ways to install" in INSTALL.md only
    if the user asks, or the installer can't run (no apt, no Docker).
 4. **Verify:**
    * `cd deploy && docker compose ps` shows `kokal` and `caddy` running;
@@ -27,10 +30,10 @@ Follow [INSTALL.md](INSTALL.md). In short:
    * `ss -ltn | grep ':25 '` shows port 25 listening.
 
    If HTTPS fails, it's almost always DNS: check `docker compose logs caddy`.
-5. Hand over the setup code (`grep SETUP_CODE deploy/.env`) and the next steps in INSTALL.md sections 2–3. The
+5. Hand over the setup code (`grep SETUP_CODE deploy/.env`) and the next steps in INSTALL.md under "After installing". The
    user finishes setup in the browser: company, branding, first admin, then Email setup.
 
-Updating an existing install: `sudo bash deploy/update.sh`. It backs up first, then rebuilds and restarts.
+Updating an existing install: run the `get.sh` line again without the address, or `sudo bash deploy/update.sh` if the files were replaced by hand. Both back up first.
 
 ## Don't
 

@@ -6,9 +6,17 @@ sending subdomains of your domain, receives every reply and bounce in one built-
 over IMAP), and labels every email automatically: **replied, opened, clicked, ignored, opened with no reply,
 out of office, left the company, bounced, blocked, unsubscribed**.
 
-**Install it on your own server:** see **[INSTALL.md](INSTALL.md)**. It covers four ways: one command
-(`sudo bash install.sh crm.yourcompany.com`), Docker step by step, Node.js without Docker, or letting an AI
-coding agent (Claude Code, Codex, VS Code Copilot, Cursor) do it with a ready-made prompt.
+## Install on your server
+
+On a fresh Ubuntu VPS, after pointing `crm.yourcompany.com` and `mail.yourcompany.com` at it:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/neofinn/kokal-crm/main/get.sh | sudo bash -s crm.yourcompany.com
+```
+
+Then open `https://crm.yourcompany.com` and enter the setup code the installer prints. To update later, run the
+same line without the address. Full guide, with other ways to install and using an AI agent:
+**[INSTALL.md](INSTALL.md)**.
 
 ## What it does
 
@@ -91,9 +99,10 @@ npm run package        # dist/kokal-crm-<version>.zip: the code and installer, n
 On the company's fresh Ubuntu/Debian VPS:
 
 ```bash
-unzip kokal-crm-*.zip && cd kokal-crm
-sudo bash install.sh crm.theircompany.com
+curl -fsSL https://raw.githubusercontent.com/neofinn/kokal-crm/main/get.sh | sudo bash -s crm.theircompany.com
 ```
+
+(or, from the zip: `unzip kokal-crm-*.zip && cd kokal-crm && sudo bash install.sh crm.theircompany.com`)
 
 The installer sets everything up by itself (Docker, firewall, HTTPS, mail ports, secrets, nightly backups) and
 prints a **setup code**. Opening the address shows the first-run screen: setup code, company name and domain,

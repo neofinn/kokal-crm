@@ -24,14 +24,13 @@ The example below uses **kokallogistics.com** with the CRM at **https://crm.koka
    | A | `mail` | the VPS IP |
 
    In the VPS panel, set **Reverse DNS (PTR)** for the IP to `mail.kokallogistics.com`.
-3. Copy the zip to the server (`scp kokal-crm-1.0.0.zip root@IP:`, or upload it in the VPS file manager),
-   connect (`ssh root@IP` or the panel's browser terminal) and run:
+3. Connect (`ssh root@IP` or the panel's browser terminal) and run:
 
    ```bash
-   apt-get install -y unzip
-   unzip kokal-crm-*.zip && cd kokal-crm
-   sudo bash install.sh crm.kokallogistics.com
+   curl -fsSL https://raw.githubusercontent.com/neofinn/kokal-crm/main/get.sh | sudo bash -s crm.kokallogistics.com
    ```
+
+   It downloads the code from GitHub to `/opt/kokal-crm` and runs the installer.
 
    The installer, by itself: installs Docker; opens the firewall (22, 80, 443, 25); checks outgoing port 25;
    creates `deploy/.env` with a fresh encryption key, a **setup code**, the server IP and the mail name
@@ -52,8 +51,9 @@ The example below uses **kokallogistics.com** with the CRM at **https://crm.koka
 
 * Backups run every night at 02:30 into `/var/backups/kokal` (14 days kept), including `deploy/.env`. Run one now
   with `sudo kokal-backup`. Copy them off the server now and then.
-* To update, unzip the new version over the old folder (your `deploy/.env` and data are kept) and run
-  `sudo bash deploy/update.sh`: it backs up, rebuilds and restarts.
+* To update, run the same line without the address:
+  `curl -fsSL https://raw.githubusercontent.com/neofinn/kokal-crm/main/get.sh | sudo bash`. It backs up, keeps
+  `deploy/.env` and your data, rebuilds and restarts.
 * Running `install.sh` again is safe: it keeps the existing secrets.
 * Data lives in the `kokal-data` Docker volume.
 

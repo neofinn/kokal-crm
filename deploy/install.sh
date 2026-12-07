@@ -22,7 +22,9 @@ command -v apt-get >/dev/null || { echo "This installer is for Ubuntu or Debian.
 existing() { [ -f "$ENV" ] && grep -E "^$1=" "$ENV" | head -1 | cut -d= -f2- || true; }
 DOMAIN="${1:-$(existing DOMAIN)}"
 if [ -z "$DOMAIN" ]; then
-  read -rp "Address for the CRM (e.g. crm.yourcompany.com): " DOMAIN
+  # Ask on the terminal: when run as "curl ... | bash", standard input is the script itself.
+  if [ -r /dev/tty ]; then read -rp "Address for the CRM (e.g. crm.yourcompany.com): " DOMAIN </dev/tty
+  else echo "Give the address, e.g.:  sudo bash install.sh crm.yourcompany.com"; exit 1; fi
 fi
 DOMAIN="$(echo "$DOMAIN" | tr 'A-Z' 'a-z' | sed -E 's#^https?://##; s#/.*##')"
 [[ "$DOMAIN" =~ ^([a-z0-9-]+\.)+[a-z]{2,}$ ]] || { echo "\"$DOMAIN\" is not a domain name."; exit 1; }
@@ -118,6 +120,6 @@ cat <<EOF
        PTR  ${IP:-<server IP>} → $MAILHOST   (in your VPS panel: Reverse DNS)
   Colleagues sign up at https://$DOMAIN/#/signup with their @$MAIN email; you approve them under Users.
 
-  Update after replacing the files:  sudo bash $HERE/update.sh
+  Update to the latest version:      curl -fsSL https://raw.githubusercontent.com/neofinn/kokal-crm/main/get.sh | sudo bash
   Logs:                              cd $HERE && docker compose logs -f kokal
 EOF

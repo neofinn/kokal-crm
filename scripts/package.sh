@@ -9,6 +9,6 @@ OUT="dist/kokal-crm-$VERSION.zip"
 mkdir -p dist
 git diff --quiet HEAD -- src public deploy || echo "Note: uncommitted changes are not included (it packs the last commit)."
 git archive --format=zip --prefix="kokal-crm/" -o "$OUT" HEAD \
-  src public deploy install.sh Dockerfile .dockerignore package.json package-lock.json README.md DEPLOY.md INSTALL.md AGENTS.md CLAUDE.md
+  src public deploy install.sh get.sh Dockerfile .dockerignore package.json package-lock.json README.md DEPLOY.md INSTALL.md AGENTS.md CLAUDE.md
 echo "Built $OUT ($(du -h "$OUT" | cut -f1))"
 echo "The company unzips it on their server and runs:  cd kokal-crm && sudo bash install.sh"
