@@ -34,13 +34,17 @@ export function ourMailDomains() {
 }
 
 let forwarder = null;
-/** Forward a human reply to your team mailbox (e.g. in Outlook). Reply-To is the prospect, so pressing Reply answers them. */
+/**
+ * Forward a reply that needs a person (written by a human, asking something or showing interest) to your
+ * team mailbox, e.g. in Outlook. Reply-To is the prospect, so pressing Reply answers them. Everything else
+ * (auto-replies, out of office, bounces, "no thanks", unsubscribes) stays in Kokal, sorted by type.
+ */
 async function forwardReply(inboundId) {
   const s = getSettings();
   const to = String(s.forward_replies_to || '').trim();
   if (!to) return null;
   const i = get('SELECT * FROM inbound WHERE id = ?', inboundId);
-  if (!i) return null;
+  if (!i || !i.needs_response) return null;
   const reply = s.reply_domain;
   const dom = reply && get("SELECT * FROM sending_domains WHERE domain = ? AND dkim_private IS NOT NULL", reply);
   const dkim = dom ? { domainName: dom.domain, keySelector: dom.dkim_selector, privateKey: decrypt(dom.dkim_private) } : undefined;
@@ -48,8 +52,8 @@ async function forwardReply(inboundId) {
   const key = `${s.mail_host}:${dom?.dkim_selector}`;
   if (forwarder.key !== key) forwarder = { key, t: createDirectTransport({ heloName: s.mail_host || undefined, dkim }) };
   const who = i.from_name || i.from_email;
-  const tag = i.needs_response ? '[Needs reply] ' : '';
-  const text = `${i.body || i.snippet || ''}\n\n---\n${who} <${i.from_email}> replied to your outreach.${i.needs_response ? ` Kokal flagged it: ${i.response_reason}.` : ''}\nPress Reply to answer them directly from your mailbox.\nIn Kokal: ${config.publicUrl}/#/inbox?needs=1`;
+  const tag = '[Needs reply] ';
+  const text = `${i.body || i.snippet || ''}\n\n---\n${who} <${i.from_email}> replied to your outreach. Kokal flagged it: ${i.response_reason}.\nPress Reply to answer them directly from your mailbox.\nIn Kokal: ${config.publicUrl}/#/inbox?needs=1`;
   return forwarder.t.sendMail({
     from: { name: `${who} via Kokal`, address: s.reply_to_address || `replies@${reply}` },
     to,
@@ -75,7 +79,7 @@ export async function receiveMessage(raw, { rcpt = [] } = {}) {
   if (!account) return { ignored: 'reply inbox not set up' };
   const parsed = await simpleParser(text);
   const r = handleInbound(parsed, text, account);
-  if (r?.id && r.classification?.type === 'reply') {
+  if (r?.id && r.classification?.type === 'reply' && r.classification.needsResponse) {
     forwardReply(r.id).catch((e) => console.error('[forward]', e.message));
   }
   return r || { ignored: 'duplicate or our own message' };

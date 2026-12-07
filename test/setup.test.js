@@ -173,6 +173,17 @@ test('the reply inbox receives replies and bounces, flags questions, and forward
   assert.ok(db.get("SELECT 1 FROM suppressions WHERE email = 'buyer2@company2.com'"));
   assert.equal(received.length, before + 1, 'bounces are not forwarded');
 
+  // A human "no thanks" and an out-of-office are filed in Kokal, not forwarded.
+  const s3 = db.get("SELECT * FROM messages WHERE to_email = 'buyer3@company3.com'");
+  await deliverToKokal({ from: 'buyer3@company3.com', to: 'replies@reply.kokallogistics.com', subject: `Re: ${s3.subject}`, inReplyTo: s3.message_id, text: "Thanks, but we're not interested at the moment." });
+  const s4 = db.get("SELECT * FROM messages WHERE to_email = 'buyer4@company4.com'");
+  await deliverToKokal({ from: 'buyer4@company4.com', to: 'replies@reply.kokallogistics.com', subject: `Automatic reply: ${s4.subject}`, inReplyTo: s4.message_id,
+    headers: { 'Auto-Submitted': 'auto-replied' }, text: 'I am out of the office until Monday 14 December with limited access to email.' });
+  assert.ok(await waitFor(() => db.get("SELECT COUNT(*) n FROM inbound WHERE from_email IN ('buyer3@company3.com','buyer4@company4.com')").n === 2));
+  assert.equal(db.get("SELECT classification FROM inbound WHERE from_email = 'buyer4@company4.com'").classification, 'out_of_office');
+  await new Promise((r) => setTimeout(r, 300));
+  assert.equal(received.length, before + 1, 'only replies that need a person are forwarded');
+
   // Not an open relay.
   await assert.rejects(deliverToKokal({ from: 'x@spam.com', to: 'someone@gmail.com', subject: 'relay', text: 'x' }), /Relay access denied/);
 });
