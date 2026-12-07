@@ -1,1 +1,101 @@
-# kokal-crm
+# Kokal CRM
+
+Outreach CRM: upload a CSV or Excel sheet of leads, have them cleaned up and grouped by company, and email
+any contact, company, list or your whole database in one click through your own SMTP mailbox. Kokal then reads
+your inbox over IMAP and labels every email automatically: **replied, opened, clicked, ignored, opened with no reply,
+out of office, left the company, bounced, blocked, unsubscribed**.
+
+## What it does
+
+| Area | Behaviour |
+|---|---|
+| **Import** | CSV, TSV or `.xlsx`. Columns are recognised automatically (Apollo, LinkedIn, ZoomInfo, Hunter or hand-made sheets) and you can adjust them before importing. Unknown columns are kept as extra fields, so nothing is lost. Each import becomes a **list**. |
+| **Dedupe & enrich** | One contact per email address. Re-importing fills empty fields and never overwrites existing data unless you ask it to. Names are split and their capitalisation fixed. |
+| **Companies** | Contacts are grouped into a company profile by website or email domain, then by normalised company name (`ACME, Inc.` = `Acme Inc`). Free email domains like gmail.com never create a company. |
+| **One-click send** | Send a saved template to one contact, the selected contacts, a company, a list, every contact that matches a filter, or *all new contacts*. You can also send automatically to contacts as soon as an import saves them. |
+| **Safe sending** | Emails go through a queue with per-account **per-minute and daily limits**. Bounced, blocked and unsubscribed addresses are suppressed automatically. A template is never sent twice to the same person. Transient SMTP errors are retried. |
+| **Personalisation** | `{{first_name}}`, `{{company}}`, `{{title}}`… plus any imported column. `{{first_name\|there}}` gives a fallback. |
+| **Tracking** | Open pixel, click tracking (redirects only to links that were in the email), an unsubscribe link, and the one-click `List-Unsubscribe` headers that Gmail and Yahoo require. |
+| **Reply detection (IMAP)** | Every 2 minutes Kokal reads the inbox and matches each message to the email it answers, using the `Message-ID` and `In-Reply-To` headers or the bounce report. It then classifies the message: |
+| | • **Reply**, with positive or negative sentiment. The contact is set to *Interested* or *Not interested* and any pending follow-ups are cancelled. |
+| | • **Out of office**: Kokal reads the **return date** ("back on Monday 15th", "until Dec 18", "from 1 to 10 Jan") and **schedules a follow-up for the day after the person returns**, sent as a reply in the same thread. |
+| | • **Alternate contact** ("for urgent matters contact Jane Doe, jane@acme.com"): Jane is **added to the same company profile** and emailed. `{{referred_by_name}}` lets your template say who referred you. |
+| | • **Left the company**: the contact is marked and the person named as their replacement is contacted instead. |
+| | • **Bounce / blocked**: hard bounces (`5.1.1` and similar) and spam or policy blocks (`5.7.x`, Spamhaus and so on) are labelled and the address is suppressed. *Delayed* notices are ignored. |
+| | • **Unsubscribe** ("remove me", "stop emailing"): the address is suppressed. |
+| **Time-based labels** | After *N* days an email that was never opened becomes **Ignored**, and one that was opened but never answered becomes **Opened, no reply**. You can change *N* in Settings. |
+| **Dashboard** | Open, reply and bounce rates, where every email stands, a 30-day chart, and the latest responses. |
+
+### Honest limits
+
+* **"Opened and deleted" cannot be detected by any email tool.** No mail server tells the sender when an email is deleted.
+  Kokal's closest label is *Opened, no reply*. Apollo and others work the same way.
+* **Open tracking is approximate.** Apple Mail Privacy Protection and some corporate scanners load images automatically.
+  Kokal flags opens that happen within seconds of sending as bot opens, but some false opens will remain. Replies and clicks are reliable signals.
+* Open and click tracking only work if `PUBLIC_URL` is a public address that recipients' mail clients can reach.
+* Reply, auto-reply and bounce detection need IMAP access to the mailbox you send from.
+
+## Quick start
+
+Requires **Node.js 22.5+**. The database is the SQLite engine built into Node, so there is nothing to compile.
+
+```bash
+npm install
+cp .env.example .env        # set ADMIN_PASSWORD and PUBLIC_URL
+npm start                   # http://localhost:3000
+```
+
+1. **Settings → Add account**: choose Gmail, Outlook, Zoho or custom, then enter the SMTP and IMAP details and click **Test**.
+   *Gmail/Workspace*: use an [App Password](https://myaccount.google.com/apppasswords). *Microsoft 365*: SMTP AUTH must be enabled for the mailbox.
+2. **Templates → New template**.
+3. **Import**: drop your file, check the column mapping, and optionally tick *Email the contacts as soon as they're saved*.
+4. Or open **Contacts** and click **Send to all**, or open a **List** and click **Send to whole list**.
+5. Watch **Campaigns** and **Inbox** fill in as people respond.
+
+### Configuration (`.env`)
+
+| Variable | Default | |
+|---|---|---|
+| `ADMIN_PASSWORD` | (none) | Password for the web UI. Without one, the app only listens on `127.0.0.1`. |
+| `PUBLIC_URL` | `http://localhost:3000` | Public address used in tracking and unsubscribe links. |
+| `PORT` / `HOST` | `3000` / auto | |
+| `DATA_DIR` | `./data` | Where the SQLite database and generated secret live. |
+| `APP_SECRET` | auto-generated | Encrypts stored SMTP/IMAP passwords (AES-256-GCM) and signs the login cookie. |
+| `DISABLE_WORKERS` | | Set to `1` to run the web UI without the send queue and inbox poller. |
+
+### Deploying
+
+Any VPS works: `npm ci --omit=dev && npm start`, behind nginx or Caddy with HTTPS, with `PUBLIC_URL=https://crm.yourdomain.com`.
+A `Dockerfile` is included:
+
+```bash
+docker build -t kokal-crm .
+docker run -d -p 3000:3000 -v kokal-data:/app/data -e ADMIN_PASSWORD=... -e PUBLIC_URL=https://crm.example.com kokal-crm
+```
+
+**Deliverability checklist**: set up SPF, DKIM and DMARC for your sending domain. Warm up new mailboxes and start at
+about 20–50 emails a day. Keep the per-minute limit low, and keep the unsubscribe link switched on.
+
+## Development
+
+```bash
+npm run dev     # restarts on file changes
+npm test        # unit tests + an end-to-end test against a local SMTP server
+```
+
+```
+src/
+  server.js            Express app, login, background workers
+  db.js                SQLite schema and helpers
+  import/              spreadsheet parsing, column detection, dedupe/enrich, company grouping
+  mail/
+    render.js          template variables, tracking links, unsubscribe footer
+    sender.js          SMTP via nodemailer
+    queue.js           one-click enqueue + throttled sending worker
+    inbox.js           IMAP polling, matching replies to sent emails, automatic follow-up actions
+    classify.js        reply / auto-reply / out-of-office / left-company / bounce / blocked / unsubscribe detection
+    lifecycle.js       outreach labels and contact status
+  routes/              REST API, tracking pixel, click redirect, unsubscribe pages
+public/                single-page UI (vanilla JS, no build step)
+test/                  node:test suites + sample emails
+```

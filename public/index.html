@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Kokal CRM</title>
+  <link rel="stylesheet" href="/styles.css">
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='8' fill='%234f46e5'/><text x='16' y='22' font-size='18' text-anchor='middle' fill='white' font-family='Arial' font-weight='bold'>K</text></svg>">
+</head>
+<body>
+  <div id="login" class="login hidden">
+    <form class="card" id="login-form">
+      <div class="brand big"><span class="logo">K</span> Kokal CRM</div>
+      <input type="password" name="password" placeholder="Password" autofocus required>
+      <button class="btn primary" type="submit">Sign in</button>
+      <p class="err" id="login-err"></p>
+    </form>
+  </div>
+  <div id="shell" class="shell hidden">
+    <nav class="side">
+      <div class="brand"><span class="logo">K</span> Kokal</div>
+      <a href="#/" data-nav="dashboard">Dashboard</a>
+      <a href="#/contacts" data-nav="contacts">Contacts</a>
+      <a href="#/companies" data-nav="companies">Companies</a>
+      <a href="#/lists" data-nav="lists">Lists</a>
+      <a href="#/import" data-nav="import">Import</a>
+      <a href="#/templates" data-nav="templates">Templates</a>
+      <a href="#/campaigns" data-nav="campaigns">Campaigns</a>
+      <a href="#/inbox" data-nav="inbox">Inbox</a>
+      <a href="#/settings" data-nav="settings">Settings</a>
+      <div class="grow"></div>
+      <button class="link" id="logout">Sign out</button>
+    </nav>
+    <main id="view"></main>
+  </div>
+  <div id="modal" class="modal hidden"><div class="modal-box" id="modal-box"></div></div>
+  <div id="toast" class="toast hidden"></div>
+  <script type="module" src="/app.js"></script>
+</body>
+</html>

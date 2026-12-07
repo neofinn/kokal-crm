@@ -78,7 +78,7 @@ api.get('/contacts', (req, res) => {
   const order = SORTS[req.query.sort] || SORTS.recent;
   const total = get(`SELECT COUNT(*) n FROM contacts c LEFT JOIN companies co ON co.id = c.company_id ${sql}`, ...params).n;
   const items = all(`SELECT c.*, co.name company_name, co.domain company_domain,
-      (SELECT label FROM messages m WHERE m.contact_id = c.id AND m.status != 'cancelled' ORDER BY m.id DESC LIMIT 1) last_label
+      (SELECT label FROM messages m WHERE m.contact_id = c.id AND m.status != 'cancelled' ORDER BY m.status = 'queued', m.id DESC LIMIT 1) last_label
     FROM contacts c LEFT JOIN companies co ON co.id = c.company_id ${sql}
     ORDER BY ${order} LIMIT ? OFFSET ?`, ...params, limit, offset);
   res.json({ items, total });
@@ -186,7 +186,7 @@ api.get('/companies/:id', (req, res) => {
   if (!co) return res.status(404).json({ error: 'Not found' });
   res.json({
     ...co,
-    contacts: all(`SELECT c.*, (SELECT label FROM messages m WHERE m.contact_id = c.id AND m.status != 'cancelled' ORDER BY m.id DESC LIMIT 1) last_label
+    contacts: all(`SELECT c.*, (SELECT label FROM messages m WHERE m.contact_id = c.id AND m.status != 'cancelled' ORDER BY m.status = 'queued', m.id DESC LIMIT 1) last_label
                    FROM contacts c WHERE c.company_id = ? ORDER BY c.full_name`, co.id),
     inbound: all('SELECT i.*, c.full_name contact_name FROM inbound i JOIN contacts c ON c.id = i.contact_id WHERE c.company_id = ? ORDER BY i.id DESC LIMIT 50', co.id),
     events: all(`SELECT e.*, c.full_name contact_name, c.email FROM events e JOIN contacts c ON c.id = e.contact_id

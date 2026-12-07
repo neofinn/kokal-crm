@@ -54,6 +54,10 @@ export function createApp() {
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
+  if (!config.adminPassword && !['127.0.0.1', 'localhost', '::1'].includes(config.host)) {
+    console.error(`Refusing to listen on ${config.host} without ADMIN_PASSWORD: anyone could send email from your accounts. Set ADMIN_PASSWORD.`);
+    process.exit(1);
+  }
   const app = createApp();
   app.listen(config.port, config.host, () => {
     console.log(`Kokal CRM running on http://${config.host}:${config.port}`);
