@@ -10,6 +10,7 @@ const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'kokal-test-'));
 process.env.DATA_DIR = dir;
 process.env.DB_PATH = path.join(dir, 'test.sqlite');
 process.env.DISABLE_WORKERS = '1';
+process.env.KOKAL_NO_DNS = '1';
 process.env.PUBLIC_URL = 'http://track.test';
 process.env.ADMIN_PASSWORD = '';
 
@@ -60,6 +61,8 @@ test('import → group by company → one-click send → tracking → auto-reply
   const account = await api('POST', '/api/accounts', {
     name: 'Test', from_name: 'Sam Sender', from_email: 'sam@kokal.test', smtp_host: '127.0.0.1',
     smtp_port: smtp.server.address().port, smtp_secure: false, per_minute: 6000, daily_limit: 1000,
+    speed_preset: 'custom', min_delay_sec: 0, max_delay_sec: 0, window_start: '00:00', window_end: '23:59', send_days: '0,1,2,3,4,5,6',
+    warmup_enabled: false, provider_caps: { microsoft: 1000, google: 1000, other: 1000 },
   });
   const tpl = await api('POST', '/api/templates', { name: 'Intro', subject: 'Quick idea for {{company}}', body: 'Hi {{first_name|there}},\n\nSaw that you are {{title}} at {{company}}. Details: https://kokal.test/deck?a=1&b=2\n\nCheers' });
 

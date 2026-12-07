@@ -4,11 +4,20 @@ import { decrypt } from '../crypto.js';
 import { renderEmail } from './render.js';
 import { htmlToText } from '../util.js';
 import { applyLabel, markContactStatus } from './lifecycle.js';
+import { throttleSignal } from './pacing.js';
 
 const transports = new Map();
 
+/** DKIM key Kokal generated for this sender's domain (custom SMTP only; Google/Microsoft sign themselves). */
+function dkimFor(account) {
+  const domain = String(account.from_email).split('@')[1]?.toLowerCase();
+  const d = domain && get("SELECT * FROM sending_domains WHERE domain = ? AND mail_provider = 'custom' AND dkim_private IS NOT NULL", domain);
+  return d ? { domainName: d.domain, keySelector: d.dkim_selector, privateKey: decrypt(d.dkim_private) } : undefined;
+}
+
 export function transportFor(account) {
-  const key = `${account.id}:${account.smtp_host}:${account.smtp_port}:${account.smtp_user}:${account.smtp_pass}:${account.smtp_secure}`;
+  const dkim = dkimFor(account);
+  const key = `${account.id}:${account.smtp_host}:${account.smtp_port}:${account.smtp_user}:${account.smtp_pass}:${account.smtp_secure}:${dkim?.keySelector || ''}`;
   const cached = transports.get(account.id);
   if (cached && cached.key === key) return cached.transport;
   if (cached) cached.transport.close();
@@ -18,7 +27,8 @@ export function transportFor(account) {
     secure: !!account.smtp_secure, // true for 465, false for 587/25 (STARTTLS upgraded automatically)
     auth: account.smtp_user ? { user: account.smtp_user, pass: decrypt(account.smtp_pass) } : undefined,
     pool: true,
-    maxConnections: 2,
+    maxConnections: 1,
+    dkim,
     connectionTimeout: 20000,
     greetingTimeout: 15000,
     socketTimeout: 30000,
@@ -109,6 +119,16 @@ export async function sendQueued(msg) {
   } catch (err) {
     const code = Number(err.responseCode) || 0;
     const text = `${err.response || err.message}`;
+    // "Slow down" / "your sender is blocked": not the recipient's fault. Put the email back in the
+    // queue untouched and pause the whole account, so we don't turn a throttle into a block.
+    const signal = throttleSignal(code, text);
+    if (signal) {
+      run("UPDATE messages SET status='queued', attempts = MAX(0, attempts - 1), error=? WHERE id = ?", `Paused: ${text.slice(0, 300)}`, msg.id);
+      run("UPDATE mail_accounts SET paused_until = datetime('now', ?), pause_reason = ? WHERE id = ?",
+        `+${signal.pauseMinutes} minutes`, `${signal.reason}: ${text.slice(0, 160)}`, account.id);
+      logEvent('account_paused', { messageId: msg.id, contactId: msg.contact_id, detail: `${signal.reason} (${signal.pauseMinutes} min)` });
+      return 'throttled';
+    }
     // A synchronous 5xx at RCPT TO means the mailbox doesn't exist or we're blocked.
     if (code >= 500 && code < 600 && (err.rejectedRecipient || /recipient|mailbox|user|address|RCPT|5\.1\.|5\.7\./i.test(text))) {
       const blocked = /5\.7\.|block|blacklist|spam|policy|denied|reputation|spamhaus/i.test(text);

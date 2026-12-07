@@ -116,3 +116,6 @@ td .sub { color: var(--muted); font-size: 12px; }
   .g2, .g3 { grid-template-columns: 1fr; }
   main { padding: 16px; }
 }
+.sugg { padding: 4px 0; display: flex; gap: 10px; align-items: baseline; }
+.chip.check { padding: 4px 8px; }
+.form label > input:not([type=checkbox]), .form label > select { width: 100%; }

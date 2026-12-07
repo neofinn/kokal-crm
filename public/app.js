@@ -109,6 +109,7 @@ const routes = [
   [/^\/campaign\/(\d+)$/, 'campaigns', renderCampaign],
   [/^\/inbox$/, 'inbox', renderInbox],
   [/^\/settings$/, 'settings', renderSettings],
+  [/^\/domains$/, 'domains', renderDomains],
 ];
 function parseHash() {
   const h = location.hash.replace(/^#/, '') || '/';
@@ -157,14 +158,15 @@ async function openSendModal(target, count, label) {
     <div class="form">
       <div class="row">
         <label>Template<select name="template_id">${tpls.map((t) => `<option value="${t.id}" ${String(t.id) === lastTpl ? 'selected' : ''}>${esc(t.name)}</option>`).join('')}</select></label>
-        <label>Send from<select name="account_id">${accs.filter((a) => a.active).map((a) => `<option value="${a.id}">${esc(a.from_name || a.name)} &lt;${esc(a.from_email)}&gt;</option>`).join('')}</select></label>
+        <label>Send from<select name="account_id">${accs.filter((a) => a.active).length > 1 ? `<option value="rotate">Rotate across all outreach mailboxes (${accs.filter((a) => a.active).length})</option>` : ''}${accs.filter((a) => a.active).map((a) => `<option value="${a.id}">${esc(a.from_name || a.name)} &lt;${esc(a.from_email)}&gt;${a.paused ? ' (paused)' : ''}</option>`).join('')}</select></label>
       </div>
       <label>Campaign name (optional)<input name="campaign_name" placeholder="e.g. Q1 outreach — logistics"></label>
       <label class="check"><input type="checkbox" name="schedule"> Schedule for later</label>
       <label class="hidden" id="sched-at">Send at<input type="datetime-local" name="scheduled_at"></label>
       <div><h3>Preview</h3><div class="preview" id="send-preview">…</div></div>
+      <p class="small" id="send-est"></p>
       <p class="muted small">Contacts who bounced, unsubscribed or already received this template are skipped automatically.
-      Emails go out gradually according to the account's per-minute and daily limits.</p>
+      Emails go out gradually, at human-like gaps, inside each mailbox's sending hours and warm-up limit.</p>
     </div>
     <div class="modal-actions">
       <button class="btn" data-action="close-modal">Cancel</button>
@@ -177,7 +179,12 @@ async function openSendModal(target, count, label) {
       $('#send-preview').innerHTML = `<div class="subj">${esc(p.subject)}</div><div class="small muted">To: ${esc(p.to || '')}</div><iframe sandbox style="width:100%;border:0;height:260px" srcdoc="${esc(p.html)}"></iframe>`;
     });
     sel.addEventListener('change', preview);
-    $('[name=account_id]', box).addEventListener('change', preview);
+    const est = () => run(async () => {
+      const r = await GET(`/send/estimate?count=${count}&account_id=${$('[name=account_id]', box).value}`);
+      $('#send-est').innerHTML = r.estimate ? `Estimated to finish <b>${new Date(r.estimate.finish).toLocaleString([], { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })}</b> (about ${r.estimate.days} day${r.estimate.days > 1 ? 's' : ''}) using ${r.accounts} mailbox${r.accounts > 1 ? 'es' : ''}.` : '';
+    });
+    est();
+    $('[name=account_id]', box).addEventListener('change', () => { preview(); est(); });
     $('[name=schedule]', box).addEventListener('change', (e) => $('#sched-at').classList.toggle('hidden', !e.target.checked));
     preview();
     $('#send-go').addEventListener('click', () => run(async () => {
@@ -185,7 +192,7 @@ async function openSendModal(target, count, label) {
       localStorage.setItem('kokal_tpl', sel.value);
       const sched = $('[name=schedule]', box).checked && $('[name=scheduled_at]', box).value;
       const r = await api('POST', '/send', {
-        ...target, template_id: Number(sel.value), account_id: Number($('[name=account_id]', box).value),
+        ...target, template_id: Number(sel.value), account_id: $('[name=account_id]', box).value === 'rotate' ? 'rotate' : Number($('[name=account_id]', box).value),
         campaign_name: $('[name=campaign_name]', box).value || undefined, scheduled_at: sched ? new Date(sched).toISOString() : undefined,
       });
       closeModal();
@@ -566,7 +573,7 @@ async function preview(file) {
       <label class="check"><input type="checkbox" id="send-now" ${tpls.length && accs.length ? '' : 'disabled'}> Email the contacts as soon as they're saved (one click)</label>
       <div class="row hidden" id="send-opts">
         <label>Template<select id="imp-tpl">${tpls.map((t) => `<option value="${t.id}">${esc(t.name)}</option>`).join('')}</select></label>
-        <label>Send from<select id="imp-acc">${accs.map((a) => `<option value="${a.id}">${esc(a.from_email)}</option>`).join('')}</select></label>
+        <label>Send from<select id="imp-acc">${accs.length > 1 ? '<option value="rotate">Rotate across all outreach mailboxes</option>' : ''}${accs.map((a) => `<option value="${a.id}">${esc(a.from_email)}</option>`).join('')}</select></label>
         <label>Who<select id="imp-who"><option value="new">Only contacts new to the CRM</option><option value="all">Everyone in this file</option></select></label>
       </div>
       ${!tpls.length || !accs.length ? `<p class="muted small">To send on import, first ${!accs.length ? '<a href="#/settings">add a sending account</a>' : ''}${!tpls.length && !accs.length ? ' and ' : ''}${!tpls.length ? '<a href="#/templates/new">create a template</a>' : ''}.</p>` : ''}
@@ -583,7 +590,7 @@ async function preview(file) {
     const send = $('#send-now').checked;
     const r = await api('POST', '/import/commit', {
       upload_id: p.upload_id, mapping, list_name: $('#list-name').value, overwrite: $('#overwrite').checked,
-      ...(send ? { send_template_id: Number($('#imp-tpl').value), account_id: Number($('#imp-acc').value), send_to: $('#imp-who').value } : {}),
+      ...(send ? { send_template_id: Number($('#imp-tpl').value), account_id: $('#imp-acc').value === 'rotate' ? 'rotate' : Number($('#imp-acc').value), send_to: $('#imp-who').value } : {}),
     });
     cache = {};
     $('#mapping').innerHTML = `<div class="card"><h2>Import complete</h2>
@@ -720,8 +727,8 @@ async function renderInbox(query) {
 
 // ------------------------------------------------------------------ settings
 const PRESETS = {
-  gmail: { smtp_host: 'smtp.gmail.com', smtp_port: 465, smtp_secure: true, imap_host: 'imap.gmail.com', imap_port: 993, imap_secure: true, note: 'Use an App Password (Google Account → Security → App passwords). Google Workspace: daily limit ~2,000.' },
-  outlook: { smtp_host: 'smtp.office365.com', smtp_port: 587, smtp_secure: false, imap_host: 'outlook.office365.com', imap_port: 993, imap_secure: true, note: 'SMTP AUTH must be enabled for the mailbox in Microsoft 365 admin.' },
+  gmail: { smtp_host: 'smtp.gmail.com', smtp_port: 465, smtp_secure: true, imap_host: 'imap.gmail.com', imap_port: 993, imap_secure: true, speed: 'balanced', note: 'Use an App Password (Google Account → Security → App passwords). Google Workspace: daily limit ~2,000.' },
+  outlook: { smtp_host: 'smtp.office365.com', smtp_port: 587, smtp_secure: false, imap_host: 'outlook.office365.com', imap_port: 993, imap_secure: true, speed: 'outlook-safe', note: 'SMTP AUTH must be enabled for the mailbox in Microsoft 365 admin. Outlook-safe speed applied.' },
   zoho: { smtp_host: 'smtp.zoho.com', smtp_port: 465, smtp_secure: true, imap_host: 'imap.zoho.com', imap_port: 993, imap_secure: true, note: 'Use an app-specific password if 2FA is on.' },
   custom: { note: '' },
 };
@@ -730,11 +737,14 @@ async function renderSettings() {
   const [accs, s, sup, tpls] = await Promise.all([accounts(true), GET('/settings'), GET('/suppressions'), templates(true)]);
   view.innerHTML = `<div class="head"><h1>Settings</h1></div>
     <div class="card"><div class="head"><h2 style="margin:0">Sending accounts (SMTP + IMAP)</h2><div class="spacer"></div><button class="btn primary" id="add-acc">Add account</button></div>
-      ${accs.length ? `<div class="table-wrap"><table><thead><tr><th>Account</th><th>SMTP</th><th>Inbox (IMAP)</th><th>Limits</th><th></th></tr></thead><tbody>
-      ${accs.map((a) => `<tr><td><b>${esc(a.from_name || a.name)}</b><div class="sub">${esc(a.from_email)}</div>${a.active ? '' : '<span class="badge">paused</span>'}</td>
+      ${accs.filter((a) => a.paused).map((a) => `<div class="notice"><b>${esc(a.from_email)} is paused</b> until ${fmtDate(a.paused_until)}: ${esc(a.pause_reason || '')}
+        <button class="link" data-action="resume-acc" data-id="${a.id}">Resume now</button></div>`).join('')}
+      ${accs.length ? `<div class="table-wrap"><table><thead><tr><th>Account</th><th>SMTP</th><th>Inbox (IMAP)</th><th>Speed</th><th></th></tr></thead><tbody>
+      ${accs.map((a) => `<tr><td><b>${esc(a.from_name || a.name)}</b><div class="sub">${esc(a.from_email)}</div>${a.active ? '' : '<span class="badge">inactive</span>'}${a.paused ? ' <span class="badge b-bounced">paused</span>' : ''}</td>
         <td class="small">${esc(a.smtp_host)}:${a.smtp_port}</td>
         <td class="small">${a.imap_host ? `${esc(a.imap_host)}<div class="sub">${a.imap_error ? `<span class="err">${esc(a.imap_error)}</span>` : a.imap_last_check ? `checked ${fmtDate(a.imap_last_check)}` : 'not checked yet'}</div>` : '<span class="err">not set — no reply detection</span>'}</td>
-        <td class="small">${a.per_minute}/min · ${a.daily_limit}/day</td>
+        <td class="small">${a.min_delay_sec}–${a.max_delay_sec}s gaps · ${a.allowance_today}/day today${Number(a.warmup_enabled) && a.allowance_today < a.daily_limit ? ` (warming up to ${a.daily_limit})` : ''}
+          <div class="sub">${esc(a.window_start)}–${esc(a.window_end)} ${esc(a.timezone)}</div>${a.warnings.length ? `<div class="sub err">${a.warnings.length} speed warning${a.warnings.length > 1 ? 's' : ''}</div>` : ''}</td>
         <td class="nowrap" style="text-align:right"><button class="btn sm" data-action="test-acc" data-id="${a.id}">Test</button>
           <button class="btn sm" data-action="test-send" data-id="${a.id}">Send test</button>
           <button class="btn sm" data-action="edit-acc" data-id="${a.id}">Edit</button>
@@ -796,51 +806,239 @@ actions['test-send'] = (el) => run(async () => {
   toast(`Test email sent to ${to}`);
 });
 
-function accountForm(a) {
+const SPEED_FIELDS = ['min_delay_sec', 'max_delay_sec', 'per_minute', 'daily_limit', 'warmup_start', 'warmup_increment', 'window_start', 'window_end'];
+const DAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+const guessImap = (smtp) => (smtp || '').replace(/^smtp(-mail)?\./i, 'imap.').replace(/^mail\./i, 'mail.');
+
+async function accountForm(a) {
   const isNew = !a.id;
+  const speeds = await GET('/pacing/presets');
+  const tz = a.timezone || Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
+  const caps = (() => { try { return JSON.parse(a.provider_caps || 'null') || speeds['outlook-safe'].provider_caps; } catch { return speeds['outlook-safe'].provider_caps; } })();
+  const sp = isNew ? { ...speeds['outlook-safe'], speed_preset: 'outlook-safe' } : a;
+  const days = String(sp.send_days ?? '1,2,3,4,5').split(',');
+  const sameLogin = isNew || !a.imap_user;
   modal(`<h2>${isNew ? 'Add' : 'Edit'} sending account</h2>
-    <form class="form" id="af">
-      ${isNew ? `<label>Provider<select id="preset"><option value="custom">Custom SMTP / IMAP</option><option value="gmail">Gmail / Google Workspace</option><option value="outlook">Outlook / Microsoft 365</option><option value="zoho">Zoho Mail</option></select></label>` : ''}
+    <form class="form" id="af" autocomplete="off">
+      ${isNew ? `<label>Provider<select id="preset"><option value="custom">Custom SMTP / IMAP</option><option value="outlook">Outlook / Microsoft 365</option><option value="gmail">Gmail / Google Workspace</option><option value="zoho">Zoho Mail</option></select></label>` : ''}
       <p class="small muted" id="preset-note"></p>
       <div class="row"><label>From name<input name="from_name" value="${esc(a.from_name || '')}" placeholder="Your Name"></label>
         <label>From email *<input name="from_email" type="email" required value="${esc(a.from_email || '')}"></label></div>
       <label>Reply-to (optional)<input name="reply_to" type="email" value="${esc(a.reply_to || '')}"></label>
-      <h3>SMTP (sending)</h3>
-      <div class="row"><label>Host *<input name="smtp_host" required value="${esc(a.smtp_host || '')}"></label><label>Port<input name="smtp_port" type="number" value="${esc(a.smtp_port || 587)}"></label>
+
+      <h3>SMTP: sending</h3>
+      <div class="row"><label>SMTP host *<input name="smtp_host" required value="${esc(a.smtp_host || '')}" placeholder="smtp.example.com"></label><label>Port<input name="smtp_port" type="number" value="${esc(a.smtp_port || 587)}"></label>
         <label class="check" style="align-self:end"><input type="checkbox" name="smtp_secure" ${a.smtp_secure ? 'checked' : ''}> SSL/TLS (port 465)</label></div>
-      <div class="row"><label>Username<input name="smtp_user" value="${esc(a.smtp_user || '')}" autocomplete="off"></label><label>Password<input name="smtp_pass" type="password" value="${esc(a.smtp_pass || '')}" autocomplete="new-password"></label></div>
-      <h3>IMAP (reply, auto-reply & bounce detection)</h3>
-      <div class="row"><label>Host<input name="imap_host" value="${esc(a.imap_host || '')}"></label><label>Port<input name="imap_port" type="number" value="${esc(a.imap_port || 993)}"></label>
+      <div class="row"><label>Username<input name="smtp_user" value="${esc(a.smtp_user || '')}" placeholder="usually the email address"></label><label>Password / app password<input name="smtp_pass" type="password" value="${esc(a.smtp_pass || '')}" autocomplete="new-password"></label></div>
+
+      <h3>IMAP: reading replies, auto-replies and bounces</h3>
+      <div class="row"><label>IMAP host<input name="imap_host" value="${esc(a.imap_host || '')}" placeholder="imap.example.com"></label><label>Port<input name="imap_port" type="number" value="${esc(a.imap_port || 993)}"></label>
         <label class="check" style="align-self:end"><input type="checkbox" name="imap_secure" ${a.imap_secure ?? 1 ? 'checked' : ''}> SSL/TLS</label></div>
-      <div class="row"><label>Username <span class="small">(blank = same as SMTP)</span><input name="imap_user" value="${esc(a.imap_user || '')}" autocomplete="off"></label>
-        <label>Password <span class="small">(blank = same as SMTP)</span><input name="imap_pass" type="password" value="${esc(a.imap_pass || '')}" autocomplete="new-password"></label></div>
-      <h3>Sending limits (protects your domain reputation)</h3>
-      <div class="row"><label>Emails per minute<input name="per_minute" type="number" min="1" value="${esc(a.per_minute || 10)}"></label>
-        <label>Emails per day<input name="daily_limit" type="number" min="1" value="${esc(a.daily_limit || 300)}"></label>
-        <label class="check" style="align-self:end"><input type="checkbox" name="active" ${a.active ?? 1 ? 'checked' : ''}> Active</label></div>
-      <label>Signature (appended to every email)<textarea name="signature" style="min-height:80px;font-family:inherit">${esc(a.signature || '')}</textarea></label>
+      <label class="check"><input type="checkbox" id="imap-same" ${sameLogin ? 'checked' : ''}> Same username and password as SMTP</label>
+      <div class="row ${sameLogin ? 'hidden' : ''}" id="imap-login"><label>IMAP username<input name="imap_user" value="${esc(a.imap_user || '')}"></label>
+        <label>IMAP password<input name="imap_pass" type="password" value="${esc(a.imap_pass || '')}" autocomplete="new-password"></label></div>
+      <div class="row"><label>Folder to watch<input name="imap_mailbox" value="${esc(a.imap_mailbox || 'INBOX')}"></label></div>
+      <div class="toolbar"><button type="button" class="btn" id="test-now">Test SMTP + IMAP now</button><span id="test-out" class="small"></span></div>
+
+      <h3>Sending speed: stay under Outlook's and Gmail's radar</h3>
+      <label>Preset<select name="speed_preset" id="speed-preset">${Object.entries(speeds).map(([k, v]) => `<option value="${k}" ${sp.speed_preset === k ? 'selected' : ''}>${esc(v.label)}</option>`).join('')}<option value="custom" ${!speeds[sp.speed_preset] ? 'selected' : ''}>Custom</option></select></label>
+      <div class="row">
+        <label>Random gap: min seconds<input name="min_delay_sec" type="number" min="0" value="${esc(sp.min_delay_sec)}"></label>
+        <label>max seconds<input name="max_delay_sec" type="number" min="0" value="${esc(sp.max_delay_sec)}"></label>
+        <label>Never more than / minute<input name="per_minute" type="number" min="1" value="${esc(sp.per_minute)}"></label>
+      </div>
+      <div class="row">
+        <label>Max to Microsoft inboxes / hour<input id="cap-ms" type="number" min="1" value="${esc(caps.microsoft)}"></label>
+        <label>Max to Google inboxes / hour<input id="cap-g" type="number" min="1" value="${esc(caps.google)}"></label>
+        <label>Max to others / hour<input id="cap-o" type="number" min="1" value="${esc(caps.other)}"></label>
+      </div>
+      <p class="small muted">Kokal looks up each recipient's MX record, so a company on Microsoft 365 counts as Outlook even with its own domain.</p>
+      <div class="row">
+        <label>Daily maximum<input name="daily_limit" type="number" min="1" value="${esc(sp.daily_limit)}"></label>
+        <label class="check" style="align-self:end"><input type="checkbox" name="warmup_enabled" ${Number(sp.warmup_enabled) ? 'checked' : ''}> Warm-up ramp</label>
+        <label>Start at / day<input name="warmup_start" type="number" min="1" value="${esc(sp.warmup_start)}"></label>
+        <label>Add per day<input name="warmup_increment" type="number" min="0" value="${esc(sp.warmup_increment)}"></label>
+      </div>
+      <div class="row">
+        <label>Send between<input name="window_start" type="time" value="${esc(sp.window_start || '08:00')}"></label>
+        <label>and<input name="window_end" type="time" value="${esc(sp.window_end || '17:30')}"></label>
+        <label>Time zone<input name="timezone" value="${esc(tz)}" list="tzs"></label>
+      </div>
+      <datalist id="tzs">${['UTC', 'Europe/London', 'Europe/Berlin', 'America/New_York', 'America/Chicago', 'America/Los_Angeles', 'Asia/Kolkata', 'Asia/Dubai', 'Asia/Singapore', 'Australia/Sydney'].map((z) => `<option value="${z}">`).join('')}</datalist>
+      <div class="chips" id="days">${DAYS.map((d, i) => `<label class="check chip" style="font-family:inherit"><input type="checkbox" value="${i}" ${days.includes(String(i)) ? 'checked' : ''}> ${d}</label>`).join('')}</div>
+      <div class="notice hidden" id="speed-warn"></div>
+      <p class="small" id="speed-est"></p>
+
+      <div class="row"><label class="check"><input type="checkbox" name="active" ${a.active ?? 1 ? 'checked' : ''}> Active</label></div>
+      <label>Signature (added to every email)<textarea name="signature" style="min-height:80px;font-family:inherit">${esc(a.signature || '')}</textarea></label>
       <div class="modal-actions"><button type="button" class="btn" data-action="close-modal">Cancel</button><button class="btn primary">Save</button></div>
     </form>`, (box) => {
     const f = $('#af', box);
-    $('#preset', box)?.addEventListener('change', (e) => {
-      const p = PRESETS[e.target.value];
-      for (const [k, v] of Object.entries(p)) { if (k === 'note') continue; const el = f.elements[k]; if (el.type === 'checkbox') el.checked = v; else el.value = v; }
-      $('#preset-note', box).textContent = p.note;
-    });
-    f.addEventListener('submit', (e) => run(async () => {
-      e.preventDefault();
+    const collect = () => {
       const fd = new FormData(f);
       const body = Object.fromEntries(fd);
-      for (const k of ['smtp_secure', 'imap_secure', 'active']) body[k] = fd.has(k);
+      for (const k of ['smtp_secure', 'imap_secure', 'active', 'warmup_enabled']) body[k] = fd.has(k);
       if (!body.smtp_user) body.smtp_user = body.from_email;
+      body.send_days = $$('#days input', box).filter((x) => x.checked).map((x) => x.value).join(',');
+      body.provider_caps = { microsoft: Number($('#cap-ms', box).value), google: Number($('#cap-g', box).value), other: Number($('#cap-o', box).value) };
+      if ($('#imap-same', box).checked) { body.imap_same_as_smtp = true; delete body.imap_user; delete body.imap_pass; }
+      if (a.id) body.id = a.id;
+      return body;
+    };
+    $('#preset', box)?.addEventListener('change', (e) => {
+      const p = PRESETS[e.target.value];
+      for (const [k, v] of Object.entries(p)) { if (k === 'note' || k === 'speed') continue; const el = f.elements[k]; if (el.type === 'checkbox') el.checked = v; else el.value = v; }
+      $('#preset-note', box).textContent = p.note;
+      if (p.speed) { $('#speed-preset', box).value = p.speed; applySpeed(p.speed); }
+    });
+    f.elements.smtp_host.addEventListener('change', () => { if (!f.elements.imap_host.value) f.elements.imap_host.value = guessImap(f.elements.smtp_host.value); });
+    $('#imap-same', box).addEventListener('change', (e) => $('#imap-login', box).classList.toggle('hidden', e.target.checked));
+    const applySpeed = (key) => {
+      const p = speeds[key];
+      if (!p) return;
+      for (const k of SPEED_FIELDS) if (f.elements[k]) f.elements[k].value = p[k];
+      f.elements.warmup_enabled.checked = !!p.warmup_enabled;
+      $('#cap-ms', box).value = p.provider_caps.microsoft; $('#cap-g', box).value = p.provider_caps.google; $('#cap-o', box).value = p.provider_caps.other;
+      $$('#days input', box).forEach((x) => { x.checked = p.send_days.split(',').includes(x.value); });
+      estimateSpeed();
+    };
+    $('#speed-preset', box).addEventListener('change', (e) => applySpeed(e.target.value));
+    let tm;
+    const estimateSpeed = () => { clearTimeout(tm); tm = setTimeout(() => run(async () => {
+      const acc = collect();
+      const r = await api('POST', '/pacing/simulate', { account: acc, count: 1000, mix: { microsoft: 0.45, google: 0.35, other: 0.2 } });
+      $('#speed-est', box).innerHTML = `At these settings a fresh mailbox sends <b>1,000 emails in about ${r.days} days</b> (first day ${r.perDay[0]?.n ?? 0}, peak day ${Math.max(0, ...r.perDay.map((d) => d.n))}). Add more accounts and use “Rotate” to go faster without raising any single mailbox's volume.`;
+      $('#speed-warn', box).classList.toggle('hidden', !r.warnings.length);
+      $('#speed-warn', box).innerHTML = r.warnings.map(esc).join('<br>');
+    }), 300); };
+    f.addEventListener('input', (e) => {
+      if (e.target.closest('#days') || SPEED_FIELDS.includes(e.target.name) || e.target.id?.startsWith('cap-') || e.target.name === 'warmup_enabled') {
+        if (e.target.name !== 'speed_preset') $('#speed-preset', box).value = 'custom';
+        estimateSpeed();
+      }
+    });
+    estimateSpeed();
+    $('#test-now', box).addEventListener('click', () => run(async () => {
+      const out = $('#test-out', box);
+      out.textContent = 'Connecting…'; out.className = 'small muted';
+      try {
+        const r = await api('POST', '/accounts/test', collect());
+        out.className = 'small';
+        out.innerHTML = `SMTP: <span class="${r.smtp === 'ok' ? 'ok' : 'err'}">${esc(r.smtp)}</span> · IMAP: <span class="${r.imap === 'ok' ? 'ok' : 'err'}">${esc(r.imap)}${r.imap === 'ok' ? ` (${r.imap_messages} messages in folder)` : ''}</span>`;
+      } catch (e) { out.className = 'small err'; out.textContent = e.message; }
+    }));
+    f.addEventListener('submit', (e) => run(async () => {
+      e.preventDefault();
+      const body = collect();
       const saved = isNew ? await api('POST', '/accounts', body) : await api('PUT', `/accounts/${a.id}`, body);
       closeModal(); cache.accounts = null;
-      toast('Account saved — testing connection…');
+      toast('Account saved. Testing the connection…');
       const r = await api('POST', `/accounts/${saved.id}/test`);
       toast(`SMTP: ${r.smtp}${r.imap ? ` · IMAP: ${r.imap}` : ''}`, r.smtp !== 'ok');
       route();
     }));
   });
 }
+
+// ------------------------------------------------------------------ domains
+const STATUS_TEXT = { ok: 'Found', missing: 'Missing', different: 'Wrong value' };
+async function renderDomains() {
+  const [s, list] = await Promise.all([GET('/settings'), GET('/domains')]);
+  view.innerHTML = `<div class="head"><h1>Sending domains</h1><span class="muted">keep cold email off your main domain</span></div>
+    <div class="grid g3">
+      <div class="card"><h2>Your main domain</h2>
+        <p class="small muted">Your everyday email (invoices, customers, your team) lives on the main domain. If cold outreach from it gets
+        marked as spam, that email starts landing in junk too. Send outreach from <b>subdomains</b> (hello.${esc(s.primary_domain || 'acme.com')}, which has its own SPF, DKIM and reputation)
+        or <b>lookalike domains</b> (get${esc((s.primary_domain || 'acme.com').split('.')[0])}.com, which isolates reputation completely and is safest for high volume).</p>
+        <form class="form" id="pf"><div class="row">
+          <label>Main domain<input name="primary_domain" value="${esc(s.primary_domain)}" placeholder="acme.com"></label>
+          <label class="check" style="align-self:end"><input type="checkbox" name="protect_primary_domain" ${s.protect_primary_domain === '1' ? 'checked' : ''}> Never send outreach from main-domain mailboxes</label></div>
+          <div class="row"><label>Cloudflare API token (optional, to create DNS records for you)<input name="cloudflare_api_token" type="password" value="${esc(s.cloudflare_api_token)}" placeholder="Zone → DNS → Edit permission"></label>
+          <label>Pause a mailbox when bounces exceed<select name="bounce_pause_rate">${['0.03', '0.05', '0.08', '0.12'].map((v) => `<option value="${v}" ${s.bounce_pause_rate === v ? 'selected' : ''}>${Number(v) * 100}% of last 50</option>`).join('')}</select></label></div>
+          <div><button class="btn primary">Save</button> <button type="button" class="btn" id="suggest">Suggest sending domains</button></div></form>
+        <div id="sugg"></div>
+      </div>
+      <div class="card"><h2>Add a sending domain</h2>
+        <form class="form" id="nf">
+          <label>Domain<input name="domain" id="nd" required placeholder="hello.acme.com"></label>
+          <label>Mailboxes on it are hosted by<select name="provider"><option value="microsoft">Microsoft 365 / Outlook</option><option value="google">Google Workspace</option><option value="custom">Other SMTP (Kokal signs DKIM)</option></select></label>
+          <label>Extra SPF sources (other SMTP only)<input name="spf_extra" placeholder="include:mailgun.org ip4:203.0.113.5"></label>
+          <button class="btn primary">Create DNS plan</button>
+        </form>
+        <p class="small muted">After creating it, add a mailbox on that domain with your provider (an alias won't do: it needs its own login), then add it under Settings → Sending accounts.</p>
+      </div>
+    </div>
+    <div id="dlist">${list.map(domainCard).join('') || '<div class="card empty">No sending domains yet. Click “Suggest sending domains” to start.</div>'}</div>`;
+  $('#pf').addEventListener('submit', (e) => run(async () => {
+    e.preventDefault();
+    const fd = new FormData(e.target);
+    const b = Object.fromEntries(fd);
+    b.protect_primary_domain = fd.has('protect_primary_domain') ? '1' : '0';
+    await api('PUT', '/settings', b); toast('Saved');
+  }));
+  $('#suggest').addEventListener('click', () => run(async () => {
+    const d = new FormData($('#pf')).get('primary_domain');
+    $('#sugg').innerHTML = '<p class="muted small">Checking which lookalike domains are still free…</p>';
+    const r = await GET(`/domains/suggest?domain=${encodeURIComponent(d)}`);
+    const item = (x) => `<div class="sugg"><button type="button" class="link" data-action="pick-domain" data-d="${esc(x.domain)}">${esc(x.domain)}</button>
+      <span class="small muted">${x.availability ? esc(x.availability) : 'subdomain'}</span></div>`;
+    $('#sugg').innerHTML = `<div class="grid g2" style="margin-top:14px"><div><h3>Subdomains (free)</h3>${r.subdomains.map(item).join('')}</div>
+      <div><h3>Lookalike domains (register first)</h3>${r.lookalikes.map(item).join('')}</div></div>
+      <p class="small muted">Words like “outreach”, “sales” or “promo” are left out on purpose: spam filters score them. Use 2–3 domains with 2–3 mailboxes each and rotate.</p>`;
+  }));
+  $('#nf').addEventListener('submit', (e) => run(async () => {
+    e.preventDefault();
+    const b = Object.fromEntries(new FormData(e.target));
+    await api('POST', '/domains', b); toast('Domain added. Now add its DNS records.'); route();
+  }));
+}
+actions['pick-domain'] = (el) => { $('#nd').value = el.dataset.d; $('#nd').focus(); };
+
+function healthBadge(h) {
+  if (h == null) return '<span class="badge">not checked</span>';
+  const cls = h >= 80 ? 'b-replied' : h >= 55 ? 'b-auto_reply' : 'b-bounced';
+  return `<span class="badge ${cls}">Health ${h}/100</span>`;
+}
+
+function domainCard(d) {
+  const chk = Object.fromEntries((d.last_check?.checks || []).map((c) => [`${c.type}:${c.name}`, c]));
+  return `<div class="card" id="dom-${d.id}"><div class="head"><h2 style="margin:0">${esc(d.domain)}</h2>${healthBadge(d.health)}
+      <span class="badge">${esc(d.kind)}</span><span class="muted small">${esc({ google: 'Google Workspace', microsoft: 'Microsoft 365', custom: 'Other SMTP' }[d.mail_provider])}</span><div class="spacer"></div>
+      <button class="btn sm" data-action="check-domain" data-id="${d.id}">Check DNS now</button>
+      <button class="btn sm" data-action="cf-domain" data-id="${d.id}">Create in Cloudflare</button>
+      <button class="btn sm danger" data-action="del-domain" data-id="${d.id}">Remove</button></div>
+    ${d.mail_provider === 'microsoft' ? `<div class="toolbar small">Microsoft tenant name (contoso in contoso.onmicrosoft.com): <input value="${esc(d.ms_tenant || '')}" data-tenant="${d.id}" placeholder="contoso" style="width:160px"></div>` : ''}
+    <div class="table-wrap"><table><thead><tr><th>Type</th><th>Host / name</th><th>Value</th><th>Status</th><th></th></tr></thead><tbody>
+      ${d.records.map((r) => { const c = chk[`${r.type}:${r.name}`]; return `<tr><td>${r.type}</td><td class="small"><code>${esc(r.name)}</code><div class="sub">${esc(r.purpose)}</div></td>
+        <td class="small" style="max-width:420px"><code style="overflow-wrap:anywhere">${r.priority != null ? `${r.priority} ` : ''}${esc(r.value)}</code></td>
+        <td>${c ? `<span class="badge ${c.status === 'ok' ? 'b-replied' : 'b-bounced'}">${STATUS_TEXT[c.status]}</span>${c.status !== 'ok' && c.found?.length ? `<div class="sub">now: ${esc(c.found.join(' | ').slice(0, 120))}</div>` : ''}` : '<span class="muted small">—</span>'}${r.required ? '' : '<div class="sub">optional</div>'}</td>
+        <td><button class="btn sm" data-action="copy" data-v="${esc(r.value)}">Copy</button></td></tr>`; }).join('')}
+    </tbody></table></div>
+    ${d.last_check ? `<div style="margin-top:10px">${d.last_check.notes.map((n) => `<div class="small">• ${esc(n)}</div>`).join('') || '<div class="small ok">All checks passed.</div>'}
+      <div class="small muted">Checked ${fmtDate(d.last_check.checked_at)} · blocklists: ${d.last_check.blacklisted.length ? `<span class="err">${esc(d.last_check.blacklisted.join(', '))}</span>` : 'clean'}</div></div>` : ''}
+    <div class="small" style="margin-top:8px">Mailboxes: ${d.accounts.map((a) => `${esc(a.from_email)}${a.paused_until ? ' <span class="badge b-bounced">paused</span>' : ''}`).join(', ') || '<span class="muted">none yet. Add one under Settings.</span>'}
+     · Sent ${d.stats.sent} · bounced ${d.stats.bounced} · replies ${d.stats.replied}</div>
+  </div>`;
+}
+actions['check-domain'] = (el) => run(async () => {
+  el.disabled = true; el.textContent = 'Checking…';
+  const d = await api('POST', `/domains/${el.dataset.id}/check`);
+  $(`#dom-${d.id}`).outerHTML = domainCard(d);
+});
+actions['cf-domain'] = (el) => run(async () => {
+  el.disabled = true; el.textContent = 'Creating…';
+  try {
+    const r = await api('POST', `/domains/${el.dataset.id}/cloudflare`);
+    modal(`<h2>Cloudflare</h2>${r.map((x) => `<div class="small"><code>${esc(x.name)}</code>: ${esc(x.result)}</div>`).join('')}
+      <p class="small muted">DNS changes usually show up within a few minutes. Then click “Check DNS now”.</p><div class="modal-actions"><button class="btn" data-action="close-modal">Close</button></div>`);
+  } finally { el.disabled = false; el.textContent = 'Create in Cloudflare'; }
+});
+actions['del-domain'] = (el) => run(async () => { if (confirm('Remove this domain plan? (DNS records are not touched)')) { await api('DELETE', `/domains/${el.dataset.id}`); route(); } });
+actions.copy = (el) => run(async () => { await navigator.clipboard.writeText(el.dataset.v); toast('Copied'); });
+document.addEventListener('change', (e) => {
+  const id = e.target.dataset?.tenant;
+  if (id) run(async () => { const d = await api('PATCH', `/domains/${id}`, { ms_tenant: e.target.value.trim() }); $(`#dom-${d.id}`).outerHTML = domainCard(d); });
+});
+actions['resume-acc'] = (el) => run(async () => { await api('POST', `/accounts/${el.dataset.id}/resume`); toast('Account resumed'); route(); });
 
 boot();

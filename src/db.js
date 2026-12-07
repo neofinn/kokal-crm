@@ -155,6 +155,55 @@ CREATE TABLE IF NOT EXISTS settings (
 );
 `);
 
+
+// ---- additive migrations (safe to run on every start)
+function addColumn(table, col, def) {
+  const cols = db.prepare(`PRAGMA table_info(${table})`).all().map((c) => c.name);
+  if (!cols.includes(col)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${col} ${def}`);
+}
+// Sending speed / anti-throttling
+addColumn('mail_accounts', 'min_delay_sec', 'INTEGER NOT NULL DEFAULT 60');
+addColumn('mail_accounts', 'max_delay_sec', 'INTEGER NOT NULL DEFAULT 180');
+addColumn('mail_accounts', 'window_start', "TEXT NOT NULL DEFAULT '08:00'");
+addColumn('mail_accounts', 'window_end', "TEXT NOT NULL DEFAULT '18:00'");
+addColumn('mail_accounts', 'send_days', "TEXT NOT NULL DEFAULT '1,2,3,4,5'");
+addColumn('mail_accounts', 'timezone', "TEXT NOT NULL DEFAULT 'UTC'");
+addColumn('mail_accounts', 'warmup_enabled', 'INTEGER NOT NULL DEFAULT 1');
+addColumn('mail_accounts', 'warmup_start', 'INTEGER NOT NULL DEFAULT 15');
+addColumn('mail_accounts', 'warmup_increment', 'INTEGER NOT NULL DEFAULT 5');
+addColumn('mail_accounts', 'warmup_started_at', 'TEXT');
+addColumn('mail_accounts', 'provider_caps', `TEXT NOT NULL DEFAULT '{"microsoft":15,"google":25,"other":40}'`);
+addColumn('mail_accounts', 'speed_preset', "TEXT NOT NULL DEFAULT 'outlook-safe'");
+addColumn('mail_accounts', 'paused_until', 'TEXT');
+addColumn('mail_accounts', 'pause_reason', 'TEXT');
+addColumn('messages', 'provider', 'TEXT');
+db.exec(`
+CREATE INDEX IF NOT EXISTS idx_messages_account_sent ON messages(account_id, sent_at);
+CREATE TABLE IF NOT EXISTS mx_cache (
+  domain TEXT PRIMARY KEY,
+  provider TEXT NOT NULL,
+  mx TEXT,
+  checked_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE TABLE IF NOT EXISTS sending_domains (
+  id INTEGER PRIMARY KEY,
+  domain TEXT NOT NULL UNIQUE COLLATE NOCASE,
+  parent_domain TEXT,
+  kind TEXT NOT NULL DEFAULT 'subdomain',      -- subdomain | lookalike | primary
+  mail_provider TEXT NOT NULL DEFAULT 'custom', -- google | microsoft | custom
+  dkim_selector TEXT,
+  dkim_public TEXT,
+  dkim_private TEXT,                            -- encrypted
+  spf_extra TEXT,                               -- extra include:/ip4: mechanisms for custom SMTP
+  tracking_host TEXT,
+  last_check TEXT,                              -- JSON results of the last DNS check
+  health INTEGER,
+  checked_at TEXT,
+  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+`);
+addColumn('sending_domains', 'ms_tenant', 'TEXT');
+
 export const all = (sql, ...p) => db.prepare(sql).all(...p);
 export const get = (sql, ...p) => db.prepare(sql).get(...p);
 export const run = (sql, ...p) => db.prepare(sql).run(...p);
@@ -189,6 +238,10 @@ const DEFAULT_SETTINGS = {
   return_template_id: '',          // template used when contact returns (defaults to original)
   company_name: '',
   physical_address: '',
+  primary_domain: '',              // your main business domain, e.g. acme.com
+  protect_primary_domain: '1',     // never send bulk outreach from accounts on the primary domain
+  cloudflare_api_token: '',        // optional: lets the domain wizard create DNS records for you
+  bounce_pause_rate: '0.08',       // auto-pause an account when >8% of its last 50 emails bounced
 };
 
 export function getSettings() {

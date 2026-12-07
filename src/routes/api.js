@@ -6,8 +6,12 @@ import { encrypt, decrypt, token } from '../crypto.js';
 import { parseSpreadsheet } from '../import/parse.js';
 import { detectMapping, FIELDS } from '../import/columns.js';
 import { importRows, upsertContact, mapRow } from '../import/importer.js';
-import { enqueue, processQueue } from '../mail/queue.js';
-import { verifyAccount, transportFor } from '../mail/sender.js';
+import nodemailer from 'nodemailer';
+import { enqueue, processQueue, resetPacing, estimate, outreachAccounts } from '../mail/queue.js';
+import { SPEED_PRESETS, simulate, speedWarnings, dailyAllowance } from '../mail/pacing.js';
+import { createDomain, getDomain, listDomains, checkDomain, availability, pushToCloudflare } from '../domains/domains.js';
+import { suggestSubdomains, suggestLookalikes, normaliseDomain } from '../domains/plan.js';
+import { transportFor } from '../mail/sender.js';
 import { renderEmail } from '../mail/render.js';
 import { pollAccount, pollAll } from '../mail/inbox.js';
 import { applyLabel, markContactStatus, sweep, LABELS } from '../mail/lifecycle.js';
@@ -249,7 +253,7 @@ api.post('/import/commit', (req, res) => {
   if (int(b.send_template_id)) {
     const ids = b.send_to === 'all' ? result.contact_ids : result.new_contact_ids;
     try {
-      result.send = ids.length ? enqueue({ contactIds: ids, templateId: int(b.send_template_id), accountId: int(b.account_id), listId: result.list_id })
+      result.send = ids.length ? enqueue({ contactIds: ids, templateId: int(b.send_template_id), accountId: b.account_id === 'rotate' ? 'rotate' : int(b.account_id), listId: result.list_id })
         : { queued: 0, skipped: [] };
     } catch (e) { result.send = { error: e.message }; }
   }
@@ -291,20 +295,60 @@ api.post('/templates/preview', (req, res) => {
 
 // ---------------------------------------------------------------- mail accounts
 const ACCOUNT_COLS = ['name', 'from_name', 'from_email', 'reply_to', 'smtp_host', 'smtp_port', 'smtp_secure', 'smtp_user',
-  'imap_host', 'imap_port', 'imap_secure', 'imap_user', 'imap_mailbox', 'per_minute', 'daily_limit', 'signature', 'active'];
-const publicAccount = (a) => a && ({ ...a, smtp_pass: a.smtp_pass ? '••••••••' : '', imap_pass: a.imap_pass ? '••••••••' : '' });
+  'imap_host', 'imap_port', 'imap_secure', 'imap_user', 'imap_mailbox', 'per_minute', 'daily_limit', 'signature', 'active',
+  'min_delay_sec', 'max_delay_sec', 'window_start', 'window_end', 'send_days', 'timezone', 'warmup_enabled', 'warmup_start',
+  'warmup_increment', 'provider_caps', 'speed_preset'];
+const INT_COLS = ['smtp_port', 'imap_port', 'per_minute', 'daily_limit', 'min_delay_sec', 'max_delay_sec', 'warmup_start', 'warmup_increment'];
+const BOOL_COLS = ['smtp_secure', 'imap_secure', 'active', 'warmup_enabled'];
+const MASK = '••••••••';
+const publicAccount = (a) => a && ({ ...a, smtp_pass: a.smtp_pass ? MASK : '', imap_pass: a.imap_pass ? MASK : '',
+  paused: !!(a.paused_until && new Date(`${a.paused_until.replace(' ', 'T')}Z`) > new Date()),
+  allowance_today: dailyAllowance(a), warnings: speedWarnings(a) });
 
 function accountValues(b) {
   const vals = {};
-  for (const k of ACCOUNT_COLS) if (k in b) vals[k] = ['smtp_port', 'imap_port', 'per_minute', 'daily_limit'].includes(k) ? int(b[k]) : ['smtp_secure', 'imap_secure', 'active'].includes(k) ? (b[k] ? 1 : 0) : (b[k] || null);
-  if (b.smtp_pass && b.smtp_pass !== '••••••••') vals.smtp_pass = encrypt(b.smtp_pass);
-  if (b.imap_pass && b.imap_pass !== '••••••••') vals.imap_pass = encrypt(b.imap_pass);
+  for (const k of ACCOUNT_COLS) {
+    if (!(k in b)) continue;
+    if (INT_COLS.includes(k)) vals[k] = int(b[k], 0);
+    else if (BOOL_COLS.includes(k)) vals[k] = b[k] && b[k] !== '0' && b[k] !== 'false' ? 1 : 0;
+    else if (k === 'provider_caps') vals[k] = JSON.stringify(typeof b[k] === 'string' ? JSON.parse(b[k] || '{}') : b[k]);
+    else vals[k] = b[k] === '' || b[k] == null ? null : String(b[k]);
+  }
+  for (const k of ['window_start', 'window_end', 'send_days', 'timezone']) if (k in vals && vals[k] == null) delete vals[k];
+  if (b.smtp_pass && b.smtp_pass !== MASK) vals.smtp_pass = encrypt(b.smtp_pass);
+  if (b.imap_pass && b.imap_pass !== MASK) vals.imap_pass = encrypt(b.imap_pass);
+  if (b.imap_same_as_smtp) { vals.imap_user = null; vals.imap_pass = null; }
   return vals;
+}
+
+/** SMTP + IMAP connection test on a stored or not-yet-saved account. */
+async function testConnection(a) {
+  const out = { smtp: null, imap: null };
+  const t = nodemailer.createTransport({ host: a.smtp_host, port: Number(a.smtp_port), secure: !!a.smtp_secure, connectionTimeout: 15000, greetingTimeout: 10000,
+    auth: a.smtp_user ? { user: a.smtp_user, pass: decrypt(a.smtp_pass) } : undefined,
+    tls: process.env.SMTP_ALLOW_SELF_SIGNED === '1' ? { rejectUnauthorized: false } : undefined });
+  try { await t.verify(); out.smtp = 'ok'; } catch (e) { out.smtp = e.response || e.message; } finally { t.close(); }
+  if (a.imap_host) {
+    const client = new ImapFlow({ host: a.imap_host, port: Number(a.imap_port) || 993, secure: !!a.imap_secure, logger: false,
+      auth: { user: a.imap_user || a.smtp_user, pass: decrypt(a.imap_pass || a.smtp_pass) } });
+    client.on('error', () => {});
+    try {
+      await client.connect();
+      const box = await client.mailboxOpen(a.imap_mailbox || 'INBOX', { readOnly: true });
+      out.imap = 'ok';
+      out.imap_messages = box.exists;
+    } catch (e) { out.imap = e.responseText || e.message; }
+    try { await client.logout(); } catch { /* ignore */ }
+  } else out.imap = 'not configured (reply / bounce detection disabled)';
+  return out;
 }
 
 api.get('/accounts', (req, res) => res.json(all('SELECT * FROM mail_accounts ORDER BY id').map(publicAccount)));
 api.post('/accounts', (req, res) => {
-  const v = accountValues(req.body || {});
+  const b = req.body || {};
+  const preset = SPEED_PRESETS[b.speed_preset || 'outlook-safe'];
+  const v = accountValues({ ...(preset ? { ...preset, provider_caps: preset.provider_caps } : {}), ...b });
+  delete v.label;
   if (!v.from_email || !v.smtp_host) return res.status(400).json({ error: 'From email and SMTP host are required' });
   v.name ||= v.from_email;
   const keys = Object.keys(v);
@@ -315,6 +359,7 @@ api.put('/accounts/:id', (req, res) => {
   const v = accountValues(req.body || {});
   const keys = Object.keys(v);
   if (keys.length) run(`UPDATE mail_accounts SET ${keys.map((k) => `${k} = ?`).join(', ')} WHERE id = ?`, ...keys.map((k) => v[k]), int(req.params.id));
+  resetPacing();
   res.json(publicAccount(get('SELECT * FROM mail_accounts WHERE id = ?', int(req.params.id))));
 });
 api.delete('/accounts/:id', (req, res) => {
@@ -324,16 +369,32 @@ api.delete('/accounts/:id', (req, res) => {
 api.post('/accounts/:id/test', wrap(async (req, res) => {
   const a = get('SELECT * FROM mail_accounts WHERE id = ?', int(req.params.id));
   if (!a) return res.status(404).json({ error: 'Not found' });
-  const out = { smtp: null, imap: null };
-  try { await verifyAccount(a); out.smtp = 'ok'; } catch (e) { out.smtp = e.message; }
-  if (a.imap_host) {
-    const client = new ImapFlow({ host: a.imap_host, port: a.imap_port || 993, secure: !!a.imap_secure, logger: false,
-      auth: { user: a.imap_user || a.smtp_user, pass: decrypt(a.imap_pass || a.smtp_pass) } });
-    try { await client.connect(); await client.mailboxOpen(a.imap_mailbox || 'INBOX', { readOnly: true }); out.imap = 'ok'; } catch (e) { out.imap = e.responseText || e.message; }
-    try { await client.logout(); } catch { /* ignore */ }
-  } else out.imap = 'not configured (reply / bounce detection disabled)';
-  res.json(out);
+  res.json(await testConnection(a));
 }));
+// Test from the form before saving (passwords not yet stored; masked ones fall back to the saved account).
+api.post('/accounts/test', wrap(async (req, res) => {
+  const b = req.body || {};
+  const saved = int(b.id) ? get('SELECT * FROM mail_accounts WHERE id = ?', int(b.id)) : {};
+  const v = accountValues(b);
+  const a = { ...saved, ...v };
+  if (!a.smtp_host) return res.status(400).json({ error: 'Enter the SMTP host first' });
+  if (!a.smtp_user) a.smtp_user = a.from_email;
+  res.json(await testConnection(a));
+}));
+api.post('/accounts/:id/resume', (req, res) => {
+  run('UPDATE mail_accounts SET paused_until = NULL, pause_reason = NULL WHERE id = ?', int(req.params.id));
+  resetPacing();
+  res.json({ ok: true });
+});
+
+// ---------------------------------------------------------------- sending speed
+api.get('/pacing/presets', (req, res) => res.json(SPEED_PRESETS));
+api.post('/pacing/simulate', (req, res) => {
+  const b = req.body || {};
+  const r = simulate(b.account || SPEED_PRESETS['outlook-safe'], { count: Math.min(20000, int(b.count, 500)), mix: b.mix, alreadySentDays: int(b.already_sent_days, 0) });
+  res.json({ finish: r.finish, days: r.days, perDay: r.perDay, unsent: r.unsent, warnings: speedWarnings(b.account || {}) });
+});
+
 api.post('/accounts/:id/send-test', wrap(async (req, res) => {
   const a = get('SELECT * FROM mail_accounts WHERE id = ?', int(req.params.id));
   const to = req.body?.to;
@@ -361,14 +422,20 @@ api.post('/send', wrap(async (req, res) => {
   if (!ids.length) return res.status(400).json({ error: 'No contacts selected' });
   try {
     const r = enqueue({
-      contactIds: ids, templateId: int(b.template_id), accountId: int(b.account_id), campaignName: b.campaign_name,
+      contactIds: ids, templateId: int(b.template_id), accountId: b.account_id === 'rotate' ? 'rotate' : int(b.account_id), campaignName: b.campaign_name,
       listId: int(b.filter?.list_id), allowRepeat: !!b.allow_repeat,
       scheduledAt: b.scheduled_at ? new Date(b.scheduled_at).toISOString().replace('T', ' ').slice(0, 19) : null,
     });
     processQueue().catch(() => {});
-    res.json(r);
+    const ids2 = b.account_id === 'rotate' ? outreachAccounts().map((x) => x.id) : [int(b.account_id) || outreachAccounts()[0]?.id];
+    res.json({ ...r, estimate: estimate(r.queued, ids2) });
   } catch (e) { res.status(400).json({ error: e.message }); }
 }));
+
+api.get('/send/estimate', (req, res) => {
+  const ids = req.query.account_id === 'rotate' ? outreachAccounts().map((x) => x.id) : [int(req.query.account_id) || outreachAccounts()[0]?.id].filter(Boolean);
+  res.json({ estimate: estimate(int(req.query.count, 0), ids), accounts: ids.length });
+});
 
 api.get('/campaigns', (req, res) => {
   res.json(all(`SELECT ca.*, t.name template_name, a.from_email,
@@ -438,8 +505,42 @@ api.delete('/suppressions/:email', (req, res) => {
   res.json({ ok: true });
 });
 
-api.get('/settings', (req, res) => res.json(getSettings()));
-api.put('/settings', (req, res) => res.json(setSettings(req.body || {})));
+const publicSettings = (st) => ({ ...st, cloudflare_api_token: st.cloudflare_api_token ? MASK : '' });
+api.get('/settings', (req, res) => res.json(publicSettings(getSettings())));
+api.put('/settings', (req, res) => {
+  const b = { ...(req.body || {}) };
+  if (b.cloudflare_api_token === MASK) delete b.cloudflare_api_token;
+  if ('primary_domain' in b) b.primary_domain = normaliseDomain(b.primary_domain);
+  res.json(publicSettings(setSettings(b)));
+});
+
+// ---------------------------------------------------------------- sending domains
+api.get('/domains', (req, res) => res.json(listDomains()));
+api.get('/domains/suggest', wrap(async (req, res) => {
+  const main = normaliseDomain(req.query.domain || getSettings().primary_domain);
+  if (!main) return res.status(400).json({ error: 'Enter your main domain first' });
+  const existing = listDomains().map((d) => d.domain);
+  const look = suggestLookalikes(main).slice(0, 8);
+  await Promise.all(look.map(async (l) => { l.availability = await availability(l.domain); }));
+  res.json({ main, subdomains: suggestSubdomains(main, existing).slice(0, 6), lookalikes: look });
+}));
+api.post('/domains', (req, res) => {
+  const b = req.body || {};
+  try {
+    res.json(createDomain({ domain: b.domain, provider: b.provider, parent: b.parent || getSettings().primary_domain, spfExtra: b.spf_extra }));
+  } catch (e) { res.status(400).json({ error: e.message }); }
+});
+api.patch('/domains/:id', (req, res) => {
+  const b = req.body || {};
+  for (const k of ['mail_provider', 'spf_extra', 'ms_tenant']) if (k in b) run(`UPDATE sending_domains SET ${k} = ? WHERE id = ?`, b[k] || null, int(req.params.id));
+  resetPacing();
+  res.json(getDomain(int(req.params.id)));
+});
+api.delete('/domains/:id', (req, res) => { run('DELETE FROM sending_domains WHERE id = ?', int(req.params.id)); res.json({ ok: true }); });
+api.post('/domains/:id/check', wrap(async (req, res) => res.json(await checkDomain(int(req.params.id)))));
+api.post('/domains/:id/cloudflare', wrap(async (req, res) => {
+  try { res.json(await pushToCloudflare(int(req.params.id), getSettings().cloudflare_api_token)); } catch (e) { res.status(400).json({ error: e.message }); }
+}));
 api.post('/maintenance/sweep', (req, res) => res.json(sweep()));
 
 api.use((err, req, res, next) => {

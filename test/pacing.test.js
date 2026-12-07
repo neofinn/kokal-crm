@@ -1,0 +1,173 @@
+import { test, before, after } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { SMTPServer } from 'smtp-server';
+import {
+  throttleSignal, inSendWindow, dailyAllowance, nextDelayMs, simulate, providerFromMx, speedWarnings, SPEED_PRESETS,
+} from '../src/mail/pacing.js';
+import { suggestSubdomains, suggestLookalikes, buildRecords, recordStatus, healthScore } from '../src/domains/plan.js';
+
+const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'kokal-pacing-'));
+process.env.DATA_DIR = dir;
+process.env.DB_PATH = path.join(dir, 't.sqlite');
+process.env.DISABLE_WORKERS = '1';
+process.env.KOKAL_NO_DNS = '1';
+
+// ---------------------------------------------------------------- pure rules
+test('recognises Outlook / Gmail throttles and blocks', () => {
+  assert.equal(throttleSignal(451, '451 4.7.500 Server busy. Please try again later from [1.2.3.4]').pauseMinutes, 45);
+  assert.equal(throttleSignal(550, '550 5.7.1 Unfortunately, messages from [1.2.3.4] weren\'t sent. (S3150)').pauseMinutes, 1440);
+  assert.equal(throttleSignal(550, '550 5.7.708 Service unavailable. Access denied, traffic not accepted from this IP').pauseMinutes, 1440);
+  assert.equal(throttleSignal(550, '550 5.4.5 Daily user sending quota exceeded').pauseMinutes, 720);
+  assert.equal(throttleSignal(421, '421 4.7.0 Try again later, closing connection').pauseMinutes, 45);
+  assert.equal(throttleSignal(550, '550 5.1.1 The email account that you tried to reach does not exist'), null);
+});
+
+test('send window respects days, hours and time zone', () => {
+  const a = { send_days: '1,2,3,4,5', window_start: '08:00', window_end: '17:00', timezone: 'America/New_York' };
+  assert.equal(inSendWindow(a, new Date('2026-12-07T14:00:00Z')), true);   // Mon 09:00 NY
+  assert.equal(inSendWindow(a, new Date('2026-12-07T23:30:00Z')), false);  // Mon 18:30 NY
+  assert.equal(inSendWindow(a, new Date('2026-12-06T15:00:00Z')), false);  // Sunday
+});
+
+test('warm-up ramps the daily allowance', () => {
+  const a = { daily_limit: 120, warmup_enabled: 1, warmup_start: 10, warmup_increment: 5, warmup_started_at: '2026-12-01 00:00:00' };
+  assert.equal(dailyAllowance(a, new Date('2026-12-01T12:00:00Z')), 10);
+  assert.equal(dailyAllowance(a, new Date('2026-12-05T12:00:00Z')), 30);
+  assert.equal(dailyAllowance(a, new Date('2027-03-01T12:00:00Z')), 120);
+  assert.equal(dailyAllowance({ ...a, warmup_enabled: 0 }), 120);
+});
+
+test('random gaps stay inside min/max and never beat per_minute', () => {
+  const a = { min_delay_sec: 90, max_delay_sec: 240, per_minute: 1 };
+  for (let i = 0; i < 200; i++) { const d = nextDelayMs(a); assert.ok(d >= 90000 && d <= 240000); }
+  assert.equal(nextDelayMs({ min_delay_sec: 0, max_delay_sec: 0, per_minute: 2 }), 30000);
+});
+
+test('simulation honours hourly provider caps and daily allowance', () => {
+  const acc = { ...SPEED_PRESETS['outlook-safe'], timezone: 'UTC' };
+  const r = simulate(acc, { count: 300, mix: { microsoft: 1 }, start: new Date('2026-12-07T08:00:00Z'), alreadySentDays: 30 });
+  assert.equal(r.unsent, 0);
+  // never more than 12 to Microsoft in any rolling hour
+  for (let i = 0; i < r.sends.length; i++) {
+    const inHour = r.sends.filter((x) => x.t > r.sends[i].t - 3600e3 && x.t <= r.sends[i].t).length;
+    assert.ok(inHour <= 12, `hour window had ${inHour}`);
+  }
+  assert.ok(r.perDay.every((d) => d.n <= 120));
+  assert.ok(r.days >= 3);
+});
+
+test('provider detection and warnings', () => {
+  assert.equal(providerFromMx(['acme-com.mail.protection.outlook.com']), 'microsoft');
+  assert.equal(providerFromMx(['aspmx.l.google.com']), 'google');
+  assert.equal(providerFromMx(['mx1.example.net']), 'other');
+  assert.ok(speedWarnings({ min_delay_sec: 5, max_delay_sec: 8, daily_limit: 800, warmup_enabled: 0, provider_caps: '{"microsoft":100}' }).length >= 4);
+  assert.deepEqual(speedWarnings({ ...SPEED_PRESETS['outlook-safe'], speed_preset: 'outlook-safe' }), []);
+});
+
+test('domain planner', () => {
+  const subs = suggestSubdomains('https://www.acme.com/');
+  assert.ok(subs.every((s) => s.domain.endsWith('.acme.com')));
+  assert.ok(!subs.some((s) => /outreach|sales/.test(s.domain)));
+  const looks = suggestLookalikes('acme.co.uk');
+  assert.ok(looks.some((l) => l.domain === 'getacme.co.uk'));
+  const recs = buildRecords('hello.acme.com', { provider: 'microsoft', msTenant: 'acme', reportEmail: 'dmarc@acme.com' });
+  assert.equal(recs.find((r) => r.type === 'MX').value, 'hello-acme-com.mail.protection.outlook.com');
+  assert.match(recs[0].value, /^v=spf1 include:spf\.protection\.outlook\.com ~all$/);
+  const spf = recs[0];
+  assert.equal(recordStatus(spf, ['v=spf1 include:spf.protection.outlook.com -all']), 'ok');
+  assert.equal(recordStatus(spf, ['v=spf1 include:_spf.google.com ~all']), 'different');
+  assert.equal(recordStatus(spf, ['v=spf1 a ~all', 'v=spf1 mx ~all']), 'different'); // two SPF records = invalid
+  const custom = buildRecords('go.acme.com', { provider: 'custom', dkimSelector: 'k1', dkimPublic: 'MIIBIjANBg', spfExtra: 'include:mailgun.org' });
+  assert.equal(custom.find((r) => r.name === 'k1._domainkey.go.acme.com').value, 'v=DKIM1; k=rsa; p=MIIBIjANBg');
+  const h = healthScore(custom.map((rec) => ({ rec, status: 'ok' })), { sent: 100, bounced: 1, ageDays: 30 });
+  assert.equal(h.score, 100); // spf20+dkim25+dmarc15+mx10+bl15+bounce10+age5
+  assert.ok(healthScore(custom.map((rec) => ({ rec, status: rec.type === 'TXT' && rec.value.startsWith('v=DKIM1') ? 'missing' : 'ok' })), { ageDays: 30 }).score <= 75);
+});
+
+// ---------------------------------------------------------------- queue behaviour against a real SMTP server
+let smtp, db, queue, api;
+const got = [];
+before(async () => {
+  smtp = new SMTPServer({
+    authOptional: true, disabledCommands: ['STARTTLS'],
+    onRcptTo(addr, s, cb) {
+      if (addr.address.startsWith('busy')) return cb(Object.assign(new Error('4.7.500 Server busy. Please try again later'), { responseCode: 451 }));
+      cb();
+    },
+    onData(stream, s, cb) { stream.resume(); stream.on('end', () => { got.push(s.envelope.rcptTo[0].address); cb(); }); },
+  });
+  await new Promise((r) => smtp.listen(0, '127.0.0.1', r));
+  db = await import('../src/db.js');
+  queue = await import('../src/mail/queue.js');
+  api = await import('../src/domains/domains.js');
+});
+after(async () => { (await import('../src/mail/sender.js')).closeTransports(); smtp.close(); fs.rmSync(dir, { recursive: true, force: true }); });
+
+function addAccount(email, extra = {}) {
+  const fast = { min_delay_sec: 0, max_delay_sec: 0, per_minute: 6000, daily_limit: 1000, window_start: '00:00', window_end: '23:59', send_days: '0,1,2,3,4,5,6', warmup_enabled: 0, provider_caps: '{"microsoft":1000,"google":1000,"other":1000}' };
+  const v = { name: email, from_email: email, smtp_host: '127.0.0.1', smtp_port: smtp.server.address().port, smtp_secure: 0, ...fast, ...extra };
+  const k = Object.keys(v);
+  return Number(db.run(`INSERT INTO mail_accounts (${k}) VALUES (${k.map(() => '?')})`, ...k.map((x) => v[x])).lastInsertRowid);
+}
+const contact = (email) => Number(db.run('INSERT INTO contacts (email) VALUES (?)', email).lastInsertRowid);
+
+test('throttle answer pauses the account and keeps the email queued', async () => {
+  const acc = addAccount('a@go.kokal.test');
+  const tpl = Number(db.run("INSERT INTO templates (name, subject, body) VALUES ('t','s','b')").lastInsertRowid);
+  const c1 = contact('busy@corp.test');
+  const c2 = contact('fine@corp2.test');
+  queue.enqueue({ contactIds: [c1, c2], templateId: tpl, accountId: acc });
+  await queue.processQueue();
+  const busy = db.get("SELECT * FROM messages WHERE to_email = 'busy@corp.test'");
+  assert.equal(busy.status, 'queued');               // not failed, not bounced
+  assert.equal(db.get('SELECT status FROM contacts WHERE id = ?', c1).status, 'queued');
+  const a = db.get('SELECT * FROM mail_accounts WHERE id = ?', acc);
+  assert.ok(a.paused_until && /slow down/.test(a.pause_reason));
+  assert.ok(!got.includes('fine@corp2.test'), 'paused account sends nothing else');
+  db.run('UPDATE mail_accounts SET active = 0 WHERE id = ?', acc);
+});
+
+test('hourly cap per provider holds back Microsoft-hosted recipients', async () => {
+  const acc = addAccount('b@go.kokal.test', { provider_caps: '{"microsoft":2,"google":1000,"other":1000}' });
+  const tpl = Number(db.run("INSERT INTO templates (name, subject, body) VALUES ('t2','s','b')").lastInsertRowid);
+  const ids = ['m1@outlook.com', 'm2@hotmail.com', 'm3@live.com', 'g1@gmail.com'].map(contact);
+  queue.resetPacing();
+  queue.enqueue({ contactIds: ids, templateId: tpl, accountId: acc });
+  for (let i = 0; i < 6; i++) { await queue.processQueue(); await new Promise((r) => setTimeout(r, 25)); }
+  const sentMs = db.all("SELECT to_email FROM messages WHERE account_id = ? AND status = 'sent' AND provider = 'microsoft'", acc);
+  assert.equal(sentMs.length, 2);
+  assert.equal(db.get("SELECT status FROM messages WHERE to_email = 'g1@gmail.com'").status, 'sent');
+  assert.equal(db.get("SELECT status FROM messages WHERE to_email = 'm3@live.com'").status, 'queued');
+  db.run('UPDATE mail_accounts SET active = 0 WHERE id = ?', acc);
+});
+
+test('rotation spreads companies across accounts and protects the primary domain', () => {
+  db.run("UPDATE mail_accounts SET active = 0");
+  const main = addAccount('ceo@kokal.test');
+  const s1 = addAccount('x@hello.kokal.test');
+  const s2 = addAccount('y@go.kokal.test');
+  db.setSettings({ primary_domain: 'kokal.test', protect_primary_domain: '1' });
+  const tpl = Number(db.run("INSERT INTO templates (name, subject, body) VALUES ('t3','s','b')").lastInsertRowid);
+  const ids = ['a@one.test', 'b@one.test', 'c@two.test', 'd@three.test'].map(contact);
+  const r = queue.enqueue({ contactIds: ids, templateId: tpl, accountId: 'rotate' });
+  assert.equal(r.queued, 4);
+  const rows = db.all('SELECT to_email, account_id FROM messages WHERE template_id = ?', tpl);
+  assert.ok(rows.every((m) => m.account_id !== main), 'primary-domain account not used');
+  const of = (e) => rows.find((m) => m.to_email === e).account_id;
+  assert.equal(of('a@one.test'), of('b@one.test'), 'same company → same sender');
+  assert.deepEqual(new Set(rows.map((m) => m.account_id)), new Set([s1, s2]));
+});
+
+test('domain wizard stores an encrypted DKIM key and builds records', () => {
+  const d = api.createDomain({ domain: 'hello.kokal.test', provider: 'custom', parent: 'kokal.test' });
+  assert.ok(d.dkim_public.length > 300);
+  assert.equal(d.dkim_private, undefined); // never sent to the browser
+  assert.match(db.get('SELECT dkim_private FROM sending_domains WHERE id = ?', d.id).dkim_private, /^v1:/);
+  assert.ok(d.records.some((r) => r.name === `${d.dkim_selector}._domainkey.hello.kokal.test`));
+  assert.ok(d.records.some((r) => r.name === '_dmarc.hello.kokal.test' && /rua=mailto:dmarc@kokal\.test/.test(r.value)));
+  assert.throws(() => api.createDomain({ domain: 'hello.kokal.test' }), /already/);
+  assert.throws(() => api.createDomain({ domain: 'not a domain' }), /valid/);
+});
