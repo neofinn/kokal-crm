@@ -84,6 +84,13 @@ test('import → group by company → one-click send → tracking → auto-reply
   assert.equal(prev.mapping['E-mail Address'], 'contact.email');
   assert.equal(prev.mapping['Organisation'], 'company.name');
   assert.equal(prev.mapping['Job Title'], 'contact.title');
+  // the preview says what will be saved: 5 people, 1 without email, 1 repeat, companies acme.com, beta.io (gmail is no company)
+  assert.deepEqual(prev.summary, { rows: 7, new: 5, existing: 0, companies: 2, no_email: 1, repeats: 1, suppressed: 0 });
+  db.run("INSERT INTO suppressions (email, reason) VALUES ('pat@gmail.com', 'test')");
+  const noEmailCol = { ...prev.mapping, 'E-mail Address': 'ignore' };
+  assert.equal((await api('POST', '/api/import/summary', { upload_id: prev.upload_id, mapping: noEmailCol })).no_email, 7);
+  assert.equal((await api('POST', '/api/import/summary', { upload_id: prev.upload_id, mapping: prev.mapping })).suppressed, 1);
+  db.run("DELETE FROM suppressions WHERE email = 'pat@gmail.com'");
 
   const imp = await api('POST', '/api/import/commit', { upload_id: prev.upload_id, mapping: prev.mapping, list_name: 'Leads', send_template_id: tpl.id, account_id: account.id });
   assert.equal(imp.created, 5);
@@ -184,4 +191,14 @@ test('import → group by company → one-click send → tracking → auto-reply
   const stats = await api('GET', '/api/stats');
   assert.equal(stats.contacts, 6);
   assert.ok(stats.sent >= 5);
+  // the dashboard's week comparison, senders and latest campaigns
+  const total = db.get('SELECT COUNT(*) n FROM messages WHERE sent_at IS NOT NULL').n;
+  const older = db.get("SELECT COUNT(*) n FROM messages WHERE sent_at < datetime('now','-7 days') AND sent_at >= datetime('now','-14 days')").n;
+  assert.equal(stats.week.last.sent, older);
+  assert.equal(stats.week.this.sent + stats.week.last.sent, total);
+  assert.ok(stats.week.this.open_rate >= 0 && stats.week.this.open_rate <= 1);
+  assert.ok(stats.senders.length >= 1);
+  for (const s of stats.senders) assert.ok(s.from_email && typeof s.allowance === 'number' && typeof s.sent_today === 'number');
+  assert.ok(stats.campaigns.length >= 1 && 'sent' in stats.campaigns[0] && 'replied' in stats.campaigns[0]);
+  assert.equal(typeof stats.handled_auto, 'number');
 });

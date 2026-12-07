@@ -212,6 +212,13 @@ test('answer a reply from the main mailbox, or mark it answered in Outlook', asy
   assert.equal(m.inReplyTo, '<their-1@company1.com>');
   assert.match(m.text, /attached are our rates[\s\S]*> Hi, could you send rates/);
   assert.equal((await api('GET', '/stats')).needs_reply, 0);
+  // the Inbox filter counts
+  const counts = await api('GET', '/inbound/counts');
+  assert.equal(counts.needs_reply, 0);
+  assert.ok(counts.answered >= 1);
+  assert.equal(counts.all, db.get('SELECT COUNT(*) n FROM inbound').n);
+  assert.equal(counts.by_type.out_of_office, 1);
+  assert.ok('contact_status' in detail && 'campaign_name' in detail);
 
   await api('POST', `/inbound/${item.id}/reopen`);
   assert.equal((await api('GET', '/inbound/counts')).needs_reply, 1);

@@ -116,39 +116,76 @@ const readLogo = (file) => new Promise((resolve, reject) => {
 // ------------------------------------------------------------------ first-run setup
 // A company's own server, just installed: whoever has the installer's setup code names the CRM,
 // gives the company domain and becomes the first admin.
+const SWATCHES = [['#1240e0', 'Cobalt'], ['#0b2fa8', 'Navy'], ['#0a7d5a', 'Green'], ['#0e7490', 'Teal'], ['#5b21b6', 'Purple'], ['#b4410e', 'Rust']];
 function installScreen() {
   $('#shell').classList.add('hidden');
   $('#login').classList.remove('hidden');
-  $('#auth-card').classList.add('wide');
-  $('#auth-card').innerHTML = `<div class="brand big">${brandMark()} <span>Set up your CRM</span></div>
-    <p class="muted small auth-sub">One time only. Afterwards your colleagues sign up with their company email and you approve them.</p>
+  $('#auth-card').classList.add('install');
+  $('#auth-card').innerHTML = `<div class="inst-form">
+    <span class="muted small">One time only · about 2 minutes</span>
+    <h1>Make this CRM yours</h1>
+    <p class="muted">Your company, your name for it, your colour. You become its first admin; colleagues join with their company email.</p>
     <form class="form" id="inst" autocomplete="off">
-      <label>Setup code <span class="muted small">(printed by the installer; also SETUP_CODE in deploy/.env)</span><input name="setup_code" required autocapitalize="characters" spellcheck="false" autofocus></label>
+      <label>Setup code<input name="setup_code" required autocapitalize="characters" spellcheck="false" autofocus>
+        <span class="muted small hint">Printed at the end of the install. Also SETUP_CODE in deploy/.env.</span></label>
       <h3>Your company</h3>
       <div class="row"><label>Company name<input name="company" required placeholder="Kokal Logistics" autocomplete="organization"></label>
         <label>Company domain<input name="domain" required placeholder="kokallogistics.com" autocapitalize="off" spellcheck="false"></label></div>
+      <p class="muted small hint" id="i-dom"></p>
       <h3>Branding</h3>
-      <div class="row"><label>Name of your CRM<input name="brand_name" placeholder="Kokal CRM"></label>
-        <label>Colour<input name="color" type="color" value="${esc(BRAND.color)}"></label></div>
-      <label>Logo <span class="muted small">(optional: PNG, JPG, WebP or SVG, square works best, up to 300 KB)</span><input name="logo" type="file" accept="image/png,image/jpeg,image/webp,image/svg+xml"></label>
-      <h3>You (the first admin)</h3>
+      <label>Name of your CRM<input name="brand_name" placeholder="Kokal CRM"></label>
+        <div class="lbl">Colour<div class="swatches" role="group" aria-label="Colour">
+          ${SWATCHES.map(([c, n]) => `<button type="button" class="sw" data-c="${c}" aria-label="${n}" aria-pressed="${c === BRAND.color}" style="background:${c}"></button>`).join('')}
+          <label class="sw custom" title="Another colour"><input name="color" type="color" value="${esc(BRAND.color)}" aria-label="Another colour"></label></div></div>
+      <label><span>Logo <span class="muted small">(optional)</span></span><input name="logo" type="file" accept="image/png,image/jpeg,image/webp,image/svg+xml">
+        <span class="muted small hint">PNG, JPG, WebP or SVG, square works best, up to 300 KB.</span></label>
+      <h3>You, the first admin</h3>
       <div class="row"><label>Your name<input name="name" required autocomplete="name"></label>
-        <label>Your email on that domain<input name="email" type="email" required autocomplete="email"></label></div>
-      <label>Password <span class="muted small">(8+ characters)</span><input name="password" type="password" minlength="8" required autocomplete="new-password"></label>
-      <button class="btn primary" type="submit">Finish setup</button>
-    </form><p class="err small" id="auth-err"></p>`;
+        <label>Work email<input name="email" type="email" required autocomplete="email"></label></div>
+      <label>Password<input name="password" type="password" minlength="8" required autocomplete="new-password"><span class="muted small hint">8 or more characters.</span></label>
+      <button class="btn primary big" type="submit">Finish setup</button>
+      <p class="muted small hint">Next: Email setup, where you add your domain's DNS records.</p>
+    </form><p class="err small" id="auth-err"></p></div>
+    <aside class="inst-preview" aria-label="Preview">
+      <span class="muted small">Preview: what your team sees</span>
+      <div class="pv-card">
+        <div class="pv-brand"><span class="pv-logo" id="pv-logo"></span><b id="pv-name"></b></div>
+        <b class="pv-title">Sign in to <span id="pv-name2"></span></b>
+        <span class="pv-in" id="pv-email"></span><span class="pv-in">Password</span>
+        <span class="pv-btn">Sign in</span>
+        <span class="muted small">New here? <span class="pv-link">Create an account</span></span>
+      </div>
+      <p class="muted small">Emails to your team (sign-up, approvals, password resets) come from <b id="pv-name3"></b>.</p>
+    </aside>`;
   const f = $('#inst');
-  f.company.addEventListener('input', () => { f.brand_name.placeholder = `${f.company.value.trim() || 'Your company'} CRM`; });
-  f.color.addEventListener('input', () => applyBrand({ color: f.color.value }));
+  let logo = '';
+  const name = () => f.brand_name.value.trim() || (f.company.value.trim() ? `${f.company.value.trim()} CRM` : 'Kokal CRM');
+  const domain = () => f.domain.value.trim().toLowerCase().replace(/^https?:\/\//, '').replace(/^www\./, '').replace(/\/.*/, '');
+  const paint = () => {
+    const n = name();
+    ['#pv-name', '#pv-name2', '#pv-name3'].forEach((id) => { $(id).textContent = n; });
+    $('#pv-logo').innerHTML = logo ? `<img src="${esc(logo)}" alt="">` : esc(n[0].toUpperCase());
+    $('#pv-email').textContent = `you@${domain() || 'yourcompany.com'}`;
+    $('#i-dom').innerHTML = domain() ? `Only people with an <b>@${esc(domain())}</b> email can sign up, and you approve each one.`
+      : 'Only people with an email on this domain can sign up, and you approve each one.';
+    $$('.sw[data-c]').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.c === f.color.value)));
+    applyBrand({ color: f.color.value });
+  };
+  f.company.addEventListener('input', () => { f.brand_name.placeholder = `${f.company.value.trim() || 'Your company'} CRM`; paint(); });
+  [f.brand_name, f.domain, f.color].forEach((el) => el.addEventListener('input', paint));
+  $$('.sw[data-c]').forEach((b) => b.addEventListener('click', () => { f.color.value = b.dataset.c; paint(); }));
+  f.logo.addEventListener('change', () => readLogo(f.logo.files[0]).then((x) => { logo = x || ''; paint(); })
+    .catch((err) => { $('#auth-err').textContent = err.message; f.logo.value = ''; }));
+  paint();
   f.addEventListener('submit', (e) => {
     e.preventDefault();
-    const btn = f.querySelector('button');
+    const btn = f.querySelector('button[type=submit]');
     btn.disabled = true;
     (async () => {
       const b = Object.fromEntries(new FormData(f));
       b.logo = await readLogo(f.logo.files[0]);
       await api('POST', '/install', b);
-      $('#auth-card').classList.remove('wide');
+      $('#auth-card').classList.remove('install');
       applyBrand(await GET('/brand'));
       history.replaceState(null, '', '#/setup');
       toast('All set. Next: Email setup.');
@@ -484,51 +521,78 @@ async function openSendModal(target, count, label) {
 // ------------------------------------------------------------------ dashboard
 async function renderDashboard() {
   const s = await GET('/stats');
-  const order = ['replied', 'clicked', 'opened', 'auto_reply', 'left_company', 'opened_no_reply', 'sent', 'ignored', 'bounced', 'blocked', 'unsubscribed', 'failed', 'queued'];
-  const total = order.reduce((a, k) => a + (s.by_label[k] || 0), 0) || 1;
   const noAccounts = !s.accounts.length;
+  const w = s.week || { this: {}, last: {} };
+  const hour = new Date().getHours();
+  const hello = hour < 12 ? 'Good morning' : hour < 18 ? 'Good afternoon' : 'Good evening';
+  const first = (ME.user?.name || '').split(' ')[0];
+  const sendingNow = (s.campaigns || []).filter((c) => c.queued > 0).length;
+  const senders = s.senders || [];
+  const warming = senders.filter((x) => x.warming);
+  const fullIn = Math.max(0, ...senders.map((x) => x.full_speed_in || 0));
+  const fullDate = fullIn ? new Date(Date.now() + fullIn * 864e5).toLocaleDateString(undefined, { day: 'numeric', month: 'long' }) : '';
+  const sub = [new Date().toLocaleDateString(undefined, { weekday: 'long', day: 'numeric', month: 'long' }),
+    sendingNow ? `${sendingNow} ${sendingNow === 1 ? 'campaign' : 'campaigns'} sending` : '',
+    warming.length ? `warming up until ${fullDate}` : ''].filter(Boolean).join(' · ');
+  const pts = (a, b) => { const d = Math.round(((a || 0) - (b || 0)) * 1000) / 10; return `${d > 0 ? '+' : ''}${d} ${Math.abs(d) === 1 ? 'point' : 'points'}`; };
+  const kpi = (label, value, delta, good) => `<div class="kpi"><span class="l">${label}</span><span class="v">${value}</span><span class="d ${good === null ? '' : good ? 'up' : 'down'}">${delta}</span></div>`;
+  const hasLast = w.last.sent > 0;
+  const ofSent = (n) => `${(n || 0).toLocaleString()} of ${(w.this.sent || 0).toLocaleString()} ${w.this.sent === 1 ? 'email' : 'emails'}`;
+  const sentDiff = (w.this.sent || 0) - (w.last.sent || 0);
+  const totalToday = senders.reduce((a, x) => a + x.allowance, 0);
+  const queued = senders.reduce((a, x) => a + x.queued, 0);
+  const initials = (n) => String(n || '?').split(/[\s@.]+/).filter(Boolean).slice(0, 2).map((x) => x[0].toUpperCase()).join('');
+  const replyBadge = (i) => i.needs_response && !i.handled_at ? '<span class="badge b-failed">Needs reply</span>'
+    : i.classification === 'reply' && i.sentiment === 'positive' ? '<span class="badge b-interested">Interested</span>' : badge(i.classification);
+  const time = (d) => { if (!d) return ''; const t = new Date(String(d).includes('T') ? d : `${String(d).replace(' ', 'T')}Z`);
+    return t.toDateString() === new Date().toDateString() ? t.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' }) : t.toLocaleDateString(undefined, { day: 'numeric', month: 'short' }); };
+  const rate = (n, d) => (d ? pct(n / d) : '–');
   view.innerHTML = `
-    <div class="head"><h1>Dashboard</h1><div class="spacer"></div>
+    <div class="head dash-head"><div><h1>${hello}${first ? `, ${esc(first)}` : ''}</h1><p class="muted">${esc(sub)}</p></div><div class="spacer"></div>
       <a class="btn" href="#/import">Import contacts</a>
       <button class="btn primary" data-action="send-all-new">Email all new contacts</button></div>
     ${noAccounts ? '<div class="notice">Email isn\'t set up yet. <a href="#/setup">Enter your main domain</a> and ' + APP + ' gives you every DNS setting.</div>' : ''}
-    ${s.needs_reply ? `<a class="notice needs" href="#/inbox?needs=1"><b>${s.needs_reply} ${s.needs_reply === 1 ? 'reply needs' : 'replies need'} you.</b> People asked a question or said they're interested. Answer from your main mailbox or Outlook →</a>` : ''}
     ${s.accounts.filter((a) => a.imap_error).map((a) => `<div class="notice">Inbox check failed for ${esc(a.from_email)}: ${esc(a.imap_error)}</div>`).join('')}
-    ${s.accounts.length && !s.accounts.some((a) => a.imap_host) ? '<div class="notice">' + APP + ' can\'t read replies yet. Finish <a href="#/setup">Email setup</a> to connect the mailboxes.</div>' : ''}
-    <div class="tiles">
-      <a class="tile ${s.needs_reply ? 'hl' : ''}" href="#/inbox?needs=1"><div class="l">Needs your reply</div><div class="v">${s.needs_reply}</div></a>
-      <div class="tile"><div class="l">Contacts</div><div class="v">${s.contacts.toLocaleString()}</div></div>
-      <div class="tile"><div class="l">Companies</div><div class="v">${s.companies.toLocaleString()}</div></div>
-      <div class="tile"><div class="l">Emails sent</div><div class="v">${s.sent.toLocaleString()}</div></div>
-      <div class="tile"><div class="l">Open rate</div><div class="v">${pct(s.open_rate)}</div></div>
-      <div class="tile"><div class="l">Reply rate</div><div class="v">${pct(s.reply_rate)}</div></div>
-      <div class="tile"><div class="l">Bounce rate</div><div class="v">${pct(s.bounce_rate)}</div></div>
-      <div class="tile"><div class="l">In queue</div><div class="v">${s.queued.toLocaleString()}</div></div>
+    <a class="needs-banner ${s.needs_reply ? '' : 'calm'}" href="#/inbox${s.needs_reply ? '?needs=1' : ''}">
+      <span class="ic"><svg><use href="#i-inbox"/></svg></span>
+      <span class="t"><b>${s.needs_reply ? `${s.needs_reply} ${s.needs_reply === 1 ? 'reply needs' : 'replies need'} you` : 'No replies need you right now'}</b>
+      <span>${s.needs_reply ? 'People asking a question or for a call. ' : ''}${s.handled_auto ? `${s.handled_auto} auto-replies, bounces and unsubscribes were handled for you this week.` : 'Auto-replies, bounces and unsubscribes are handled for you.'}</span></span>
+      <span class="go">Open Inbox</span></a>
+    <div class="kpis">
+      ${kpi('Emails sent this week', (w.this.sent || 0).toLocaleString(), hasLast ? `${sentDiff >= 0 ? '+' : ''}${sentDiff.toLocaleString()} on last week` : 'none sent the week before', hasLast ? sentDiff >= 0 : null)}
+      ${kpi('Opened', pct(w.this.open_rate), hasLast ? pts(w.this.open_rate, w.last.open_rate) : ofSent(w.this.opened), hasLast ? w.this.open_rate >= w.last.open_rate : null)}
+      ${kpi('Replied', pct(w.this.reply_rate), hasLast ? pts(w.this.reply_rate, w.last.reply_rate) : ofSent(w.this.replied), hasLast ? w.this.reply_rate >= w.last.reply_rate : null)}
+      ${kpi('Bounced', pct(w.this.bounce_rate), hasLast ? pts(w.this.bounce_rate, w.last.bounce_rate) : ofSent(w.this.bounced), hasLast ? w.this.bounce_rate <= w.last.bounce_rate : null)}
     </div>
-    <div class="grid g3">
-      <div class="card">
-        <h2>Where every email stands</h2>
-        <div class="bar">${order.map((k) => s.by_label[k] ? `<span title="${LABEL_TEXT[k]}: ${s.by_label[k]}" style="width:${(s.by_label[k] / total) * 100}%;background:${COLORS[k]}"></span>` : '').join('')}</div>
-        <div class="legend">${order.filter((k) => s.by_label[k]).map((k) => `<span><i style="background:${COLORS[k]}"></i>${LABEL_TEXT[k]} ${s.by_label[k]}</span>`).join('') || 'Nothing sent yet.'}</div>
-        <h2 style="margin-top:22px">Last 30 days</h2>
-        ${dailyChart(s.daily)}
-      </div>
-      <div class="card">
-        <h2>Latest responses</h2>
-        ${s.recent_inbound.length ? `<ul class="timeline">${s.recent_inbound.map((i) => `
-          <li><div class="small muted">${fmtDate(i.received_at)}</div>
-          <div>${badge(i.classification)} ${i.sentiment ? badge(i.sentiment) : ''}<br>
-          ${i.contact_id ? `<a href="#/contact/${i.contact_id}">${esc(i.contact_name || i.from_email)}</a>` : esc(i.from_email)}
-          <div class="small muted">${esc((i.snippet || '').slice(0, 120))}</div></div></li>`).join('')}</ul>` : '<p class="muted">Replies, auto-replies and bounces will show up here.</p>'}
-        <a href="#/inbox">Open inbox →</a>
-      </div>
-    </div>`;
+    <div class="dash-grid">
+      <section class="card">
+        <div class="card-head"><h2>Sending today</h2><span class="muted small">${senders.length ? `${senders.length} ${senders.length === 1 ? 'subdomain' : 'subdomains'}, ${totalToday.toLocaleString()} a day in all` : ''}</span><a href="#/setup">Email setup</a></div>
+        ${senders.length ? senders.map((x) => `<div class="sender">
+          <div><b>${esc(x.from_email.split('@')[1] || x.from_email)}</b><span class="muted small">${x.paused ? `paused: ${esc(x.pause_reason || 'too many bounces')}` : x.warming ? `warming up · ${x.allowance} a day today` : `${x.allowance} a day`}</span></div>
+          <div class="meter ${x.paused ? 'off' : ''}"><i style="width:${Math.min(100, Math.round((x.sent_today / Math.max(1, x.allowance)) * 100))}%"></i></div>
+          <span class="num">${x.sent_today} / ${x.allowance}</span></div>`).join('')
+          + `<p class="muted small sender-note">${fullIn ? `Full speed (${senders.reduce((a, x) => a + x.cap, 0).toLocaleString()} a day in all) from ${fullDate}. ` : ''}${queued ? `${queued.toLocaleString()} ${queued === 1 ? 'email is' : 'emails are'} waiting in the queue.` : 'Nothing is waiting in the queue.'}</p>`
+          : `<p class="muted">No sending subdomains yet. <a href="#/setup">Set up email</a> to start.</p>`}
+      </section>
+      <section class="card">
+        <div class="card-head"><h2>Latest replies</h2><a href="#/inbox">All replies</a></div>
+        ${s.recent_inbound.length ? s.recent_inbound.slice(0, 5).map((i) => `<a class="reply-row" href="#/inbox?id=${i.id}">
+          <span class="av">${esc(initials(i.contact_name || i.from_name || i.from_email))}</span>
+          <span class="rb"><span class="rt"><b>${esc(i.contact_name || i.from_name || i.from_email)}</b><span class="muted small">${time(i.received_at || i.created_at)}</span></span>
+          <span class="rs">${esc((i.snippet || i.subject || '').slice(0, 160))}</span>${replyBadge(i)}</span></a>`).join('')
+          : '<p class="muted">Replies, auto-replies and bounces will show up here.</p>'}
+      </section>
+    </div>
+    <section class="card">
+      <div class="card-head"><h2>Campaigns</h2><a href="#/campaigns">All campaigns</a></div>
+      ${(s.campaigns || []).length ? `<div class="table-wrap"><table class="camp-table"><thead><tr><th>Campaign</th><th>Progress</th><th class="r">Opened</th><th class="r">Replied</th><th class="r">Bounced</th></tr></thead><tbody>
+        ${s.campaigns.map((c) => `<tr><td data-l="Campaign"><b>${esc(c.name)}</b><div class="muted small">${(c.total || 0).toLocaleString()} ${c.total === 1 ? 'email' : 'emails'} · started ${fmtDate(c.created_at)}</div></td>
+          <td data-l="Progress"><span class="num">${(c.sent || 0).toLocaleString()} sent</span> ${c.queued ? `<span class="muted">· ${c.queued.toLocaleString()} to go</span>` : c.sent ? '<span class="badge b-replied">Finished</span>' : ''}</td>
+          <td class="r" data-l="Opened">${rate(c.opened, c.sent)}</td><td class="r" data-l="Replied">${rate(c.replied, c.sent)}</td><td class="r" data-l="Bounced">${rate(c.bounced, c.sent)}</td></tr>`).join('')}
+      </tbody></table></div>` : '<p class="muted">No campaigns yet. <a href="#/import">Import contacts</a> and email them to start one.</p>'}
+    </section>
+    <section class="card"><h2>Last 30 days</h2>${dailyChart(s.daily)}</section>`;
 }
-actions['send-all-new'] = () => run(async () => {
-  const r = await GET('/contacts?status=new&limit=1');
-  if (!r.total) return toast('No new contacts to email');
-  openSendModal({ filter: { status: 'new' } }, r.total, 'Every contact that has never been emailed');
-});
 
 function dailyChart(rows) {
   if (!rows.length) return '<p class="muted">No sends yet.</p>';
@@ -1007,9 +1071,13 @@ const FIELD_LABELS = {
   'company.linkedin': 'Company LinkedIn', 'company.phone': 'Company phone', 'company.location': 'Company address', 'company.description': 'Company description',
 };
 
+const importSteps = (on) => `<div class="stepper card">${['Upload the file', 'Check the columns', 'Save and send'].map((t, i) =>
+  `<div class="st ${i < on ? 'done' : i === on ? 'on' : ''}"><span>${i < on ? '✓' : i + 1}</span>${t}</div>`).join('')}</div>`;
+
 async function renderImport() {
-  view.innerHTML = `<div class="head"><h1>Import contacts</h1></div>
-    <div class="card"><div class="drop" id="drop"><h2>Drop a CSV or Excel (.xlsx) file here</h2><p class="muted">or click to choose a file — exports from Apollo, LinkedIn, ZoomInfo, Hunter or your own spreadsheet all work</p>
+  view.innerHTML = `<div class="head"><div><h1>Import contacts</h1><p class="muted">CSV or Excel from Apollo, LinkedIn, ZoomInfo, Hunter or your own sheet. Nothing is lost: unknown columns are kept.</p></div></div>
+    <div id="imp-steps">${importSteps(0)}</div>
+    <div id="imp-drop" class="card"><div class="drop" id="drop"><h2>Drop a CSV or Excel (.xlsx) file here</h2><p class="muted">or click to choose a file</p>
     <input type="file" id="file" accept=".csv,.tsv,.txt,.xlsx,.xlsm" class="hidden"></div></div>
     <div id="mapping"></div>`;
   const drop = $('#drop');
@@ -1024,57 +1092,107 @@ async function preview(file) {
   const fd = new FormData();
   fd.append('file', file);
   $('#mapping').innerHTML = '<div class="empty">Reading file…</div>';
+  const t0 = performance.now();
   let p;
   try { p = await api('POST', '/import/preview', fd); } catch (e) { $('#mapping').innerHTML = `<div class="card err">${esc(e.message)}</div>`; return; }
+  const secs = ((performance.now() - t0) / 1000).toFixed(1);
   const [tpls, accs] = await Promise.all([templates(true), accounts(true).then((x) => x.filter((a) => a.outreach))]);
-  const opts = (sel) => `<option value="ignore">— Don't import —</option>
+  $('#imp-drop').classList.add('hidden');
+  $('#imp-steps').innerHTML = importSteps(1);
+  const ext = (p.filename.match(/\.([a-z]+)$/i)?.[1] || 'csv').toUpperCase().slice(0, 4);
+  const known = (f) => f && f !== 'ignore' && !f.startsWith('extra.');
+  const opts = (sel) => `<option value="ignore">Skip this column</option>
     <option value="extra" ${sel.startsWith('extra.') ? 'selected' : ''}>Keep as extra field</option>
     ${p.fields.map((f) => `<option value="${f}" ${sel === f ? 'selected' : ''}>${FIELD_LABELS[f] || f}</option>`).join('')}`;
+  const extras = p.headers.filter((h) => !known(p.mapping[h]));
   $('#mapping').innerHTML = `
-    <div class="card"><h2>${esc(p.filename)} — ${p.total.toLocaleString()} rows, ${p.with_email.toLocaleString()} with an email address</h2>
-      <p class="muted small">We matched your columns automatically. Check them, then import. Existing contacts (same email) are enriched — empty fields filled in, nothing overwritten unless you tick the box.
-      People are grouped into companies by website/email domain and company name.</p>
-      <div class="table-wrap"><table><thead><tr><th>Your column</th><th>Imports as</th><th>Sample values</th></tr></thead><tbody>
-      ${p.headers.map((h, i) => `<tr><td><b>${esc(h)}</b></td><td><select data-h="${i}">${opts(p.mapping[h] || 'ignore')}</select></td>
-        <td class="small muted">${p.sample.map((r) => esc(r[h])).filter(Boolean).slice(0, 3).join(' · ')}</td></tr>`).join('')}
-      </tbody></table></div></div>
-    <div class="card"><div class="form">
-      <div class="row"><label>List name<input id="list-name" value="${esc(p.filename.replace(/\.[^.]+$/, ''))}"></label></div>
-      <label class="check"><input type="checkbox" id="overwrite"> Overwrite existing contact details with values from this file</label>
-      <label class="check"><input type="checkbox" id="send-now" ${tpls.length && accs.length ? '' : 'disabled'}> Email the contacts as soon as they're saved (one click)</label>
-      <div class="row hidden" id="send-opts">
-        <label>Template<select id="imp-tpl">${tpls.map((t) => `<option value="${t.id}">${esc(t.name)}</option>`).join('')}</select></label>
-        <label>Send from<select id="imp-acc">${accs.length > 1 ? `<option value="rotate">All ${accs.length} sending subdomains, spread evenly (recommended)</option>` : ''}${accs.map((a) => `<option value="${a.id}">Only ${esc(a.from_email)}</option>`).join('')}</select></label>
-        <label>Who<select id="imp-who"><option value="new">Only contacts new to the CRM</option><option value="all">Everyone in this file</option></select></label>
-      </div>
-      ${!tpls.length || !accs.length ? `<p class="muted small">To send on import, first ${!accs.length ? '<a href="#/setup">set up your sending subdomains</a>' : ''}${!tpls.length && !accs.length ? ' and ' : ''}${!tpls.length ? '<a href="#/templates/new">create a template</a>' : ''}.</p>` : ''}
-      <div><button class="btn primary" id="do-import">Import ${p.with_email.toLocaleString()} contacts</button></div>
-    </div></div>
+    <div class="imp-grid">
+      <section class="card">
+        <div class="file-sum"><span class="ext">${esc(ext)}</span><div><b>${esc(p.filename)}</b><span class="muted small">${p.total.toLocaleString()} rows · ${p.headers.length} columns · read in ${secs} seconds</span></div>
+          <a href="#/import" id="imp-again">Choose another file</a></div>
+        <div class="table-wrap"><table class="map-table"><thead><tr><th>Column in your file</th><th>Goes into</th><th>First values</th></tr></thead><tbody>
+        ${p.headers.map((h, i) => `<tr><td class="lead" data-l="Column"><b>${esc(h)}</b> ${known(p.mapping[h]) ? '<span class="tag t-auto">auto</span>' : '<span class="tag t-check">check</span>'}</td>
+          <td data-l="Goes into"><select data-h="${i}" aria-label="Field for ${esc(h)}">${opts(p.mapping[h] || 'ignore')}</select></td>
+          <td class="small muted vals" data-l="First values">${p.sample.map((r) => esc(r[h])).filter(Boolean).slice(0, 4).join(', ') || '–'}</td></tr>`).join('')}
+        </tbody></table></div>
+        <p class="muted small">${extras.length ? `Columns marked <b>check</b> are kept as extra fields unless you pick a field. You can use any of them in a template, e.g. <code>{{${esc(extras[0])}}}</code>.` : 'Every column matched a field.'}
+          Contacts already saved (same email) only get empty fields filled in.</p>
+      </section>
+      <aside class="imp-side">
+        <section class="card"><h2>What will be saved</h2><div id="imp-sum"></div></section>
+        <section class="card form">
+          <label>List name<input id="list-name" value="${esc(p.filename.replace(/\.[^.]+$/, ''))}"></label>
+          <label class="check"><input type="checkbox" id="overwrite"> <span>Replace details of contacts already saved with this file's values</span></label>
+          <label class="check"><input type="checkbox" id="send-now" ${tpls.length && accs.length ? '' : 'disabled'}> <span><b>Email the new contacts once they are saved</b><br>
+            <span class="muted small">${accs.length ? `Spread over your ${accs.length} sending ${accs.length === 1 ? 'subdomain' : 'subdomains'}, in office hours.` : 'Set up email first.'}</span></span></label>
+          <div class="hidden form" id="send-opts">
+            <label>Template<select id="imp-tpl">${tpls.map((t) => `<option value="${t.id}">${esc(t.name)}</option>`).join('')}</select></label>
+            <label>Send from<select id="imp-acc">${accs.length > 1 ? `<option value="rotate">All ${accs.length} sending subdomains, spread evenly</option>` : ''}${accs.map((a) => `<option value="${a.id}">Only ${esc(a.from_email)}</option>`).join('')}</select></label>
+            <label>Who<select id="imp-who"><option value="new">Only contacts new to ${APP}</option><option value="all">Everyone in this file</option></select></label>
+            <p class="plan-note small" id="imp-est"></p>
+          </div>
+          ${!tpls.length || !accs.length ? `<p class="muted small">To send on import, first ${!accs.length ? '<a href="#/setup">set up email</a>' : ''}${!tpls.length && !accs.length ? ' and ' : ''}${!tpls.length ? '<a href="#/templates/new">create a template</a>' : ''}.</p>` : ''}
+        </section>
+        <div class="imp-actions"><a class="btn" href="#/import">Back</a><button class="btn primary" id="do-import">Import</button></div>
+      </aside>
+    </div>
     <div id="import-result"></div>`;
-  $('#send-now').addEventListener('change', (e) => $('#send-opts').classList.toggle('hidden', !e.target.checked));
+  const mapping = () => {
+    const m = {};
+    $$('select[data-h]').forEach((s) => { const h = p.headers[s.dataset.h]; m[h] = s.value === 'extra' ? `extra.${h}` : s.value; });
+    return m;
+  };
+  let sum = p.summary;
+  const showSum = () => {
+    const row = (v, l) => `<div class="sum-row"><span>${l}</span><b class="num">${v.toLocaleString()}</b></div>`;
+    $('#imp-sum').innerHTML = !sum ? '' : row(sum.new, 'New contacts') + (sum.existing ? row(sum.existing, `Already in ${APP}: empty fields filled`) : '')
+      + row(sum.companies, 'Companies (grouped by website)') + (sum.no_email ? row(sum.no_email, 'Skipped: no email address') : '')
+      + (sum.repeats ? row(sum.repeats, 'Repeats in the file (merged)') : '') + (sum.suppressed ? row(sum.suppressed, 'Never emailed: unsubscribed or bounced before') : '');
+    const n = sum ? sum.new + sum.existing : p.with_email;
+    $('#do-import').textContent = `Import ${n.toLocaleString()} ${n === 1 ? 'contact' : 'contacts'}`;
+    showEst();
+  };
+  const showEst = () => run(async () => {
+    if (!$('#send-now').checked || !sum) return;
+    const count = $('#imp-who').value === 'all' ? sum.new + sum.existing : sum.new;
+    const r = await GET(`/send/estimate?count=${count}&account_id=${$('#imp-acc').value}`);
+    $('#imp-est').innerHTML = r.estimate ? `At today's warm-up pace, ${count.toLocaleString()} ${count === 1 ? 'email takes' : 'emails take'} about <b>${r.estimate.days} working ${r.estimate.days === 1 ? 'day' : 'days'}</b>. Replies show up in the Inbox.` : 'Nothing new to email.';
+  });
+  showSum();
+  $$('select[data-h]').forEach((s) => s.addEventListener('change', () => run(async () => {
+    const tag = s.closest('tr').querySelector('.tag');
+    tag.className = `tag ${known(s.value) ? 't-auto' : 't-check'}`; tag.textContent = known(s.value) ? 'set' : 'check';
+    sum = await api('POST', '/import/summary', { upload_id: p.upload_id, mapping: mapping() });
+    showSum();
+  })));
+  $('#imp-again').addEventListener('click', (e) => { e.preventDefault(); renderImport(); });
+  $('.imp-actions a').addEventListener('click', (e) => { e.preventDefault(); renderImport(); });
+  $('#send-now').addEventListener('change', (e) => { $('#send-opts').classList.toggle('hidden', !e.target.checked); showEst(); });
+  ['#imp-who', '#imp-acc'].forEach((id) => $(id)?.addEventListener('change', showEst));
   $('#do-import').addEventListener('click', () => run(async () => {
-    const mapping = {};
-    $$('select[data-h]').forEach((s) => { const h = p.headers[s.dataset.h]; mapping[h] = s.value === 'extra' ? `extra.${h}` : s.value; });
-    if (!Object.values(mapping).includes('contact.email')) return toast('Pick which column holds the email address', true);
+    const m = mapping();
+    if (!Object.values(m).includes('contact.email')) return toast('Pick which column holds the email address', true);
     $('#do-import').disabled = true;
     $('#do-import').textContent = 'Importing…';
     const send = $('#send-now').checked;
+    const listName = $('#list-name').value;
     const r = await api('POST', '/import/commit', {
-      upload_id: p.upload_id, mapping, list_name: $('#list-name').value, overwrite: $('#overwrite').checked,
+      upload_id: p.upload_id, mapping: m, list_name: listName, overwrite: $('#overwrite').checked,
       ...(send ? { send_template_id: Number($('#imp-tpl').value), account_id: $('#imp-acc').value === 'rotate' ? 'rotate' : Number($('#imp-acc').value), send_to: $('#imp-who').value } : {}),
     });
     cache = {};
+    $('#imp-steps').innerHTML = importSteps(r.send && !r.send.error ? 3 : 2);
     $('#mapping').innerHTML = `<div class="card"><h2>Import complete</h2>
-      <div class="tiles"><div class="tile"><div class="l">New contacts</div><div class="v">${r.created}</div></div>
-      <div class="tile"><div class="l">Updated</div><div class="v">${r.updated}</div></div>
-      <div class="tile"><div class="l">Unchanged</div><div class="v">${r.unchanged}</div></div>
-      <div class="tile"><div class="l">New companies</div><div class="v">${r.companies_created}</div></div>
-      <div class="tile"><div class="l">Skipped rows</div><div class="v">${r.skipped.length}</div></div>
-      ${r.send ? `<div class="tile"><div class="l">Emails queued</div><div class="v">${r.send.error ? '0' : r.send.queued}</div></div>` : ''}</div>
+      <div class="kpis">
+        <div class="kpi"><span class="l">New contacts</span><span class="v">${r.created.toLocaleString()}</span></div>
+        <div class="kpi"><span class="l">Updated</span><span class="v">${r.updated.toLocaleString()}</span><span class="d">${r.unchanged.toLocaleString()} unchanged</span></div>
+        <div class="kpi"><span class="l">New companies</span><span class="v">${r.companies_created.toLocaleString()}</span></div>
+        ${r.send ? `<div class="kpi"><span class="l">Emails queued</span><span class="v">${r.send.error ? '0' : r.send.queued.toLocaleString()}</span></div>`
+          : `<div class="kpi"><span class="l">Skipped rows</span><span class="v">${r.skipped.length.toLocaleString()}</span></div>`}</div>
       ${r.send?.error ? `<p class="err">Emails not queued: ${esc(r.send.error)}</p>` : ''}
-      ${r.skipped.length ? `<details><summary class="muted">Skipped rows</summary><ul class="small">${r.skipped.slice(0, 200).map((s) => `<li>Row ${s.row}: ${esc(s.reason)} ${esc(s.name || '')}</li>`).join('')}</ul></details>` : ''}
-      <p><a class="btn" href="#/contacts?list_id=${r.list_id}">View contacts</a>
-      ${r.send?.campaign_id ? `<a class="btn" href="#/campaign/${r.send.campaign_id}">Track the emails</a>` : `<button class="btn primary" data-action="send-list" data-id="${r.list_id}" data-n="${r.contact_ids.length}" data-name="${esc($('#list-name')?.value || 'imported list')}">Send email to this list</button>`}</p></div>`;
+      ${r.skipped.length ? `<details><summary class="muted">See the ${r.skipped.length} skipped ${r.skipped.length === 1 ? 'row' : 'rows'}</summary><ul class="small">${r.skipped.slice(0, 200).map((x) => `<li>Row ${x.row}: ${esc(x.reason)} ${esc(x.name || '')}</li>`).join('')}</ul></details>` : ''}
+      <div class="btn-row" style="margin-top:14px"><a class="btn" href="#/contacts?list_id=${r.list_id}">View contacts</a>
+      ${r.send?.campaign_id ? `<a class="btn primary" href="#/campaign/${r.send.campaign_id}">Track the emails</a>` : `<button class="btn primary" data-action="send-list" data-id="${r.list_id}" data-n="${r.contact_ids.length}" data-name="${esc(listName || 'imported list')}">Send email to this list</button>`}</div></div>`;
   }).finally(() => { const b = $('#do-import'); if (b) { b.disabled = false; } }));
 }
 
@@ -1171,43 +1289,119 @@ async function renderCampaign(id, query) {
 }
 
 // ------------------------------------------------------------------ inbox
+const HOW_TEXT = { kokal: `Answered from ${APP}`, outlook: 'Answered in Outlook', done: 'Marked as handled' };
+const INBOX_WHY = {
+  out_of_office: (i) => i.return_date ? `Back on ${i.return_date}. ${APP} follows up after that, in the same thread.` : 'An out-of-office reply. Nothing for you to do.',
+  auto_reply: () => 'An automatic reply. Nothing for you to do.',
+  left_company: (i) => { const alts = JSON.parse(i.alternate_emails || '[]'); return alts.length ? `Left the company. ${APP} added ${alts.map((x) => x.email).join(', ')}.` : 'Left the company. They will not be emailed again.'; },
+  unsubscribe: () => 'Asked not to be emailed. They will not be emailed again.',
+  bounce: () => 'The address does not work. It will not be emailed again.',
+  blocked: () => 'Their server refused the email. That address is paused.',
+  delayed: () => 'Delivery is delayed. Their server will keep trying.',
+};
+const inboxBadge = (i) => i.needs_response && !i.handled_at ? '<span class="badge b-failed">Needs reply</span>'
+  : i.handled_at ? '<span class="badge b-replied">Answered</span>' : badge(i.classification);
+const inboxWhen = (d) => {
+  if (!d) return '';
+  const t = new Date(String(d).includes('T') ? d : `${String(d).replace(' ', 'T')}Z`);
+  if (isNaN(t)) return esc(d);
+  return t.toDateString() === new Date().toDateString() ? t.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' }) : t.toLocaleDateString(undefined, { day: 'numeric', month: 'short' });
+};
+
 async function renderInbox(query) {
-  const needsView = query.needs === '1' || query.needs === 'done';
   const qs = query.needs ? `?needs=${query.needs}` : query.classification ? `?classification=${query.classification}` : '';
   const [items, counts] = await Promise.all([GET(`/inbound${qs}`), GET('/inbound/counts')]);
-  const types = ['reply', 'out_of_office', 'auto_reply', 'left_company', 'unsubscribe', 'bounce', 'blocked', 'delayed'];
+  const types = ['out_of_office', 'auto_reply', 'left_company', 'unsubscribe', 'bounce', 'blocked', 'delayed'];
   const cur = query.needs ? `needs-${query.needs}` : query.classification || '';
-  const chip = (key, href, text) => `<a class="btn sm ${cur === key ? 'primary' : ''}" href="#/inbox${href}">${text}</a>`;
-  const HOW = { kokal: 'Answered from ' + APP + '', outlook: 'Answered in Outlook', done: 'Marked done' };
-  view.innerHTML = `<div class="head"><h1>Inbox</h1><span class="muted">everything that came back from your outreach</span><div class="spacer"></div>
+  const by = counts.by_type || {};
+  const pill = (key, href, text, n) => `<a role="tab" aria-selected="${cur === key}" class="pill ${cur === key ? 'on' : ''}" href="#/inbox${href}">${text}${n !== undefined ? ` <span class="n">${n}</span>` : ''}</a>`;
+  const initials = (n) => String(n || '?').split(/[\s@.]+/).filter(Boolean).slice(0, 2).map((x) => x[0].toUpperCase()).join('');
+  const sel = items.find((i) => String(i.id) === String(query.id)) || (matchMedia('(max-width: 760px)').matches ? null : items[0]);
+  view.innerHTML = `<div class="head"><div><h1>Inbox</h1><p class="muted">Everything that came back from your outreach, sorted for you. Only <b>Needs reply</b> is for you.</p></div><div class="spacer"></div>
     <button class="btn" id="poll">Check mail now</button></div>
-    <div class="toolbar chips">
-      ${chip('needs-1', '?needs=1', `Needs reply${counts.needs_reply ? ` <span class="nav-count">${counts.needs_reply}</span>` : ''}`)}
-      ${chip('needs-done', '?needs=done', 'Answered')}
-      ${chip('', '', 'All')}
-      ${types.map((t) => chip(t, `?classification=${t}`, LABEL_TEXT[t])).join('')}</div>
-    ${query.needs === '1' ? '<p class="muted small">Human replies that ask a question or show interest. Outreach to these people has stopped; answer them yourself, from your main mailbox or in Outlook.</p>' : ''}
-    <div class="table-wrap">${items.length ? `<table><thead><tr><th>Received</th><th>From</th><th>Type</th><th>Message</th><th>${needsView ? 'Your reply' : 'What ' + APP + ' did'}</th></tr></thead><tbody>
-    ${items.map((i) => {
-    const alts = JSON.parse(i.alternate_emails || '[]');
-    const open = i.needs_response && !i.handled_at;
-    return `<tr class="${open ? 'needs-row' : ''}"><td class="nowrap">${fmtDate(i.received_at)}</td>
-      <td><div class="who">${avatar(i.contact_name || i.from_name || i.from_email)}<div>${i.contact_id ? `<a href="#/contact/${i.contact_id}"><b>${esc(i.contact_name || i.from_email)}</b></a>` : `<b>${esc(i.from_name || i.from_email)}</b>`}<div class="sub">${esc(i.from_email)}</div>
-        ${i.company_id ? `<div class="sub"><a href="#/company/${i.company_id}">${esc(i.company_name)}</a></div>` : ''}</div></div></td>
-      <td>${badge(i.classification)} ${i.sentiment ? badge(i.sentiment) : ''}${i.needs_response ? `<div class="sub">${esc(i.response_reason || '')}</div>` : ''}</td>
-      <td><b>${esc(i.subject || '')}</b><div class="snippet small">${esc((i.snippet || '').slice(0, 300))}</div></td>
-      <td class="small">${open ? `<div class="btn-row"><button class="btn sm primary" data-action="reply-in" data-id="${i.id}">Reply</button>
-          <button class="btn sm" data-action="reply-outlook" data-id="${i.id}">Outlook</button>
-          <button class="btn sm" data-action="reply-done" data-id="${i.id}">Done</button></div>`
-        : i.handled_at ? `${esc(HOW[i.handled_how] || 'Answered')} · ${fmtDate(i.handled_at)}<br><button class="link small" data-action="reply-in" data-id="${i.id}">View</button> · <button class="link small" data-action="reply-reopen" data-id="${i.id}">Move back to Needs reply</button>`
-        : `${i.return_date ? `Back ${esc(i.return_date)}: follow-up scheduled after return<br>` : ''}${alts.length ? `Alternates: ${alts.map((a) => esc(a.email)).join(', ')}` : ''}${!i.message_id ? '<span class="muted">not linked to an outreach email</span>' : ''}`}</td></tr>`;
-  }).join('')}</tbody></table>` : `<div class="empty">${query.needs === '1' ? 'Nothing waiting for you. Replies with a question will show up here.' : 'Nothing yet. Replies are read from your sending mailboxes (Email setup).'}</div>`}</div>`;
+    <div class="pills" role="tablist" aria-label="Filter replies">
+      ${pill('needs-1', '?needs=1', 'Needs reply', counts.needs_reply)}
+      ${pill('needs-done', '?needs=done', 'Answered', counts.answered ?? undefined)}
+      ${types.filter((t) => by[t] || cur === t).map((t) => pill(t, `?classification=${t}`, LABEL_TEXT[t], by[t] || 0)).join('')}
+      ${pill('', '', 'All', counts.all ?? undefined)}</div>
+    <div class="inbox ${sel && query.id ? 'reading' : ''}">
+      <section class="inbox-list" aria-label="Replies">${items.length ? items.map((i) => `
+        <a class="inbox-item ${sel && sel.id === i.id ? 'on' : ''} ${i.needs_response && !i.handled_at ? 'open' : ''}" href="#/inbox${qs ? `${qs}&` : '?'}id=${i.id}" data-id="${i.id}">
+          <span class="av">${esc(initials(i.contact_name || i.from_name || i.from_email))}</span>
+          <span class="rb"><span class="rt"><b>${esc(i.contact_name || i.from_name || i.from_email)}</b><span class="muted small co">${esc(i.company_name || '')}</span><span class="muted small">${inboxWhen(i.received_at || i.created_at)}</span></span>
+          <span class="rs">${esc((i.snippet || i.subject || '').slice(0, 200))}</span>${inboxBadge(i)}</span></a>`).join('')
+        : `<div class="empty">${query.needs === '1' ? 'Nothing waiting for you. Replies with a question will show up here.' : `Nothing here yet. ${APP} files replies here as they arrive.`}</div>`}</section>
+      <article class="inbox-pane card" id="pane">${sel ? '<p class="muted">Loading…</p>' : items.length ? '<p class="muted">Choose a reply to read it.</p>' : ''}</article>
+    </div>`;
+  if (sel) loadInboxPane(sel.id, qs);
+  else if (!items.length) $('#pane').remove();
+  // Wide screens: open a reply beside the list without reloading the list.
+  $('.inbox-list').addEventListener('click', (e) => {
+    const a = e.target.closest('.inbox-item');
+    if (!a || e.ctrlKey || e.metaKey || matchMedia('(max-width: 760px)').matches) return;
+    e.preventDefault();
+    history.replaceState(null, '', a.getAttribute('href'));
+    $$('.inbox-item.on').forEach((x) => x.classList.remove('on'));
+    a.classList.add('on');
+    loadInboxPane(a.dataset.id, qs).catch((err) => toast(err.message, true));
+  });
   $('#poll').addEventListener('click', () => run(async () => {
     $('#poll').disabled = true; $('#poll').textContent = 'Checking…';
     const r = await api('POST', '/inbox/poll');
     const errs = Object.values(r).filter((x) => x.error);
     toast(errs.length ? `Error: ${errs[0].error}` : `Checked: ${Object.values(r).reduce((a, x) => a + (x.processed || 0), 0)} new`, !!errs.length);
     route();
+  }));
+}
+
+async function loadInboxPane(id, qs) {
+  const pane = $('#pane');
+  if (!pane) return;
+  const i = await GET(`/inbound/${id}`);
+  const open = i.needs_response && !i.handled_at;
+  const why = i.handled_at ? `${HOW_TEXT[i.handled_how] || 'Answered'}, ${fmtDate(i.handled_at)}.` : i.needs_response ? (i.response_reason || 'A person replied and may expect an answer.') : (INBOX_WHY[i.classification]?.(i) || '');
+  const from = i.reply_from;
+  pane.innerHTML = `
+    <a class="pane-back" href="#/inbox${qs}"><svg><use href="#i-back"/></svg>All replies</a>
+    <div class="pane-why">${inboxBadge(i)} ${i.sentiment && i.classification === 'reply' ? badge(i.sentiment) : ''}<span class="muted small">${esc(why)}</span></div>
+    <div><h2 class="pane-subject">${esc(i.subject || '(no subject)')}</h2>
+      <span class="muted small">${esc(i.contact_name || i.from_name || '')}${i.contact_name || i.from_name ? ' · ' : ''}${esc(i.from_email)} · ${fmtDate(i.received_at || i.created_at)}</span></div>
+    <div class="pane-body">${esc(i.body || i.snippet || '')}</div>
+    ${i.sent ? `<details class="pane-sent"><summary>Your email, sent ${fmtDate(i.sent.sent_at)}${i.via_email ? ` from ${esc(i.via_email)}` : ''}</summary><div class="mail-body small">${esc(htmlText(i.sent.body || ''))}</div></details>` : ''}
+    ${i.replies.map((r) => `<div class="thread you"><div class="small muted">${fmtDate(r.sent_at)} · you, from ${esc(r.from_email || '')}</div><div class="mail-body">${esc(r.body)}</div></div>`).join('')}
+    ${open ? `<div class="pane-actions">
+        <a class="btn primary" id="p-outlook" href="#">Answer in Outlook</a>
+        ${from ? '<button class="btn" id="p-write">Reply from ' + APP + '</button>' : ''}
+        <button class="btn" id="p-done">Mark as handled</button></div>
+      ${from ? `<form class="pane-reply hidden" id="p-form"><label class="small muted">Reply from <b>${esc(from.email)}</b>. Their email is quoted below yours.</label>
+        <textarea name="body" rows="6" required placeholder="Hi ${esc((i.contact_name || i.from_name || '').split(' ')[0])},"></textarea>
+        <div class="pane-actions"><button class="btn primary">Send reply</button><button type="button" class="btn" id="p-cancel">Cancel</button></div></form>`
+        : `<p class="muted small">To reply from ${APP}, add your main mailbox in <a href="#/setup">Email setup</a>.</p>`}`
+      : i.handled_at ? '<div class="pane-actions"><button class="btn" data-action="reply-reopen" data-id="' + i.id + '">Move back to Needs reply</button></div>' : ''}
+    <div class="pane-info">
+      <div><span>Company</span><b>${i.company_id ? `<a href="#/company/${i.company_id}">${esc(i.company_name)}</a>` : '–'}</b></div>
+      <div><span>Contact</span><b>${i.contact_id ? `<a href="#/contact/${i.contact_id}">${esc(LABEL_TEXT[i.contact_status] || i.contact_status || 'Open')}</a>` : '–'}</b></div>
+      <div><span>Campaign</span><b>${esc(i.campaign_name || '–')}</b></div>
+    </div>`;
+  if (!open) return;
+  const u = () => outlookUrls(i, $('#p-form')?.elements.body.value || '');
+  const ol = $('#p-outlook', pane);
+  ol.href = u().mailto;
+  ol.addEventListener('click', () => api('POST', `/inbound/${i.id}/handled`, { how: 'outlook' }).then(() => { toast('Opening Outlook. Marked as answered.'); refreshNeeds(); route(); }));
+  $('#p-done', pane).addEventListener('click', () => run(async () => { await api('POST', `/inbound/${i.id}/handled`, { how: 'done' }); toast('Marked as handled'); refreshNeeds(); route(); }));
+  const f = $('#p-form', pane);
+  if (!f) return;
+  $('#p-write', pane).addEventListener('click', () => { f.classList.remove('hidden'); f.elements.body.focus(); });
+  $('#p-cancel', pane).addEventListener('click', () => f.classList.add('hidden'));
+  f.elements.body.addEventListener('input', () => { ol.href = u().mailto; });
+  f.addEventListener('submit', (e) => run(async () => {
+    e.preventDefault();
+    const btn = f.querySelector('button.primary');
+    btn.disabled = true; btn.textContent = 'Sending…';
+    try {
+      const r = await api('POST', `/inbound/${i.id}/reply`, { body: f.elements.body.value });
+      toast(`Reply sent from ${r.from}`); refreshNeeds(); route();
+    } finally { btn.disabled = false; btn.textContent = 'Send reply'; }
   }));
 }
 
@@ -1311,15 +1505,18 @@ async function renderSetup() {
   const state = (ok, bad, text) => `<span class="badge ${ok ? 'b-replied' : bad ? 'b-bounced' : ''}">${esc(text)}</span>`;
   const sending = ov.subdomains.filter((d) => d.account);
 
-  view.innerHTML = `<div class="head"><h1>Email setup</h1><span class="muted">your main domain in, every setting out</span></div>
+  view.innerHTML = `<div class="head"><div><h1>Email setup</h1><p class="muted">Your main domain in, every setting out. ${APP} is the mail server: no mailboxes, no provider to pick, no passwords.</p></div></div>
     <div class="notice lock">${APP} has its own mail server. It sends from ${hasDomains ? ov.subdomains.length : 'a few'} sending subdomains, spread evenly so none gets overheated, and never from <b>${esc(ov.main_domain || 'your main domain')}</b>. Your Outlook mail on ${esc(ov.main_domain || 'the main domain')} and its DNS records stay as they are. Every email has the same reply address, <b>${esc(srv.reply_to || 'replies@reply.your-domain')}</b>, so all replies and bounces come back to one inbox, here in ${APP}.</div>
 
     <div class="card setup-step"><h2><span class="step-n">1</span>Your domain</h2>
       <form class="form" id="s1"><div class="row">
         <label>Main domain<input name="main_domain" required value="${esc(ov.main_domain)}" placeholder="kokallogistics.com" autocapitalize="off" spellcheck="false" ${ov.locked_domain ? 'readonly title="The domain you signed up with"' : ''}></label>
-        <label>How many sending subdomains<select name="count" id="s-count">${[1, 2, 3, 4, 5, 6, 7, 8].filter((n) => n >= ov.subdomains.length).map((n) => `<option value="${n}" ${(ov.subdomains.length || 5) === n ? 'selected' : ''}>${n}${n === 5 ? ' (recommended)' : ''} · ${sendingPlan(n).perDay}/day</option>`).join('')}</select></label>
       </div>
-      <p class="small plan-note" id="s-plan"></p><div class="row">
+      <div class="lbl-group"><span class="lbl-t">How many sending subdomains <span class="muted small">(5 is a good start; you can add more later)</span></span>
+        <input type="hidden" name="count" id="s-count" value="${ov.subdomains.length || 5}">
+        <div class="seg" role="radiogroup" aria-label="Sending subdomains">${[1, 2, 3, 4, 5, 6, 7, 8].map((n) => `<button type="button" role="radio" data-n="${n}" aria-checked="${(ov.subdomains.length || 5) === n}" ${n < ov.subdomains.length ? 'disabled title="You can add subdomains, not remove them"' : ''}>${n}</button>`).join('')}</div>
+        <div class="plan-box" id="s-plan"></div></div>
+      <div class="row">
         <label>Sender name (what people see)<input name="sender_name" value="${esc(ov.sender_name)}" placeholder="Your company name"></label>
         <label>Forward questions to (optional)<input name="forward_to" type="email" value="${esc(srv.forward_to)}" placeholder="you@${esc(ov.main_domain || 'kokallogistics.com')}"></label>
       </div>
@@ -1338,7 +1535,16 @@ async function renderSetup() {
         <li><b>Add</b> the records below. Don't edit or delete any record that's already there: those run your Outlook mail.</li>
         ${srv.shared ? `<li>Nothing to do on a server: ${APP} sends for you from its shared mail server <code>${esc(srv.mail_host)}</code>.</li>` : `<li>In Hostinger hPanel, open your VPS → Settings → <b>Reverse DNS (PTR)</b> and set it to <code>${esc(srv.mail_host)}</code>.</li>`}
       </ol>
-      <div class="toolbar"><button class="btn" id="s-pdf">Download PDF</button><button class="btn" data-action="copy" data-v="${esc(ov.dns_text)}">Copy all records</button><button class="btn" id="s-check">Check everything</button><span class="small muted" id="s-check-out"></span></div>
+      <div class="sub-chips">
+        <span class="badge ${allOk(srv.records, srvChk) ? 'b-replied' : srv.last_check ? 'b-bounced' : ''}">Mail server and reply inbox · ${srv.records.filter((r) => srvChk[`${r.type}:${r.name}`]?.status === 'ok').length} of ${srv.records.length} found</span>
+        ${ov.subdomains.map((d) => {
+    const c = checkOf(d);
+    const n = d.records.filter((r) => c[`${r.type}:${r.name}`]?.status === 'ok').length;
+    const paused = d.account?.paused;
+    return `<span class="badge ${paused ? 'b-out_of_office' : n === d.records.length ? 'b-replied' : d.last_check ? 'b-bounced' : ''}">${esc(d.domain.split('.')[0])} · ${paused ? 'paused' : d.last_check ? `${n} of ${d.records.length} found` : 'not checked'}</span>`;
+  }).join('')}
+      </div>
+      <div class="toolbar"><button class="btn primary" id="s-pdf">Download PDF</button><button class="btn" data-action="copy" data-v="${esc(ov.dns_text)}">Copy all records</button><button class="btn" id="s-check">Check everything</button><span class="small muted" id="s-check-out"></span></div>
       <details class="sd" ${allOk(srv.records, srvChk) ? '' : 'open'}><summary class="sd-head"><b>${srv.shared ? 'Reply inbox' : 'Mail server and reply inbox'}</b> ${allOk(srv.records, srvChk) ? '<span class="badge b-replied">all records found</span>' : ''}<span class="muted small">${esc(srv.mail_host)} · ${esc(srv.ip || 'IP not known yet')}</span></summary>
         ${srv.ip ? '' : '<p class="err small">' + APP + ' couldn\'t find this server\'s IP. Enter it under “More options” in step 1 (Hostinger hPanel → VPS → Overview).</p>'}
         ${recTable(srv.records, srvChk)}</details>
@@ -1386,9 +1592,13 @@ async function renderSetup() {
 
   const showPlan = () => {
     const n = Number($('#s-count').value), p = sendingPlan(n);
-    $('#s-plan').innerHTML = `With ${n} subdomain${n > 1 ? 's' : ''}: your first 1,000 emails take about <b>${p.firstDays} working days</b> while the subdomains warm up. After about ${p.weeks} weeks they are at full speed: up to <b>${p.perDay.toLocaleString()} emails a day</b>, so 1,000 contacts take ${p.warmDays === 1 ? 'a day' : `${p.warmDays} days`}.`;
+    $$('.seg button').forEach((b) => b.setAttribute('aria-checked', String(Number(b.dataset.n) === n)));
+    const fig = (l, v, h) => `<div><span>${l}</span><b>${v}</b><span>${h}</span></div>`;
+    $('#s-plan').innerHTML = fig('First 1,000 emails', `${p.firstDays} working days`, 'while the subdomains warm up')
+      + fig('Once warmed up', `${p.perDay.toLocaleString()} a day`, `after about ${p.weeks} weeks`)
+      + fig('1,000 contacts then take', p.warmDays === 1 ? 'a day' : `${p.warmDays} days`, `with ${n} ${n === 1 ? 'subdomain' : 'subdomains'}`);
   };
-  $('#s-count').addEventListener('change', showPlan);
+  $$('.seg button').forEach((b) => b.addEventListener('click', () => { $('#s-count').value = b.dataset.n; showPlan(); }));
   showPlan();
   $('#s-pdf')?.addEventListener('click', () => run(async () => {
     const r = await saveFile(`DNS settings ${ov.main_domain}.pdf`, dnsPdf(ov, { brand: APP, color: BRAND.color }), 'application/pdf');

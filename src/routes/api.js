@@ -6,7 +6,7 @@ import { brandName } from '../brand.js';
 import { encrypt, decrypt, token } from '../crypto.js';
 import { parseSpreadsheet } from '../import/parse.js';
 import { detectMapping, FIELDS } from '../import/columns.js';
-import { importRows, upsertContact, mapRow } from '../import/importer.js';
+import { importRows, upsertContact, mapRow, summarizeImport } from '../import/importer.js';
 import nodemailer from 'nodemailer';
 import { enqueue, processQueue, resetPacing, estimate, outreachAccounts, isMainAccount, mainAccount } from '../mail/queue.js';
 import { overview as setupOverview, setupDomain, connectMainMailbox, checkServer, sendTest, dnsText, MAIL_HOSTS } from '../setup.js';
@@ -51,8 +51,38 @@ api.get('/stats', (req, res) => {
     recent_inbound: all(`SELECT i.*, c.full_name contact_name FROM inbound i LEFT JOIN contacts c ON c.id = i.contact_id
                          ORDER BY i.id DESC LIMIT 8`),
     accounts: all('SELECT id, name, from_email, imap_host, imap_last_check, imap_error, active FROM mail_accounts'),
+    week: { this: weekStats(0), last: weekStats(1) },
+    handled_auto: get("SELECT COUNT(*) n FROM inbound WHERE needs_response = 0 AND created_at >= datetime('now','-7 days')").n,
+    senders: outreachAccounts().map((a) => ({
+      id: a.id, from_email: a.from_email, allowance: dailyAllowance(a),
+      cap: Number(a.daily_limit) || 0, warming: !!Number(a.warmup_enabled) && dailyAllowance(a) < (Number(a.daily_limit) || 0),
+      full_speed_in: fullSpeedIn(a),
+      sent_today: get("SELECT COUNT(*) n FROM messages WHERE account_id = ? AND sent_at >= date('now')", a.id).n,
+      queued: get("SELECT COUNT(*) n FROM messages WHERE account_id = ? AND status = 'queued'", a.id).n,
+      paused: !!(a.paused_until && new Date(`${a.paused_until.replace(' ', 'T')}Z`) > new Date()), pause_reason: a.pause_reason || null,
+    })),
+    campaigns: all(`SELECT ca.id, ca.name, ca.created_at, COUNT(m.id) total, SUM(m.status = 'queued') queued, SUM(m.sent_at IS NOT NULL) sent,
+        SUM(m.first_opened_at IS NOT NULL) opened, SUM(m.replied_at IS NOT NULL) replied, SUM(m.label IN ('bounced','blocked')) bounced
+      FROM campaigns ca LEFT JOIN messages m ON m.campaign_id = ca.id GROUP BY ca.id ORDER BY ca.id DESC LIMIT 4`),
   });
 });
+
+/** Days until warm-up reaches the account's daily limit (0 when it already has). */
+function fullSpeedIn(a) {
+  const left = (Number(a.daily_limit) || 0) - dailyAllowance(a);
+  if (!Number(a.warmup_enabled) || left <= 0) return 0;
+  return Math.ceil(left / (Number(a.warmup_increment) || 1));
+}
+
+/** Sent, opened, replied and bounced for the 7 days ending `weeksAgo` weeks ago. */
+function weekStats(weeksAgo) {
+  const from = `-${7 * (weeksAgo + 1)} days`, to = `-${7 * weeksAgo} days`;
+  const r = get(`SELECT COUNT(*) sent, COALESCE(SUM(first_opened_at IS NOT NULL),0) opened, COALESCE(SUM(replied_at IS NOT NULL),0) replied,
+      COALESCE(SUM(label IN ('bounced','blocked')),0) bounced
+    FROM messages WHERE datetime(sent_at) >= datetime('now', ?) AND (? = 0 OR datetime(sent_at) < datetime('now', ?))`, from, weeksAgo, to);
+  const rate = (n) => (r.sent ? n / r.sent : 0);
+  return { ...r, open_rate: rate(r.opened), reply_rate: rate(r.replied), bounce_rate: rate(r.bounced) };
+}
 
 // ---------------------------------------------------------------- contacts
 const SORTS = {
@@ -309,8 +339,17 @@ api.post('/import/preview', upload.single('file'), wrap(async (req, res) => {
   uploads.set(id, { headers, rows, filename: req.file.originalname, at: Date.now(), ws: wsKey() });
   const mapping = detectMapping(headers);
   const withEmail = rows.filter((r) => mapRow(r, mapping).email).length;
-  res.json({ upload_id: id, filename: req.file.originalname, headers, mapping, fields: FIELDS, total: rows.length, with_email: withEmail, sample: rows.slice(0, 5) });
+  res.json({ upload_id: id, filename: req.file.originalname, headers, mapping, fields: FIELDS, total: rows.length, with_email: withEmail, sample: rows.slice(0, 5),
+    summary: summarizeImport(rows, mapping) });
 }));
+
+// What the import would do with a changed column mapping (nothing is saved).
+api.post('/import/summary', (req, res) => {
+  const b = req.body || {};
+  const up = uploads.get(b.upload_id)?.ws === wsKey() ? uploads.get(b.upload_id) : null;
+  if (!up) return res.status(400).json({ error: 'Upload expired, please upload the file again' });
+  res.json(summarizeImport(up.rows, b.mapping || detectMapping(up.headers)));
+});
 
 api.post('/import/commit', (req, res) => {
   const b = req.body || {};
@@ -555,10 +594,10 @@ api.post('/messages/:id/label', (req, res) => {
 });
 
 // ---------------------------------------------------------------- inbox
-const INBOUND_SQL = `SELECT i.*, c.full_name contact_name, c.email contact_email, co.name company_name, co.id company_id,
-    m.subject sent_subject, a.from_email via_email
+const INBOUND_SQL = `SELECT i.*, c.full_name contact_name, c.email contact_email, c.status contact_status, co.name company_name, co.id company_id,
+    m.subject sent_subject, a.from_email via_email, ca.name campaign_name
   FROM inbound i LEFT JOIN contacts c ON c.id = i.contact_id LEFT JOIN companies co ON co.id = c.company_id
-  LEFT JOIN messages m ON m.id = i.message_id LEFT JOIN mail_accounts a ON a.id = i.account_id`;
+  LEFT JOIN messages m ON m.id = i.message_id LEFT JOIN mail_accounts a ON a.id = i.account_id LEFT JOIN campaigns ca ON ca.id = m.campaign_id`;
 api.get('/inbound', (req, res) => {
   const where = [];
   const params = [];
@@ -569,6 +608,9 @@ api.get('/inbound', (req, res) => {
 });
 api.get('/inbound/counts', (req, res) => res.json({
   needs_reply: get('SELECT COUNT(*) n FROM inbound WHERE needs_response = 1 AND handled_at IS NULL').n,
+  answered: get('SELECT COUNT(*) n FROM inbound WHERE needs_response = 1 AND handled_at IS NOT NULL').n,
+  all: get('SELECT COUNT(*) n FROM inbound').n,
+  by_type: Object.fromEntries(all('SELECT classification, COUNT(*) n FROM inbound GROUP BY classification').map((r) => [r.classification, r.n])),
 }));
 api.get('/inbound/:id', (req, res) => {
   const i = get(`${INBOUND_SQL} WHERE i.id = ?`, int(req.params.id));

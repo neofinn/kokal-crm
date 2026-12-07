@@ -140,3 +140,33 @@ export function importRows(rows, mapping, { listName, sourceFile = null, overwri
     return result;
   });
 }
+
+/**
+ * What importing these rows would do, without saving anything: new and existing contacts, companies,
+ * rows skipped for no email, repeats in the file, and addresses that will never be emailed (suppressed).
+ */
+export function summarizeImport(rows, mapping) {
+  const out = { rows: rows.length, new: 0, existing: 0, companies: 0, no_email: 0, repeats: 0, suppressed: 0 };
+  const emails = new Set();
+  const companies = new Set();
+  for (const row of rows) {
+    const m = mapRow(row, mapping);
+    const email = String(m.email || '').trim().toLowerCase();
+    if (!isEmail(email)) { out.no_email++; continue; }
+    if (emails.has(email)) { out.repeats++; continue; }
+    emails.add(email);
+    const ed = emailDomain(email);
+    const key = domainFromUrl(m.company.website) || (ed && !FREE_DOMAINS.has(ed) ? ed : null) || companyNameKey(m.company.name);
+    if (key) companies.add(key);
+  }
+  const list = [...emails];
+  for (let i = 0; i < list.length; i += 500) {
+    const part = list.slice(i, i + 500);
+    const q = part.map(() => '?').join(',');
+    out.existing += get(`SELECT COUNT(*) n FROM contacts WHERE email IN (${q})`, ...part).n;
+    out.suppressed += get(`SELECT COUNT(*) n FROM suppressions WHERE email IN (${q})`, ...part).n;
+  }
+  out.new = emails.size - out.existing;
+  out.companies = companies.size;
+  return out;
+}
