@@ -39,6 +39,10 @@ out of office, left the company, bounced, blocked, unsubscribed**.
 * Open and click tracking only work if `PUBLIC_URL` is a public address that recipients' mail clients can reach.
 * Reply, auto-reply and bounce detection need IMAP access to the mailbox you send from.
 
+## Going live
+
+See **[DEPLOY.md](DEPLOY.md)** to run Kokal on a Hostinger VPS (or any Docker host) at `https://crm.yourdomain.com`, with automatic HTTPS and Hostinger Email presets.
+
 ## Quick start
 
 Requires **Node.js 22.5+**. The database is the SQLite engine built into Node, so there is nothing to compile.

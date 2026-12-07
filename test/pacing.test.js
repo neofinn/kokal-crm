@@ -171,3 +171,12 @@ test('domain wizard stores an encrypted DKIM key and builds records', () => {
   assert.throws(() => api.createDomain({ domain: 'hello.kokal.test' }), /already/);
   assert.throws(() => api.createDomain({ domain: 'not a domain' }), /valid/);
 });
+
+test('Hostinger Email DNS plan', async () => {
+  const { buildRecords } = await import('../src/domains/plan.js');
+  const recs = buildRecords('getkokallogistics.com', { provider: 'hostinger' });
+  const spf = recs.find((r) => r.type === 'TXT' && r.value.startsWith('v=spf1'));
+  assert.match(spf.value, /include:_spf\.mail\.hostinger\.com/);
+  assert.deepEqual(recs.filter((r) => r.type === 'MX').map((r) => [r.priority, r.value]), [[5, 'mx1.hostinger.com'], [10, 'mx2.hostinger.com']]);
+  assert.equal(recs.filter((r) => r.type === 'CNAME' && /hostingermail-[abc]\._domainkey/.test(r.name)).length, 3);
+});

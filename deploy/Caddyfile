@@ -1,0 +1,10 @@
+{$DOMAIN} {
+	encode gzip
+	reverse_proxy kokal:3000
+}
+
+# Branded tracking host (optional): point track.<sending-domain> CNAMEs at {$DOMAIN}
+# and add each one here so Caddy issues its certificate, e.g.
+# track.outreach.kokallogistics.com {
+# 	reverse_proxy kokal:3000
+# }

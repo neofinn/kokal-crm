@@ -774,6 +774,7 @@ async function renderInbox(query) {
 const PRESETS = {
   gmail: { smtp_host: 'smtp.gmail.com', smtp_port: 465, smtp_secure: true, imap_host: 'imap.gmail.com', imap_port: 993, imap_secure: true, speed: 'balanced', note: 'Use an App Password (Google Account → Security → App passwords). Google Workspace: daily limit ~2,000.' },
   outlook: { smtp_host: 'smtp.office365.com', smtp_port: 587, smtp_secure: false, imap_host: 'outlook.office365.com', imap_port: 993, imap_secure: true, speed: 'outlook-safe', note: 'SMTP AUTH must be enabled for the mailbox in Microsoft 365 admin. Outlook-safe speed applied.' },
+  hostinger: { smtp_host: 'smtp.hostinger.com', smtp_port: 465, smtp_secure: true, imap_host: 'imap.hostinger.com', imap_port: 993, imap_secure: true, speed: 'outlook-safe', note: 'Use the mailbox address and its password from hPanel → Emails. If a domain uses Hostinger nameservers, its SPF, DKIM and MX records are added automatically.' },
   zoho: { smtp_host: 'smtp.zoho.com', smtp_port: 465, smtp_secure: true, imap_host: 'imap.zoho.com', imap_port: 993, imap_secure: true, note: 'Use an app-specific password if 2FA is on.' },
   custom: { note: '' },
 };
@@ -865,7 +866,7 @@ async function accountForm(a) {
   const sameLogin = isNew || !a.imap_user;
   modal(`<h2>${isNew ? 'Add' : 'Edit'} sending account</h2>
     <form class="form" id="af" autocomplete="off">
-      ${isNew ? `<label>Provider<select id="preset"><option value="custom">Custom SMTP / IMAP</option><option value="outlook">Outlook / Microsoft 365</option><option value="gmail">Gmail / Google Workspace</option><option value="zoho">Zoho Mail</option></select></label>` : ''}
+      ${isNew ? `<label>Provider<select id="preset"><option value="custom">Custom SMTP / IMAP</option><option value="hostinger">Hostinger Email</option><option value="outlook">Outlook / Microsoft 365</option><option value="gmail">Gmail / Google Workspace</option><option value="zoho">Zoho Mail</option></select></label>` : ''}
       <p class="small muted" id="preset-note"></p>
       <div class="row"><label>From name<input name="from_name" value="${esc(a.from_name || '')}" placeholder="Your Name"></label>
         <label>From email *<input name="from_email" type="email" required value="${esc(a.from_email || '')}"></label></div>
@@ -1006,7 +1007,7 @@ async function renderDomains() {
       <div class="card"><h2>Add a sending domain</h2>
         <form class="form" id="nf">
           <label>Domain<input name="domain" id="nd" required placeholder="hello.acme.com"></label>
-          <label>Mailboxes on it are hosted by<select name="provider"><option value="microsoft">Microsoft 365 / Outlook</option><option value="google">Google Workspace</option><option value="custom">Other SMTP (Kokal signs DKIM)</option></select></label>
+          <label>Mailboxes on it are hosted by<select name="provider"><option value="hostinger">Hostinger Email</option><option value="microsoft">Microsoft 365 / Outlook</option><option value="google">Google Workspace</option><option value="custom">Other SMTP (Kokal signs DKIM)</option></select></label>
           <label>Extra SPF sources (other SMTP only)<input name="spf_extra" placeholder="include:mailgun.org ip4:203.0.113.5"></label>
           <button class="btn primary">Create DNS plan</button>
         </form>
@@ -1048,7 +1049,7 @@ function healthBadge(h) {
 function domainCard(d) {
   const chk = Object.fromEntries((d.last_check?.checks || []).map((c) => [`${c.type}:${c.name}`, c]));
   return `<div class="card" id="dom-${d.id}"><div class="head"><h2 style="margin:0">${esc(d.domain)}</h2>${healthBadge(d.health)}
-      <span class="badge">${esc(d.kind)}</span><span class="muted small">${esc({ google: 'Google Workspace', microsoft: 'Microsoft 365', custom: 'Other SMTP' }[d.mail_provider])}</span><div class="spacer"></div>
+      <span class="badge">${esc(d.kind)}</span><span class="muted small">${esc({ google: 'Google Workspace', microsoft: 'Microsoft 365', hostinger: 'Hostinger Email', custom: 'Other SMTP' }[d.mail_provider])}</span><div class="spacer"></div>
       <button class="btn sm" data-action="check-domain" data-id="${d.id}">Check DNS now</button>
       <button class="btn sm" data-action="cf-domain" data-id="${d.id}">Create in Cloudflare</button>
       <button class="btn sm danger" data-action="del-domain" data-id="${d.id}">Remove</button></div>
