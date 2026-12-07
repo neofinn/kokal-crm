@@ -7,6 +7,7 @@
 # to update: your settings (deploy/.env) and data are kept, and a backup is taken first.
 #   KOKAL_REF=<branch or tag>   install another version (default: main)
 #   KOKAL_DIR=<folder>          install somewhere else (default: /opt/kokal-crm)
+#   KOKAL_DOWNLOAD_ONLY=1       only download the code (ai-install.sh uses this, then lets an AI agent install)
 set -euo pipefail
 
 REPO="neofinn/kokal-crm"
@@ -35,4 +36,5 @@ mv "$NEW" "$DIR"
 [ -f "$TMP/.env.keep" ] && cp -p "$TMP/.env.keep" "$DIR/deploy/.env"
 rm -rf "$DIR.old"
 
+if [ "${KOKAL_DOWNLOAD_ONLY:-}" = 1 ]; then echo "Code is in $DIR"; exit 0; fi
 exec bash "$DIR/deploy/install.sh" "$@"
