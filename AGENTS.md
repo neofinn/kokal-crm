@@ -67,7 +67,8 @@ npm run package              # the zip given to companies, in dist/ (packs the l
 * `src/mail/*`: direct sending (`direct.js`), the reply inbox (`inbound-server.js`, `receive.js`), reply
   classification and pacing.
 * `src/import/*`: CSV and Excel import.
-* `src/timezones.js`: a company's time zone from its office location or website; `src/mail/pacing.js` has the sending-hours rules.
+* `src/places.js`: 34,000 real cities with their time zones (`src/data/places.js`, generated from GeoNames by
+  `scripts/build-places.mjs`). `src/timezones.js`: a company's time zone from its office location or website; `src/mail/pacing.js` has the sending-hours rules.
 * `public/app.js`: the whole UI. `public/dnspdf.js` builds the DNS settings PDF.
 * `deploy/`: the installer, Docker Compose, Caddy, backups and updates.
 

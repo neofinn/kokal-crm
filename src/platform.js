@@ -3,6 +3,7 @@
 // email, and the domain decides which company they belong to. The first verified person from a
 // domain becomes that company's admin; everyone after them waits for an admin to approve them.
 // This file keeps the list of companies and people in its own small database.
+import { isTimeZone } from './timezones.js';
 import { DatabaseSync } from 'node:sqlite';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
@@ -192,7 +193,7 @@ export function workspaceForToken(token) {
  * First run of a company's own Kokal: the person holding the setup code (printed by the
  * installer) names the CRM, gives the company domain and becomes its first admin.
  */
-export function install({ code, company, domain, name, email, password, brandName, color, logo, office }) {
+export function install({ code, company, domain, name, email, password, brandName, color, logo, office, officeTz }) {
   if (!needsInstall()) throw err('This CRM is already set up. Sign in instead.', 409);
   const given = Buffer.from(String(code || '').trim().toUpperCase());
   const want = Buffer.from(config.setupCode.toUpperCase());
@@ -211,7 +212,8 @@ export function install({ code, company, domain, name, email, password, brandNam
   if (ws.domain !== d) prun('UPDATE workspaces SET domain = ?, name = ? WHERE id = ?', d, co, ws.id);
   // Where the office is sets the time zone of the sending hours (Settings → Sending hours).
   const where = String(office || '').trim().slice(0, 200);
-  if (where) inWorkspace(ws, () => setSettings({ office_location: where }));
+  const tz = where && isTimeZone(officeTz) ? officeTz : '';
+  if (where) inWorkspace(ws, () => setSettings({ office_location: where, office_location_tz: tz }));
   const r = prun("INSERT INTO users (workspace_id, email, name, pass_hash, role, status, verified_at, approved_at) VALUES (?, ?, ?, ?, 'admin', 'active', datetime('now'), datetime('now'))",
     ws.id, addr, who, hashPassword(password));
   return userById(Number(r.lastInsertRowid));

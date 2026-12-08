@@ -1,5 +1,6 @@
 // Sign-up, sign-in, the company admin page (people) and the platform page (companies).
 import express from 'express';
+import { placeRoutes } from './places.js';
 import { config } from '../config.js';
 import { sign, unsign } from '../crypto.js';
 import { inWorkspace } from '../db.js';
@@ -41,6 +42,8 @@ const wrap = (fn) => (req, res) => Promise.resolve(fn(req, res)).catch((e) => re
 
 // ---- public: no session needed
 export const authPublic = express.Router();
+// Place search and time zones, for first-run setup.
+authPublic.use('/api', placeRoutes(express.Router()));
 authPublic.use(express.json({ limit: '1mb' }));   // logos are sent as data URLs
 authPublic.get('/api/brand', (req, res) => res.json(config.noAuth ? { name: 'Kokal CRM', color: '#1240e0', logo: '' } : getBrand()));
 authPublic.get('/api/me', (req, res) => {
@@ -63,7 +66,7 @@ authPublic.post('/api/auth/signup', wrap(async (req, res) => {
 authPublic.post('/api/install', wrap(async (req, res) => {
   const b = req.body || {};
   const u = install({ code: b.setup_code, company: b.company, domain: b.domain, name: b.name, email: b.email, password: b.password,
-    brandName: b.brand_name, color: b.color, logo: b.logo, office: b.office_location });
+    brandName: b.brand_name, color: b.color, logo: b.logo, office: b.office_location, officeTz: b.office_location_tz });
   setSession(req, res, u);
   res.json({ ok: true });
 }));

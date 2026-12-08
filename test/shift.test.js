@@ -29,7 +29,16 @@ test('finds the time zone from an office location, then the website', () => {
   assert.equal(tz({ website: 'https://www.acme.co.uk/about' }), 'Europe/London');
   assert.equal(tz({ email: 'anna@firma.de' }), 'Europe/Berlin');
   assert.equal(tz({ website: 'acme.com' }), null);                            // .com says nothing
-  assert.equal(guessTimeZone({ city: 'Pune', country: 'India' }).from, 'country');
+  assert.equal(guessTimeZone({ city: 'Pune', country: 'India' }).from, 'city');
+  // Real cities anywhere: the region picks between cities of the same name.
+  assert.equal(tz({ location: 'London, Ontario' }), 'America/Toronto');
+  assert.equal(tz({ location: '12 Fore St, Portland, ME 04101' }), 'America/New_York');
+  assert.equal(tz({ location: 'Portland, Oregon' }), 'America/Los_Angeles');
+  assert.equal(tz({ city: 'Yekaterinburg', country: 'Russia' }), 'Asia/Yekaterinburg');
+  assert.equal(tz({ city: 'Manaus', country: 'Brazil' }), 'America/Manaus');
+  assert.equal(tz({ location: 'Bombay' }), 'Asia/Kolkata');
+  assert.equal(tz({ location: 'Nairobi' }), 'Africa/Nairobi');
+  assert.equal(tz({ location: 'Ulaanbaatar, Mongolia' }), 'Asia/Ulaanbaatar');
 });
 
 test('days wrap, and the shift opens at the start time on the next working day', () => {
@@ -103,7 +112,7 @@ test('each email is scheduled inside its company\'s office hours, in the company
   assert.equal(m('d@gmail.com').recipient_tz, 'America/Sao_Paulo');
   assert.equal(m('e@unknown.test').recipient_tz, 'Asia/Kolkata');          // unknown: your office's
   // Saved on the company, with where it came from, for the company page.
-  assert.deepEqual({ ...db.get("SELECT timezone, timezone_from FROM companies WHERE name = 'Tokyo Co'") }, { timezone: 'Asia/Tokyo', timezone_from: 'country' });
+  assert.deepEqual({ ...db.get("SELECT timezone, timezone_from FROM companies WHERE name = 'Tokyo Co'") }, { timezone: 'Asia/Tokyo', timezone_from: 'city' });
   for (const e of ['a@tokyo.test', 'b@ny.test', 'c@firma.de', 'd@gmail.com', 'e@unknown.test']) {
     const msg = m(e);
     const at = new Date(`${msg.scheduled_at.replace(' ', 'T')}Z`);
@@ -132,6 +141,21 @@ test('each email is scheduled inside its company\'s office hours, in the company
     assert.deepEqual(shift.days, [0, 1, 2, 3, 4]);
     assert.equal(shift.office_tz, 'Asia/Kolkata');
     assert.equal(shift.office_tz_from, 'office');
+    // Real places: search any city, and the one picked sets the exact time zone.
+    const places = (await call('GET', '/places?q=springfield, il')).body;
+    assert.deepEqual(places[0], { name: 'Springfield', region: 'Illinois', country: 'United States', cc: 'US', tz: 'America/Chicago', label: 'Springfield, Illinois, United States' });
+    assert.equal((await call('GET', '/places?q=bombay')).body[0].tz, 'Asia/Kolkata');
+    assert.equal((await call('GET', '/places?q=m')).body.length, 0);
+    const zones = (await call('GET', '/zones')).body;
+    assert.ok(zones.length > 300 && zones.some((z) => z.tz === 'Asia/Kathmandu' && z.country === 'Nepal'));
+    assert.equal((await call('PUT', '/settings', { office_location: 'Springfield, Illinois, United States', office_location_tz: 'America/Chicago' })).status, 200);
+    assert.deepEqual([(await call('GET', '/shift')).body.office_tz, (await call('GET', '/shift')).body.office_tz_from], ['America/Chicago', 'office']);
+    assert.match((await call('PUT', '/settings', { office_location: 'x', office_location_tz: 'Nowhere/Land' })).body.error, /from the list/);
+    // Typed by hand: the picked time zone is dropped and the city is looked up.
+    await call('PUT', '/settings', { office_location: 'Kathmandu' });
+    assert.equal(db.getSettings().office_location_tz, '');
+    assert.equal((await call('GET', '/shift')).body.office_tz, 'Asia/Kathmandu');
+    await call('PUT', '/settings', { office_location: 'Mumbai, India' });
     assert.equal(typeof shift.office_open, 'boolean');
     // In your office's time zone, every email waits for your office's hours, wherever the client is.
     assert.equal((await call('PUT', '/settings', { shift_by_recipient: '0' })).status, 200);

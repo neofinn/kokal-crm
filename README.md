@@ -20,9 +20,10 @@ out of office, left the company, bounced, blocked, unsubscribed**.
 * **Safe sending.** Each sending subdomain warms up on its own, from 10 emails a day to 120. Kokal pauses a sender
   by itself if receiving servers push back or bounces rise.
 * **Sending hours: your team's working hours.** Set a start and end time and a first and last day (Monday to
-  Friday, or Sunday to Thursday for the Gulf). They run in your office's time zone, picked from the office location
-  you give at first run. Selling abroad? Switch to each client's own time zone: Kokal works out each company's from
-  its office location, or its website's country domain, and you can change it on the company's page.
+  Friday, or Sunday to Thursday for the Gulf). They run in your office's time zone: type your city and pick it from
+  34,000 real places worldwide, each with its real time zone, daylight saving included. Selling abroad? Switch to
+  each client's own time zone: Kokal finds each company's from the city in its address, or its website's country
+  domain, and you can change it on the company's page.
 * **Big imports are quick.** An Excel or CSV file of 1,000 contacts imports in under a second, and 20,000 in a few
   seconds. Contacts are cleaned up, de-duplicated and grouped by company.
 * **DNS made simple.** Type your domain in **Email setup**. Kokal lists every DNS record, checks them, and gives
@@ -241,3 +242,9 @@ Kokal is its own mail server: no mailboxes to create, no SMTP passwords. Open **
 ## Needs reply
 
 A human reply that asks a question or shows interest goes to **Inbox → Needs reply** (count shown in the menu and on the dashboard). Outreach to that person has already stopped. Answer it with **Send reply** (from your main mailbox, threaded, no tracking) or **Outlook** (opens a reply with their email quoted), or mark it done.
+
+## Credits
+
+City and time zone data: [GeoNames](https://www.geonames.org), licensed under
+[CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Rebuild it with `node scripts/build-places.mjs <folder>`
+(the script says which files to download).

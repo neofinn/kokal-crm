@@ -1,3 +1,4 @@
+import { placeRoutes } from './places.js';
 import express from 'express';
 import multer from 'multer';
 import { ImapFlow } from 'imapflow';
@@ -22,6 +23,7 @@ import { isEmail } from '../util.js';
 import { ROLES, STAGES, assignCompany, convertCompany, convertFromContact, setStage, releaseMember, teamOverview, handoverEmail } from '../team.js';
 
 export const api = express.Router();
+placeRoutes(api);
 api.use(express.json({ limit: '5mb' }));
 
 const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 50 * 1024 * 1024 } });
@@ -706,6 +708,8 @@ api.put('/settings', (req, res) => {
 function shiftError(b) {
   for (const k of ['shift_start', 'shift_end']) if (k in b && !/^([01]\d|2[0-3]):[0-5]\d$/.test(String(b[k]))) return 'Use a time like 09:00 for the sending hours';
   for (const k of ['shift_first_day', 'shift_last_day']) if (k in b && !/^[0-6]$/.test(String(b[k]))) return 'Pick the first and last sending day';
+  if (b.office_location_tz && !isTimeZone(b.office_location_tz)) return 'Pick your office location from the list';
+  if ('office_location' in b && !('office_location_tz' in b)) b.office_location_tz = '';   // typed by hand: worked out again
   if (b.shift_timezone && !isTimeZone(b.shift_timezone)) return `"${b.shift_timezone}" is not a time zone. Use one like Asia/Kolkata or Europe/London.`;
   return null;
 }

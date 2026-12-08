@@ -131,7 +131,8 @@ function installScreen() {
       <h3>Your company</h3>
       <div class="row"><label>Company name<input name="company" required placeholder="Kokal Logistics" autocomplete="organization"></label>
         <label>Company domain<input name="domain" required placeholder="kokallogistics.com" autocapitalize="off" spellcheck="false"></label></div>
-      <label>Office location<input name="office_location" placeholder="Mumbai, India" autocomplete="address-level2"><span class="muted small hint">City and country. Sets the time zone of your sending hours.</span></label>
+      <label class="place-field">Office location<input name="office_location" placeholder="Start typing your city" spellcheck="false"><input type="hidden" name="office_location_tz">
+        <span class="muted small hint" id="i-tz">Your city. Sets the time zone of your sending hours.</span></label>
       <p class="muted small hint" id="i-dom"></p>
       <h3>Branding</h3>
       <label>Name of your CRM<input name="brand_name" placeholder="Kokal CRM"></label>
@@ -159,6 +160,7 @@ function installScreen() {
       <p class="muted small">Emails to your team (sign-up, approvals, password resets) come from <b id="pv-name3"></b>.</p>
     </aside>`;
   const f = $('#inst');
+  placePicker(f.office_location, f.office_location_tz, (p) => { $('#i-tz').innerHTML = `Time zone: <b>${esc(p.tz)}</b> · ${esc(zoneNow(p.tz))}. Your sending hours use it.`; });
   let logo = '';
   const name = () => f.brand_name.value.trim() || (f.company.value.trim() ? `${f.company.value.trim()} CRM` : 'Kokal CRM');
   const domain = () => f.domain.value.trim().toLowerCase().replace(/^https?:\/\//, '').replace(/^www\./, '').replace(/\/.*/, '');
@@ -469,6 +471,68 @@ function shiftText(sh) {
   const days = sh.days.length === 7 ? 'Every day' : sh.days.length === 1 ? DAY_NAMES[sh.days[0]] : `${DAY_NAMES[sh.days[0]]} to ${DAY_NAMES[sh.days.at(-1)]}`;
   const hours = sh.start === sh.end ? 'at any hour' : `${sh.start}–${sh.end}`;
   return `${days}, ${hours}, ${sh.byRecipient ? 'in each company\'s own time zone' : `${zoneName(sh.tz)} time (your office)`}`;
+}
+
+// ------------------------------------------------------------------ real places and time zones
+/** Minutes ahead of UTC in a zone right now (daylight saving included). */
+function utcOffset(tz, d = new Date()) {
+  try {
+    const v = new Intl.DateTimeFormat('en-US', { timeZone: tz, timeZoneName: 'longOffset' }).formatToParts(d).find((x) => x.type === 'timeZoneName').value;
+    const m = v.match(/([+-])(\d{1,2}):?(\d{2})?/);
+    return m ? (m[1] === '-' ? -1 : 1) * (Number(m[2]) * 60 + Number(m[3] || 0)) : 0;
+  } catch { return 0; }
+}
+const offsetText = (min) => `UTC${min < 0 ? '−' : '+'}${String(Math.floor(Math.abs(min) / 60)).padStart(2, '0')}:${String(Math.abs(min) % 60).padStart(2, '0')}`;
+/** "Clocks change for daylight saving" when a zone's offset differs between January and July. */
+const hasDst = (tz) => { const y = new Date().getUTCFullYear(); return utcOffset(tz, new Date(Date.UTC(y, 0, 15))) !== utcOffset(tz, new Date(Date.UTC(y, 6, 15))); };
+let ZONES_P;
+const zones = () => (ZONES_P ||= GET('/zones').catch(() => ALL_TZ.map((tz) => ({ tz, country: '' }))));
+const zoneLabel = (z) => `(${offsetText(utcOffset(z.tz))}) ${zoneName(z.tz)}${z.country ? ` · ${z.country}` : ''}`;
+/** Fill a <select> with every time zone, by offset; first option `auto` (value ""), if given. */
+async function fillZoneSelect(sel, value, auto) {
+  const list = (await zones()).map((z) => ({ ...z, off: utcOffset(z.tz) })).sort((a, b) => a.off - b.off || zoneName(a.tz).localeCompare(zoneName(b.tz)));
+  if (value && !list.some((z) => z.tz === value)) list.unshift({ tz: value, country: '', off: utcOffset(value) });
+  sel.innerHTML = (auto ? `<option value="">${esc(auto)}</option>` : '') + list.map((z) => `<option value="${esc(z.tz)}" ${z.tz === value ? 'selected' : ''}>${esc(zoneLabel(z))}</option>`).join('');
+}
+/** "3:45 AM Tuesday · UTC+05:30" */
+const zoneNow = (tz) => { try { return `${new Date().toLocaleString(undefined, { timeZone: tz, weekday: 'long', hour: 'numeric', minute: '2-digit' })} · ${offsetText(utcOffset(tz))}`; } catch { return ''; } };
+
+/**
+ * A city search box: type "mumb" or "portland, maine" and pick from real places. Picking fills the
+ * input with "Mumbai, Maharashtra, India" and `tzInput` (if given) with its time zone; typing clears it.
+ */
+function placePicker(input, tzInput, onPick = () => {}) {
+  input.setAttribute('autocomplete', 'off');
+  input.setAttribute('role', 'combobox');
+  input.setAttribute('aria-autocomplete', 'list');
+  const list = document.createElement('div');
+  list.className = 'place-list hidden';
+  list.setAttribute('role', 'listbox');
+  input.insertAdjacentElement('afterend', list);
+  let items = [], at = -1, timer, seq = 0;
+  const close = () => { list.classList.add('hidden'); at = -1; };
+  const draw = () => {
+    list.innerHTML = items.map((p, i) => `<div class="place${i === at ? ' on' : ''}" role="option" data-i="${i}"><span><b>${esc(p.name)}</b>${p.region && p.region !== p.name ? `, ${esc(p.region)}` : ''}, ${esc(p.country)}</span>
+      <span class="muted small">${esc(clockIn(p.tz))} · ${esc(offsetText(utcOffset(p.tz)))}</span></div>`).join('');
+    list.classList.toggle('hidden', !items.length);
+  };
+  const pick = (p) => { input.value = p.label; if (tzInput) tzInput.value = p.tz; close(); onPick(p); input.dispatchEvent(new Event('change', { bubbles: true })); };
+  input.addEventListener('input', () => {
+    if (tzInput) tzInput.value = '';
+    clearTimeout(timer);
+    const q = input.value.trim();
+    if (q.length < 2) { items = []; return close(); }
+    const mine = ++seq;
+    timer = setTimeout(() => GET(`/places?q=${encodeURIComponent(q)}`).then((r) => { if (mine === seq) { items = r; at = -1; draw(); } }).catch(() => {}), 120);
+  });
+  input.addEventListener('keydown', (e) => {
+    if (list.classList.contains('hidden')) return;
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); at = (at + (e.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length; draw(); }
+    else if (e.key === 'Enter' && at >= 0) { e.preventDefault(); pick(items[at]); }
+    else if (e.key === 'Escape') close();
+  });
+  list.addEventListener('mousedown', (e) => { const el = e.target.closest('.place'); if (el) { e.preventDefault(); pick(items[Number(el.dataset.i)]); } });
+  input.addEventListener('blur', () => setTimeout(close, 150));
 }
 
 // ------------------------------------------------------------------ send modal (one click send)
@@ -870,11 +934,10 @@ async function renderCompany(id) {
       <div>${accountCard(co, team)}<div class="card"><h2>Company profile</h2>
         <form class="form" id="co-form">
           ${[['name', 'Name'], ['website', 'Website'], ['industry', 'Industry'], ['size', 'Employees'], ['location', 'Location'], ['phone', 'Phone'], ['linkedin', 'LinkedIn']]
-    .map(([k, l]) => `<label>${l}<input name="${k}" value="${esc(co[k] || '')}"></label>`).join('')}
-          <label>Time zone<input name="timezone" list="all-tz" value="${esc(co.timezone || '')}" placeholder="Not known: uses your office's" spellcheck="false" autocapitalize="off">
+    .map(([k, l]) => `<label${k === 'location' ? ' class="place-field"' : ''}>${l}<input name="${k}" value="${esc(co[k] || '')}"${k === 'location' ? ' placeholder="Start typing their city" spellcheck="false"' : ''}></label>`).join('')}
+          <label>Time zone<select name="timezone"><option value="${esc(co.timezone || '')}">${esc(co.timezone || 'Automatic')}</option></select>
             <span class="small muted hint">${co.timezone ? `Their time now: <b>${esc(clockIn(co.timezone))}</b> · ${esc({ city: 'found from the city', state: 'found from the state', country: 'found from the country', website: 'found from the website', manual: 'set by hand' }[co.timezone_from] || '')}. Used when sending in each client's own time zone.` : 'Add a location, or pick a time zone, to send in their office hours.'}
             ${co.timezone_from === 'manual' ? ' Clear it to work it out from the location again.' : ''}</span></label>
-          <datalist id="all-tz">${ALL_TZ.map((z) => `<option value="${z}">`).join('')}</datalist>
           <label>Description<textarea name="description" style="min-height:70px;font-family:inherit">${esc(co.description || '')}</textarea></label>
           <label>Notes<textarea name="notes" style="min-height:70px;font-family:inherit">${esc(co.notes || '')}</textarea></label>
           <button class="btn primary">Save</button>
@@ -891,7 +954,12 @@ async function renderCompany(id) {
     const ids = sel.length ? sel : co.contacts.map((c) => c.id);
     openSendModal({ contact_ids: ids }, ids.length, sel.length ? `Selected people at ${co.name}` : `Everyone at ${co.name}`);
   });
-  $('#co-form').addEventListener('submit', (e) => run(async () => {
+  const cf = $('#co-form');
+  const autoTz = 'Automatic: from their location';
+  fillZoneSelect(cf.timezone, co.timezone_from === 'manual' ? co.timezone : co.timezone || '', autoTz).then(() => { if (co.timezone && co.timezone_from !== 'manual') cf.timezone.value = co.timezone; });
+  // A picked city sets their time zone too (a city typed by hand is looked up when saved).
+  placePicker(cf.location, null, (p) => { cf.timezone.value = p.tz; });
+  cf.addEventListener('submit', (e) => run(async () => {
     e.preventDefault();
     const b = Object.fromEntries(new FormData(e.target));
     b.timezone = b.timezone.trim();
@@ -1696,8 +1764,9 @@ async function renderSettings() {
       <p class="small muted">Outreach goes out only inside these hours and days, in your office's time zone. ${APP} picks the time zone from your office location, so replies come in while your team is at work.</p>
       <form class="form" id="shf">
         <div class="row">
-          <label>Office location<input name="office_location" value="${esc(s.office_location || '')}" placeholder="e.g. Mumbai, India" autocomplete="off"></label>
-          <label>Home time zone<input name="shift_timezone" list="all-tz" value="${esc(s.shift_timezone || '')}" placeholder="Automatic" spellcheck="false" autocapitalize="off"></label>
+          <label class="place-field">Office location<input name="office_location" value="${esc(s.office_location || '')}" placeholder="Start typing your city" spellcheck="false">
+            <input type="hidden" name="office_location_tz" value="${esc(s.office_location_tz || '')}"></label>
+          <label>Home time zone<select name="shift_timezone"><option value="${esc(s.shift_timezone || '')}">${esc(s.shift_timezone || 'Automatic')}</option></select></label>
         </div>
         <p class="small muted hint" id="sh-office"></p>
         <div class="row">
@@ -1710,7 +1779,6 @@ async function renderSettings() {
           <label class="check"><input type="radio" name="shift_by_recipient" value="0" ${s.shift_by_recipient !== '1' ? 'checked' : ''}> <span><b>In your office's time zone</b> (recommended)<br><span class="muted small">Every email goes out in your team's working day.</span></span></label>
           <label class="check"><input type="radio" name="shift_by_recipient" value="1" ${s.shift_by_recipient === '1' ? 'checked' : ''}> <span><b>In each client's own time zone</b><br><span class="muted small">The same hours, but in each company's working day, found from its office location. For clients abroad. Companies with no location get your office's.</span></span></label>
         </div>
-        <datalist id="all-tz">${ALL_TZ.map((z) => `<option value="${z}">`).join('')}</datalist>
         <p class="plan-note small" id="sh-sum"></p>
         <div><button class="btn primary">Save sending hours</button></div>
       </form>
@@ -1795,8 +1863,19 @@ function wireShift() {
     const b = Object.fromEntries(new FormData(f));
     const days = [];
     for (let d = Number(b.shift_first_day); ; d = (d + 1) % 7) { days.push(d); if (d === Number(b.shift_last_day) || days.length === 7) break; }
-    return { start: b.shift_start, end: b.shift_end, days, byRecipient: b.shift_by_recipient === '1', tz: b.shift_timezone || office.office_tz };
+    return { start: b.shift_start, end: b.shift_end, days, byRecipient: b.shift_by_recipient === '1', tz: homeTz() };
   };
+  // The office's time zone shown as you edit: a picked place's, or the one Kokal worked out (after saving).
+  const homeTz = () => f.shift_timezone.value || f.office_location_tz.value || office.office_tz;
+  const officeLine = () => {
+    const tz = homeTz();
+    const from = f.shift_timezone.value ? 'manual' : f.office_location_tz.value ? 'office' : office.office_tz_from;
+    $('#sh-office').innerHTML = `Your office time now: <b>${esc(zoneNow(tz))}</b> · ${esc(tz)}, ${esc(OFFICE_FROM[from] || '')}.${hasDst(tz) ? ' Clocks change for daylight saving there; sending hours follow them.' : ''}
+      ${from === 'default' || from === 'mailbox' ? ' <b>Pick your office location</b> to set it.' : ''}`;
+  };
+  const autoText = () => `Automatic: from your office location (${zoneName(f.office_location_tz.value || office.office_tz)})`;
+  placePicker(f.office_location, f.office_location_tz, () => { fillZoneSelect(f.shift_timezone, f.shift_timezone.value, autoText()); officeLine(); sum(); });
+  f.shift_timezone.addEventListener('change', () => { officeLine(); sum(); });
   const sum = () => {
     const sh = cur();
     $('#sh-sum').innerHTML = `Emails go out <b>${esc(shiftText(sh))}</b>.${sh.start === sh.end ? ' The same start and end time means all day.' : ''}
@@ -1814,10 +1893,9 @@ function wireShift() {
   const zones = () => run(async () => {
     const sh = await GET('/shift');
     office = sh;
-    f.shift_timezone.placeholder = `Automatic: ${sh.office_tz}`;
+    if (!f.shift_timezone.dataset.filled) { f.shift_timezone.dataset.filled = '1'; await fillZoneSelect(f.shift_timezone, sh.settings_tz, autoText()); }
+    officeLine();
     sum();
-    $('#sh-office').innerHTML = `Your office time now: <b>${esc(clockIn(sh.office_tz))}</b> · ${esc(sh.office_tz)}, ${esc(OFFICE_FROM[sh.office_tz_from] || '')}.
-      ${sh.office_tz_from === 'default' || sh.office_tz_from === 'mailbox' ? 'Add your office location to set it.' : ''} Leave the time zone blank to keep it automatic.`;
     const status = sh.office_open ? '<span class="badge b-replied">open now</span>' : `<span class="badge">opens ${esc(when(sh.office_next))} your time</span>`;
     const waiting = sh.waiting ? `${sh.waiting.toLocaleString()} ${sh.waiting === 1 ? 'email is' : 'emails are'} waiting for sending hours.` : '';
     if (!sh.byRecipient) { $('#sh-zones').innerHTML = `<p class="small muted">Sending: ${status} ${waiting}</p>`; return; }

@@ -543,3 +543,13 @@ label.check > span { flex: 1; }
 .form label .hint { font-weight: 400; }
 .form .choice label.check > input[type=radio] { width: 18px; height: 18px; min-height: 0; flex: none; accent-color: var(--accent-btn); }
 .choice label.check > span { flex: 1; color: var(--text); font-weight: 400; }
+
+/* City search: real places with their time zones */
+.form label.place-field { position: relative; }
+.place-list { position: absolute; left: 0; right: 0; top: calc(100% + 4px); z-index: 40; background: var(--panel); border: 1px solid var(--line);
+  border-radius: 10px; box-shadow: 0 10px 30px light-dark(#0e122022, #0008); max-height: 300px; overflow: auto; padding: 4px; }
+.place-list.hidden { display: none; }
+.place-list .place { display: flex; justify-content: space-between; gap: 12px; padding: 8px 10px; border-radius: 7px; cursor: pointer; color: var(--text); font-weight: 400; }
+.place-list .place b { font-weight: 600; }
+.place-list .place .muted { white-space: nowrap; }
+.place-list .place:hover, .place-list .place.on { background: var(--hover); }

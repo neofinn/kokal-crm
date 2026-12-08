@@ -345,6 +345,7 @@ const DEFAULT_SETTINGS = {
   shift_by_recipient: '0',         // 0: all in your office's time zone (your team's working hours); 1: in each client's own time zone
   shift_timezone: '',              // your office's time zone, set by hand; empty: worked out from office_location
   office_location: '',             // where your office is, e.g. "Mumbai, India": sets the time zone of your sending hours
+  office_location_tz: '',          // the time zone of the place picked for office_location (empty if typed by hand)
 };
 
 export function getSettings() {

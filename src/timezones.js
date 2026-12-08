@@ -1,6 +1,7 @@
 // Works out a company's time zone from where its office is: city, state, country or a free-text
 // location ("Austin, TX, United States"), and failing that from its website's country domain
 // (.de, .co.uk, .in). Pure functions with no Node APIs, so the demo runs the same code.
+import { findCity } from './places.js';
 
 // Country (ISO 3166 code) → its main time zone. Countries with several zones get their business
 // capital here; states and cities below pick the right zone inside them.
@@ -177,6 +178,9 @@ export function guessTimeZone({ city, state, country, location, website, email }
   // "Austin, TX" with no country is the US, unless the city says otherwise ("Perth, WA").
   if (!cc && regionZone('US', tokens.slice(1)) && (!firstCity || firstCity.startsWith('America/'))) cc = 'US';
 
+  // A real city in the address (34,000 cities worldwide), in that country if we know it.
+  const place = findCity(tokens, cc);
+  if (place) return { tz: place.tz, from: 'city' };
   if (cc && !MULTI_ZONE.has(cc)) return { tz: COUNTRY_TZ[cc], from: 'country' };
   if (cc) {
     const region = regionZone(cc, tokens.slice(1)) || regionZone(cc, tokens.slice(0, 1));

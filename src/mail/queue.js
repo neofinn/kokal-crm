@@ -44,6 +44,7 @@ export function mainAccount() {
  */
 export function officeZone(s = getSettings()) {
   if (isTimeZone(s.shift_timezone)) return { tz: s.shift_timezone, from: 'manual' };
+  if (s.office_location && isTimeZone(s.office_location_tz)) return { tz: s.office_location_tz, from: 'office' };
   for (const [key, from] of [['office_location', 'office'], ['physical_address', 'address']]) {
     const g = s[key] && guessTimeZone({ location: s[key] });
     if (g) return { tz: g.tz, from };
