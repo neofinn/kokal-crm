@@ -20,7 +20,7 @@ before(async () => {
   process.env.DNS_PORT = String(port);
   db = await import('../src/db.js');
   setup = await import('../src/setup.js');
-  await setup.setupDomain({ mainDomain: 'kokallogistics.com', count: 2, serverIp: '203.0.113.24' });
+  await setup.setupDomain({ mainDomain: 'acmefreight.com', count: 2, serverIp: '203.0.113.24' });
   dns = (await import('../src/dns/server.js')).startDnsServer(port, { host: '127.0.0.1' });
   await new Promise((r) => setTimeout(r, 100));
   resolver = new Resolver({ timeout: 2000, tries: 1 });
@@ -43,11 +43,11 @@ test('answers for each sending subdomain and the reply domain with the records K
   assert.deepEqual((await resolver.resolveTxt(go.domain)).map((x) => x.join('')), [spf]);
   // A 2048-bit DKIM key is longer than one TXT string (255 bytes): split and joined back whole.
   assert.deepEqual((await resolver.resolveTxt(dkim.name)).map((x) => x.join('')), [dkim.value]);
-  assert.deepEqual(await resolver.resolveMx(go.domain), [{ exchange: 'mail.kokallogistics.com', priority: 10 }]);
-  assert.deepEqual(await resolver.resolveNs(go.domain), ['mail.kokallogistics.com']);
-  assert.equal((await resolver.resolveSoa('reply.kokallogistics.com')).nsname, 'mail.kokallogistics.com');
-  assert.deepEqual(await resolver.resolveMx('reply.kokallogistics.com'), [{ exchange: 'mail.kokallogistics.com', priority: 10 }]);
-  assert.match((await resolver.resolveTxt('_dmarc.reply.kokallogistics.com'))[0].join(''), /^v=DMARC1/);
+  assert.deepEqual(await resolver.resolveMx(go.domain), [{ exchange: 'mail.acmefreight.com', priority: 10 }]);
+  assert.deepEqual(await resolver.resolveNs(go.domain), ['mail.acmefreight.com']);
+  assert.equal((await resolver.resolveSoa('reply.acmefreight.com')).nsname, 'mail.acmefreight.com');
+  assert.deepEqual(await resolver.resolveMx('reply.acmefreight.com'), [{ exchange: 'mail.acmefreight.com', priority: 10 }]);
+  assert.match((await resolver.resolveTxt('_dmarc.reply.acmefreight.com'))[0].join(''), /^v=DMARC1/);
   // Names that don't exist inside a zone: NXDOMAIN, authoritatively.
   await assert.rejects(resolver.resolveTxt(`nothing.${go.domain}`), { code: 'ENOTFOUND' });
   // A name that exists but has no record of that type: no data.
@@ -58,7 +58,7 @@ test('is not an open resolver, and big answers over UDP are truncated so they co
   const other = await udpQuery({ questions: [{ type: 'A', name: 'google.com' }] });
   assert.equal(other.rcode, 'REFUSED');
   assert.equal(other.flag_ra, false);
-  assert.equal((await udpQuery({ questions: [{ type: 'TXT', name: 'kokallogistics.com' }] })).rcode, 'REFUSED', 'the main domain stays with your DNS host');
+  assert.equal((await udpQuery({ questions: [{ type: 'TXT', name: 'acmefreight.com' }] })).rcode, 'REFUSED', 'the main domain stays with your DNS host');
   const go = setup.overview().subdomains[0];
   const dkim = go.records.find((r) => r.name.includes('._domainkey.')).name;
   const plain = await udpQuery({ questions: [{ type: 'TXT', name: dkim }] });
@@ -73,12 +73,12 @@ test('is not an open resolver, and big answers over UDP are truncated so they co
 test('Email setup: with Kokal\'s DNS you add only the mail server records and one NS record per subdomain', async () => {
   let ov = setup.overview();
   assert.equal(ov.dns.mode, 'kokal');
-  assert.equal(ov.dns.ns, 'mail.kokallogistics.com');
+  assert.equal(ov.dns.ns, 'mail.acmefreight.com');
   const types = ov.server.records.map((r) => `${r.type} ${r.host}`);
   assert.deepEqual(types.filter((t) => !t.startsWith('NS')), ['A mail', 'PTR 203.0.113.24', 'TXT mail']);
   assert.deepEqual(types.filter((t) => t.startsWith('NS')).sort(), [...ov.subdomains.map((d) => `NS ${d.domain.split('.')[0]}`), 'NS reply'].sort());
   assert.ok(ov.subdomains.every((d) => d.served));
-  assert.ok(ov.server.served.some((r) => r.type === 'MX' && r.name === 'reply.kokallogistics.com'));
+  assert.ok(ov.server.served.some((r) => r.type === 'MX' && r.name === 'reply.acmefreight.com'));
   assert.match(ov.dns_text ?? setup.dnsText(ov), /NS\tgo|served by Kokal's DNS/);
   assert.doesNotMatch(setup.dnsText(ov), /Outlook/, 'the mail provider is not always Microsoft');
   assert.equal(await (await import('../src/dns/zones.js')).selfCheck(), 'answering');

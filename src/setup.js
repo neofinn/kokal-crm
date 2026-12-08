@@ -120,9 +120,9 @@ export async function setupDomain({ mainDomain, count = 3, senderName, mailboxNa
   const s = getSettings();
   const ws = currentWorkspace();
   const main = normaliseDomain(mainDomain || s.primary_domain || ws?.domain);
-  if (!isValidDomain(main)) throw new Error('Enter your main domain, like kokallogistics.com');
+  if (!isValidDomain(main)) throw new Error('Enter your main domain, like yourcompany.com');
   if (ws && main !== ws.domain) throw new Error(`You signed up with ${ws.domain}, so Kokal sends for ${ws.domain} only`);
-  if (main.split('.').length > 3) throw new Error('Enter the main domain itself (kokallogistics.com), not a subdomain');
+  if (main.split('.').length > 3) throw new Error('Enter the main domain itself (yourcompany.com), not a subdomain');
   const local = String(mailboxName || s.setup_mailbox || 'hello').trim().toLowerCase().replace(/@.*/, '');
   if (!/^[a-z0-9][a-z0-9._-]{0,40}$/.test(local)) throw new Error('The sender name before @ can use letters, numbers, dots, dashes and underscores');
   let ip = config.serverIp || String(serverIp ?? '').trim() || s.server_ip || (await detectServerIp()) || '';

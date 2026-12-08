@@ -5,15 +5,15 @@ import { dnsPdf } from '../public/dnspdf.js';
 
 const dkim = `v=DKIM1; k=rsa; p=${'MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA'.repeat(8)}IDAQAB`;
 const ov = {
-  main_domain: 'kokallogistics.com',
-  server: { mail_host: 'mail.kokallogistics.com', ip: '72.61.10.20', reply_to: 'replies@reply.kokallogistics.com', records: [
-    { type: 'A', host: 'mail', name: 'mail.kokallogistics.com', value: '72.61.10.20', purpose: 'Your mail server' },
-    { type: 'PTR', host: '72.61.10.20', name: '72.61.10.20', value: 'mail.kokallogistics.com', purpose: 'Set in your VPS panel → Reverse DNS', panel: true },
-    { type: 'MX', host: 'reply', name: 'reply.kokallogistics.com', value: 'mail.kokallogistics.com', priority: 10, purpose: 'Replies (and bounces)' },
+  main_domain: 'acmefreight.com',
+  server: { mail_host: 'mail.acmefreight.com', ip: '72.61.10.20', reply_to: 'replies@reply.acmefreight.com', records: [
+    { type: 'A', host: 'mail', name: 'mail.acmefreight.com', value: '72.61.10.20', purpose: 'Your mail server' },
+    { type: 'PTR', host: '72.61.10.20', name: '72.61.10.20', value: 'mail.acmefreight.com', purpose: 'Set in your VPS panel → Reverse DNS', panel: true },
+    { type: 'MX', host: 'reply', name: 'reply.acmefreight.com', value: 'mail.acmefreight.com', priority: 10, purpose: 'Replies (and bounces)' },
   ] },
-  subdomains: Array.from({ length: 8 }, (_, i) => ({ domain: `s${i}.kokallogistics.com`, mailbox: `hello@s${i}.kokallogistics.com`, records: [
-    { type: 'TXT', host: `kokal._domainkey.s${i}`, name: `kokal._domainkey.s${i}.kokallogistics.com`, value: dkim, purpose: 'DKIM' },
-    { type: 'TXT', host: `s${i}`, name: `s${i}.kokallogistics.com`, value: 'v=spf1 ip4:72.61.10.20 -all', purpose: 'SPF' },
+  subdomains: Array.from({ length: 8 }, (_, i) => ({ domain: `s${i}.acmefreight.com`, mailbox: `hello@s${i}.acmefreight.com`, records: [
+    { type: 'TXT', host: `kokal._domainkey.s${i}`, name: `kokal._domainkey.s${i}.acmefreight.com`, value: dkim, purpose: 'DKIM' },
+    { type: 'TXT', host: `s${i}`, name: `s${i}.acmefreight.com`, value: 'v=spf1 ip4:72.61.10.20 -all', purpose: 'SPF' },
   ] })),
 };
 
@@ -37,7 +37,7 @@ test('every record is in the PDF in full, and long DKIM keys are only wrapped', 
   const s = Buffer.from(dnsPdf(ov)).toString('latin1');
   const shown = [...s.matchAll(/\((.*?)(?<!\\)\) Tj/g)].map((m) => m[1].replace(/\\([\\()])/g, '$1')).join('');
   assert.ok(shown.includes(dkim.replace(/ /g, '')) || shown.replace(/ /g, '').includes(dkim.replace(/ /g, '')), 'DKIM value complete');
-  assert.ok(shown.includes('10 mail.kokallogistics.com'));
+  assert.ok(shown.includes('10 mail.acmefreight.com'));
   assert.ok(shown.includes('Reverse DNS'), 'PTR step is spelled out');
   assert.ok(!/[^\x00-\xff]/.test(s), 'only single-byte characters');
 });

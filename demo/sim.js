@@ -17,7 +17,7 @@ const longDate = (d) => d.toLocaleDateString('en-GB', { weekday: 'long', day: 'n
 export const FATES = {};
 
 function fateFor(to, previousSends) {
-  if (/@kokallogistics\.com$/.test(to)) return 'internal';
+  if (/@acmefreight\.com$/.test(to)) return 'internal';
   const f = FATES[to];
   if (previousSends > 0) return f === 'ooo' || f === 'auto' ? 'reply_yes' : (hash(to + previousSends) % 3 ? 'open' : 'reply_yes');
   if (f) return f;

@@ -82,7 +82,7 @@ harder. **Email setup** shows these numbers for the count you pick.
 | | |
 |---|---|
 | [INSTALL.md](INSTALL.md) | Every way to install: one line, AI agent, Docker step by step, without Docker. Also first run, Email setup, backups, updates and troubleshooting. |
-| [DEPLOY.md](DEPLOY.md) | A walk-through for kokallogistics.com on a Hostinger VPS, and the DNS and sending details. |
+| [DEPLOY.md](DEPLOY.md) | A walk-through for yourcompany.com on a Hostinger VPS, and the DNS and sending details. |
 | [AGENTS.md](AGENTS.md) | Instructions that AI coding agents read: how to install and check the result, and what never to touch. |
 
 ## What it does
@@ -229,9 +229,9 @@ Each company's copy is its own: its own server, database, branding and people.
 
 ## Email setup in one step
 
-Kokal is its own mail server: no mailboxes to create, no SMTP passwords. Open **Email setup** and type your main domain (e.g. `kokallogistics.com`). Kokal:
+Kokal is its own mail server: no mailboxes to create, no SMTP passwords. Open **Email setup** and type your main domain (e.g. `yourcompany.com`). Kokal:
 
-1. picks 2–6 sending subdomains (`go.`, `hi.`, …) and creates a sender on each (`hello@go.kokallogistics.com`);
+1. picks 2–6 sending subdomains (`go.`, `hi.`, …) and creates a sender on each (`hello@go.yourcompany.com`);
 2. lists every DNS record, with the host names your DNS editor asks for and a "Copy all records" button: SPF, DKIM, DMARC and MX for each subdomain, plus `mail.` (A, and the reverse DNS to set at the VPS) and `reply.` (MX, SPF, DKIM, DMARC). Nothing on the main domain itself changes, so Outlook / Microsoft 365 keeps working as it is;
 3. checks the records, reverse DNS, outgoing port 25 and IP blocklists, and sends a test email.
 

@@ -129,8 +129,8 @@ function installScreen() {
       <label>Setup code<input name="setup_code" required autocapitalize="characters" spellcheck="false" autofocus>
         <span class="muted small hint">Printed at the end of the install. Also SETUP_CODE in deploy/.env.</span></label>
       <h3>Your company</h3>
-      <div class="row"><label>Company name<input name="company" required placeholder="Kokal Logistics" autocomplete="organization"></label>
-        <label>Company domain<input name="domain" required placeholder="kokallogistics.com" autocapitalize="off" spellcheck="false"></label></div>
+      <div class="row"><label>Company name<input name="company" required placeholder="Your Company" autocomplete="organization"></label>
+        <label>Company domain<input name="domain" required placeholder="yourcompany.com" autocapitalize="off" spellcheck="false"></label></div>
       <label class="place-field">Office location<input name="office_location" placeholder="Start typing your city" spellcheck="false"><input type="hidden" name="office_location_tz">
         <span class="muted small hint" id="i-tz">Your city. Sets the time zone of your sending hours.</span></label>
       <p class="muted small hint" id="i-dom"></p>
@@ -1632,7 +1632,7 @@ async function renderSetup() {
 
     <div class="card setup-step"><h2><span class="step-n">1</span>Your domain</h2>
       <form class="form" id="s1"><div class="row">
-        <label>Main domain<input name="main_domain" required value="${esc(ov.main_domain)}" placeholder="kokallogistics.com" autocapitalize="off" spellcheck="false" ${ov.locked_domain ? 'readonly title="The domain you signed up with"' : ''}></label>
+        <label>Main domain<input name="main_domain" required value="${esc(ov.main_domain)}" placeholder="yourcompany.com" autocapitalize="off" spellcheck="false" ${ov.locked_domain ? 'readonly title="The domain you signed up with"' : ''}></label>
       </div>
       <div class="lbl-group"><span class="lbl-t">How many sending subdomains <span class="muted small">(5 is a good start; you can add more later)</span></span>
         <input type="hidden" name="count" id="s-count" value="${ov.subdomains.length || 5}">
@@ -1640,7 +1640,7 @@ async function renderSetup() {
         <div class="plan-box" id="s-plan"></div></div>
       <div class="row">
         <label>Sender name (what people see)<input name="sender_name" value="${esc(ov.sender_name)}" placeholder="Your company name"></label>
-        <label>Forward replies that need you to<input name="forward_to" type="email" value="${esc(srv.forward_to)}" placeholder="${esc(srv.forward_effective || `you@${ov.main_domain || 'kokallogistics.com'}`)}">
+        <label>Forward replies that need you to<input name="forward_to" type="email" value="${esc(srv.forward_to)}" placeholder="${esc(srv.forward_effective || `you@${ov.main_domain || 'yourcompany.com'}`)}">
           <span class="muted small hint">Right away, in the same email chain: press Reply there to answer them. Blank: your main mailbox.</span></label>
       </div>
       <details class="sd"><summary class="small muted">More options</summary><div class="row">

@@ -81,7 +81,7 @@ after(() => fs.rmSync(dir, { recursive: true, force: true }));
 test('sending hours are your office\'s working hours, in the time zone of your office location', () => {
   assert.equal(queue.currentShift().byRecipient, false);                   // your office's time zone by default
   assert.deepEqual(queue.officeZone(), { tz: 'UTC', from: 'default' });
-  db.setSettings({ physical_address: 'Kokal Logistics, 4 Marine Drive, Mumbai, India' });
+  db.setSettings({ physical_address: 'Acme Freight, 4 Marine Drive, Mumbai, India' });
   assert.deepEqual(queue.officeZone(), { tz: 'Asia/Kolkata', from: 'address' });
   db.setSettings({ office_location: 'Dubai' });
   assert.deepEqual(queue.officeZone(), { tz: 'Asia/Dubai', from: 'office' });

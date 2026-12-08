@@ -11,7 +11,7 @@ process.env.DATA_DIR = dir;
 process.env.DB_PATH = path.join(dir, 'test.sqlite');
 process.env.DISABLE_WORKERS = '1';
 process.env.KOKAL_NO_DNS = '1';
-process.env.PUBLIC_URL = 'https://crm.kokallogistics.com';
+process.env.PUBLIC_URL = 'https://crm.acmefreight.com';
 process.env.KOKAL_NO_AUTH = '1';
 
 const received = [];
@@ -48,7 +48,7 @@ const to = (addr) => received.filter((m) => m.to.text.includes(addr));
 
 test('manual conversion and assignment; active accounts get no email from Kokal', async () => {
   const acc = await api('POST', '/accounts', {
-    name: 'Ops', from_name: 'Kokal Ops', from_email: 'ops@kokallogistics.com', smtp_host: '127.0.0.1', smtp_port: smtp.server.address().port, smtp_secure: false,
+    name: 'Ops', from_name: 'Kokal Ops', from_email: 'ops@acmefreight.com', smtp_host: '127.0.0.1', smtp_port: smtp.server.address().port, smtp_secure: false,
     per_minute: 6000, daily_limit: 1000, speed_preset: 'custom', min_delay_sec: 0, max_delay_sec: 0, window_start: '00:00', window_end: '23:59',
     send_days: '0,1,2,3,4,5,6', warmup_enabled: false, provider_caps: { microsoft: 1000, google: 1000, other: 1000 },
   });
@@ -70,7 +70,7 @@ test('manual conversion and assignment; active accounts get no email from Kokal'
   assert.equal(co.account_manager_id, null);
 
   // Adding a manager assigns nothing automatically either.
-  const maya = await api('POST', '/team', { name: 'Maya Chen', email: 'maya@kokallogistics.com', capacity: 2 });
+  const maya = await api('POST', '/team', { name: 'Maya Chen', email: 'maya@acmefreight.com', capacity: 2 });
   assert.equal((await api('GET', '/team')).accounts.length, 0);
 
   // Manual conversion: the queued emails to everyone at the company are cancelled.
@@ -103,7 +103,7 @@ test('manual conversion and assignment; active accounts get no email from Kokal'
   const h = to('maya@')[0];
   assert.equal(h.subject, 'New account for you: Northwind Logistics');
   assert.match(h.html, /stopped all automated email/);
-  assert.match(h.html, /https:\/\/crm\.kokallogistics\.com\/#\/company\//);
+  assert.match(h.html, /https:\/\/crm\.acmefreight\.com\/#\/company\//);
   await new Promise((res) => setTimeout(res, 200));
   assert.equal(to('northwind.io').length, 0, 'nothing ever reached the customer');
 

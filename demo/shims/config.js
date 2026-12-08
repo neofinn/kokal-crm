@@ -11,6 +11,6 @@ export const config = {
   platformAdmins: [],
   mailHost: '',
   serverIp: '',
-  publicUrl: 'https://crm.kokallogistics.com',
+  publicUrl: 'https://crm.acmefreight.com',
   workers: true,
 };

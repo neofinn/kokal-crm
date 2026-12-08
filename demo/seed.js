@@ -19,7 +19,7 @@ const PEOPLE = [
   ['sanne.devries@rhinevalleyfoods.nl', 'Sanne', 'de Vries', 'Import Manager', 'Rhine Valley Foods BV', 'rhinevalleyfoods.nl', 'Food & beverage', '', 'Rotterdam', 'Netherlands', 'reply_no'],
   ['pieter.bakker@rhinevalleyfoods.nl', 'Pieter', 'Bakker', 'Operations Lead', 'Rhine Valley Foods BV', 'rhinevalleyfoods.nl', 'Food & beverage', '', 'Rotterdam', 'Netherlands', 'click'],
   ['james.whitaker@atlaspharma.co.uk', 'James', 'Whitaker', 'Distribution Manager', 'Atlas Pharma Distribution', 'atlaspharma.co.uk', 'Pharmaceuticals', '+44 161 555 0199', 'Manchester', 'United Kingdom', 'auto'],
-  ['priya.shah@atlaspharma.co.uk', 'Priya', 'Shah', 'Procurement Analyst', 'Atlas Pharma Distribution', 'atlaspharma.co.uk', 'Pharmaceuticals', '', 'Manchester', 'United Kingdom', 'bounce_dsn'],
+  ['maya.shah@atlaspharma.co.uk', 'Maya', 'Shah', 'Procurement Analyst', 'Atlas Pharma Distribution', 'atlaspharma.co.uk', 'Pharmaceuticals', '', 'Manchester', 'United Kingdom', 'bounce_dsn'],
   ['lucia.romero@medinatextiles.es', 'Lucía', 'Romero', 'Purchasing Director', 'Medina Textiles SL', 'medinatextiles.es', 'Textiles', '+34 93 555 0170', 'Barcelona', 'Spain', 'click'],
   ['javier.ortega@medinatextiles.es', 'Javier', 'Ortega', 'Logistics Coordinator', 'Medina Textiles SL', 'medinatextiles.es', 'Textiles', '', 'Barcelona', 'Spain', 'left'],
   ['thomas.huber@alpinecomponents.ch', 'Thomas', 'Huber', 'Head of Supply Chain', 'Alpine Components AG', 'alpinecomponents.ch', 'Industrial parts', '+41 44 555 0110', 'Zurich', 'Switzerland', 'open'],
@@ -57,7 +57,7 @@ export async function seed(request) {
     if (!r.ok) throw new Error(`${method} ${url}: ${j.error}`);
     return j;
   };
-  setSettings({ physical_address: 'Kokal Logistics, Mumbai, India' });
+  setSettings({ physical_address: 'Acme Freight, Mumbai, India' });
   // Demo: sending hours open every day at any hour so you can watch it work whenever you visit.
   // Change them in Settings → Sending hours and new emails wait for your office's working hours
   // (Mumbai time, from the office location), or each client's if you choose that.
@@ -66,25 +66,25 @@ export async function seed(request) {
   // Email setup, the way a user does it: main domain in; three sending subdomains, the reply
   // inbox and every DNS record out. Replies are also forwarded to the team's Outlook mailbox,
   // which is connected for answering replies from inside Kokal.
-  await setupDomain({ mainDomain: 'kokallogistics.com', count: 3, senderName: 'Kokal Logistics', serverIp: '203.0.113.24', forwardTo: 'team@kokallogistics.com', timezone: 'UTC' });
+  await setupDomain({ mainDomain: 'acmefreight.com', count: 3, senderName: 'Acme Freight', serverIp: '203.0.113.24', forwardTo: 'team@acmefreight.com', timezone: 'UTC' });
   run("UPDATE sending_domains SET created_at = datetime('now', '-21 days')");
   await checkServer();
-  connectMainMailbox({ email: 'team@kokallogistics.com', password: 'demo-password', name: 'Kokal Logistics' });
+  connectMainMailbox({ email: 'team@acmefreight.com', password: 'demo-password', name: 'Acme Freight' });
   // Demo pace: seconds between emails instead of minutes, all day, every day.
   run(`UPDATE mail_accounts SET min_delay_sec = 2, max_delay_sec = 4, per_minute = 20, daily_limit = 300, warmup_enabled = 0,
     window_start = '00:00', window_end = '23:59', send_days = '0,1,2,3,4,5,6', provider_caps = ? WHERE role = 'outreach'`, JSON.stringify({ microsoft: 300, google: 300, other: 300 }));
 
   const intro = await call('POST', '/templates', { name: 'Intro: India–Europe freight', subject: '{{company|your}} shipments to Europe',
-    body: 'Hi {{first_name|there}},\n\nKokal Logistics moves FCL and LCL freight between India and Europe with door-to-door tracking. Importers like {{company|yours}} usually save 8–12% on ocean freight with us.\n\nWould a 15-minute call to compare your current lanes be useful? Our routes are here: https://kokallogistics.com/routes\n\nBest regards,\nKokal Logistics' });
+    body: 'Hi {{first_name|there}},\n\nAcme Freight moves FCL and LCL freight between India and Europe with door-to-door tracking. Importers like {{company|yours}} usually save 8–12% on ocean freight with us.\n\nWould a 15-minute call to compare your current lanes be useful? Our routes are here: https://acmefreight.com/routes\n\nBest regards,\nAcme Freight' });
   await call('POST', '/templates', { name: 'Follow-up', subject: 'Re: {{company|your}} shipments to Europe',
-    body: 'Hi {{first_name|there}},\n\nJust following up on my note last week. If freight costs to Europe are on your list this quarter, I can send a quick rate comparison for your top lanes.\n\nBest regards,\nKokal Logistics' });
+    body: 'Hi {{first_name|there}},\n\nJust following up on my note last week. If freight costs to Europe are on your list this quarter, I can send a quick rate comparison for your top lanes.\n\nBest regards,\nAcme Freight' });
   const referral = await call('POST', '/templates', { name: 'Colleague referral', subject: 'Freight to Europe for {{company|your team}}',
-    body: 'Hi {{first_name|there}},\n\nI wrote to your colleague about ocean freight between India and Europe, and their auto-reply pointed me to you.\n\nKokal Logistics handles FCL and LCL with door-to-door tracking. Would a short call this week make sense?\n\nBest regards,\nKokal Logistics' });
+    body: 'Hi {{first_name|there}},\n\nI wrote to your colleague about ocean freight between India and Europe, and their auto-reply pointed me to you.\n\nAcme Freight handles FCL and LCL with door-to-door tracking. Would a short call this week make sense?\n\nBest regards,\nAcme Freight' });
   setSettings({ referral_template_id: String(referral.id) });
 
-  const maya = await call('POST', '/team', { name: 'Maya Chen', email: 'maya@kokallogistics.com', role: 'account_manager', capacity: 20 });
-  await call('POST', '/team', { name: 'Arjun Mehta', email: 'arjun@kokallogistics.com', role: 'account_manager', capacity: 15 });
-  await call('POST', '/team', { name: 'Sara Iyer', email: 'sara@kokallogistics.com', role: 'sales', capacity: 10 });
+  const maya = await call('POST', '/team', { name: 'Maya Chen', email: 'maya@acmefreight.com', role: 'account_manager', capacity: 20 });
+  await call('POST', '/team', { name: 'Arjun Mehta', email: 'arjun@acmefreight.com', role: 'account_manager', capacity: 15 });
+  await call('POST', '/team', { name: 'Sara Iyer', email: 'sara@acmefreight.com', role: 'sales', capacity: 10 });
 
   const rows = PEOPLE.map((p) => Object.fromEntries(HEAD.map((h, i) => [h, p[i]])));
   const imp = importRows(rows, detectMapping(HEAD), { listName: 'EU importers: December', sourceFile: 'eu-importers-december.xlsx' });

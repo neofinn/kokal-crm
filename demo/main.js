@@ -64,7 +64,7 @@ export function request(method, url, body, headers = {}, file) {
   const h = Object.fromEntries(Object.entries(headers || {}).map(([k, v]) => [k.toLowerCase(), v]));
   const req = {
     method: method.toUpperCase(), url: u.pathname + u.search, originalUrl: u.pathname + u.search, path: u.pathname, baseUrl: '',
-    query, params: {}, body: body ?? {}, file, headers: h, secure: true, ip: '127.0.0.1', protocol: 'https', hostname: 'crm.kokallogistics.com',
+    query, params: {}, body: body ?? {}, file, headers: h, secure: true, ip: '127.0.0.1', protocol: 'https', hostname: 'crm.acmefreight.com',
     get(n) { return h[n.toLowerCase()]; }, header(n) { return h[n.toLowerCase()]; },
   };
   if (req.method !== 'GET') onWrite();
@@ -103,7 +103,7 @@ async function bridge(input, init = {}) {
 
 export async function start({ fresh, notify, markDirty }) {
   onWrite = markDirty;
-  config.publicUrl = 'https://crm.kokallogistics.com';
+  config.publicUrl = 'https://crm.acmefreight.com';
   const realFetch = window.fetch.bind(window);
   window.fetch = (input, init) => {
     const url = new URL(typeof input === 'string' ? input : input.url, location.href);

@@ -1,5 +1,5 @@
 // The platform: one Kokal, many companies. Each company is a workspace named after its email
-// domain (kokallogistics.com, acme.com) with its own SQLite file; people sign up with their work
+// domain (yourcompany.com, acme.com) with its own SQLite file; people sign up with their work
 // email, and the domain decides which company they belong to. The first verified person from a
 // domain becomes that company's admin; everyone after them waits for an admin to approve them.
 // This file keeps the list of companies and people in its own small database.
@@ -190,7 +190,7 @@ export function install({ code, company, domain, name, email, password, brandNam
   const want = Buffer.from(config.setupCode.toUpperCase());
   if (given.length !== want.length || !crypto.timingSafeEqual(given, want)) throw err('Wrong setup code. The installer printed it; it is also in deploy/.env (SETUP_CODE).', 403);
   const d = String(domain || '').trim().toLowerCase().replace(/^https?:\/\//, '').replace(/^www\./, '').replace(/\/.*$/, '');
-  if (!/^([a-z0-9-]+\.)+[a-z]{2,}$/.test(d) || FREE_DOMAINS.has(d)) throw err('Enter your company domain, like kokallogistics.com');
+  if (!/^([a-z0-9-]+\.)+[a-z]{2,}$/.test(d) || FREE_DOMAINS.has(d)) throw err('Enter your company domain, like yourcompany.com');
   const addr = String(email || '').trim().toLowerCase();
   if (!EMAIL.test(addr) || addr.split('@')[1] !== d) throw err(`Your email must be on ${d}, like you@${d}`);
   const who = String(name || '').trim();

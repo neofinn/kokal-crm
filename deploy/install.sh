@@ -28,7 +28,7 @@ if [ -z "$DOMAIN" ]; then
 fi
 DOMAIN="$(echo "$DOMAIN" | tr 'A-Z' 'a-z' | sed -E 's#^https?://##; s#/.*##')"
 [[ "$DOMAIN" =~ ^([a-z0-9-]+\.)+[a-z]{2,}$ ]] || { echo "\"$DOMAIN\" is not a domain name."; exit 1; }
-MAIN="${DOMAIN#*.}"                       # crm.kokallogistics.com -> kokallogistics.com
+MAIN="${DOMAIN#*.}"                       # crm.yourcompany.com -> yourcompany.com
 MAILHOST="$(existing MAIL_HOST)"; MAILHOST="${MAILHOST:-mail.$MAIN}"
 
 say "Installing the CRM at https://$DOMAIN"

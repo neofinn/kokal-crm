@@ -37,23 +37,23 @@ const api = async (method, url, body) => {
   return j;
 };
 const LOGO = `data:image/png;base64,${Buffer.from('fake-png').toString('base64')}`;
-const first = { setup_code: 'ab12cd34ef', company: 'Kokal Logistics', domain: 'https://www.kokallogistics.com', brand_name: 'Kokal CRM', color: '#0a7d5a', logo: LOGO,
-  name: 'Rahul', email: 'rahul@kokallogistics.com', password: 'correct horse 1', office_location: ' Mumbai, India ' };
+const first = { setup_code: 'ab12cd34ef', company: 'Acme Freight', domain: 'https://www.acmefreight.com', brand_name: 'Kokal CRM', color: '#0a7d5a', logo: LOGO,
+  name: 'Alex', email: 'alex@acmefreight.com', password: 'correct horse 1', office_location: ' Mumbai, India ' };
 
 test('a fresh install asks for the setup code, then the first person is the admin', async () => {
   const me = await api('GET', '/me');
   assert.equal(me.install_required, true);
   assert.equal(me.authenticated, false);
-  await assert.rejects(api('POST', '/auth/signup', { email: 'x@kokallogistics.com', name: 'X', password: 'longenough1' }), /not set up yet/);
+  await assert.rejects(api('POST', '/auth/signup', { email: 'x@acmefreight.com', name: 'X', password: 'longenough1' }), /not set up yet/);
   await assert.rejects(api('POST', '/install', { ...first, setup_code: 'WRONG00000' }), /Wrong setup code/);
-  await assert.rejects(api('POST', '/install', { ...first, email: 'rahul@gmail.com' }), /must be on kokallogistics\.com/);
+  await assert.rejects(api('POST', '/install', { ...first, email: 'alex@gmail.com' }), /must be on acmefreight\.com/);
   await api('POST', '/install', first);
   const after = await api('GET', '/me');
   assert.equal(after.install_required, false);
   assert.equal(after.user.role, 'admin');
-  assert.equal(after.workspace.domain, 'kokallogistics.com');
+  assert.equal(after.workspace.domain, 'acmefreight.com');
   assert.equal(after.platform_admin, false, 'no All companies page on a company install');
-  assert.equal((await api('GET', '/settings')).primary_domain, 'kokallogistics.com');
+  assert.equal((await api('GET', '/settings')).primary_domain, 'acmefreight.com');
   // The office location sets the time zone of the sending hours.
   assert.equal((await api('GET', '/settings')).office_location, 'Mumbai, India');
   const shift = await api('GET', '/shift');
@@ -61,13 +61,13 @@ test('a fresh install asks for the setup code, then the first person is the admi
   await assert.rejects(api('POST', '/install', first), /already set up/);
   // The single-company database is the default file, so an older install keeps its data.
   assert.ok(fs.existsSync(path.join(dir, 'kokal.sqlite')));
-  assert.ok(!fs.existsSync(path.join(dir, 'workspaces', 'kokallogistics.com.sqlite')));
+  assert.ok(!fs.existsSync(path.join(dir, 'workspaces', 'acmefreight.com.sqlite')));
 });
 
 test('the branding is the company\'s own, shown before sign-in and changeable by admins', async () => {
   assert.deepEqual(await api('GET', '/brand'), { name: 'Kokal CRM', color: '#0a7d5a', logo: LOGO });
-  await api('PUT', '/brand', { name: 'Kokal Freight Desk', color: '#123456' });
-  assert.equal((await api('GET', '/brand')).name, 'Kokal Freight Desk');
+  await api('PUT', '/brand', { name: 'Acme Sales Desk', color: '#123456' });
+  assert.equal((await api('GET', '/brand')).name, 'Acme Sales Desk');
   assert.equal((await api('GET', '/brand')).logo, LOGO, 'unchanged fields stay');
   await assert.rejects(api('PUT', '/brand', { logo: 'data:text/html;base64,PHNjcmlwdD4=' }), /PNG, JPG/);
   await assert.rejects(api('PUT', '/brand', { color: 'red' }), /colour/);
@@ -76,70 +76,70 @@ test('the branding is the company\'s own, shown before sign-in and changeable by
 test('only the company\'s own domain can sign up, and joins after approval', async () => {
   const admin = cookie;
   cookie = '';
-  await assert.rejects(api('POST', '/auth/signup', { email: 'ceo@acme.com', name: 'Ana', password: 'longenough1' }), /Only @kokallogistics\.com/);
-  await api('POST', '/auth/signup', { email: 'priya@kokallogistics.com', name: 'Priya', password: 'longenough1' });
-  const ok = () => mails.some((m) => m.to.value[0].address === 'priya@kokallogistics.com');
+  await assert.rejects(api('POST', '/auth/signup', { email: 'ceo@acme.com', name: 'Ana', password: 'longenough1' }), /Only @acmefreight\.com/);
+  await api('POST', '/auth/signup', { email: 'maya@acmefreight.com', name: 'Maya', password: 'longenough1' });
+  const ok = () => mails.some((m) => m.to.value[0].address === 'maya@acmefreight.com');
   for (let i = 0; i < 80 && !ok(); i++) await new Promise((r) => setTimeout(r, 25));
-  const m = mails.find((x) => x.to.value[0].address === 'priya@kokallogistics.com');
-  assert.equal(m.from.value[0].name, 'Kokal Freight Desk', 'account emails carry the brand');
-  assert.match(m.subject, /Kokal Freight Desk/);
+  const m = mails.find((x) => x.to.value[0].address === 'maya@acmefreight.com');
+  assert.equal(m.from.value[0].name, 'Acme Sales Desk', 'account emails carry the brand');
+  assert.match(m.subject, /Acme Sales Desk/);
   const link = new URL(m.text.match(/http\S+/)[0]);
   const r = await fetch(`${base}${link.pathname}${link.search}`, { redirect: 'manual' });
   assert.equal(r.headers.get('location'), '/#/login?verified=pending');
   cookie = admin;
-  const p = (await api('GET', '/users')).find((u) => u.email === 'priya@kokallogistics.com');
+  const p = (await api('GET', '/users')).find((u) => u.email === 'maya@acmefreight.com');
   assert.equal(p.status, 'pending');
   await api('POST', `/users/${p.id}/approve`);
   cookie = '';
-  await api('POST', '/auth/login', { email: 'priya@kokallogistics.com', password: 'longenough1' });
+  await api('POST', '/auth/login', { email: 'maya@acmefreight.com', password: 'longenough1' });
   await assert.rejects(api('PUT', '/brand', { name: 'Mine' }), /company admins/);
 });
 
 test('Email setup is for admins only, and once locked it needs the admin\'s password to change', async () => {
-  // Priya is a member: Email setup is closed to her, other settings are not.
+  // Maya is a member: Email setup is closed to her, other settings are not.
   cookie = '';
-  await api('POST', '/auth/login', { email: 'priya@kokallogistics.com', password: 'longenough1' });
+  await api('POST', '/auth/login', { email: 'maya@acmefreight.com', password: 'longenough1' });
   await assert.rejects(api('GET', '/setup'), { status: 403, message: /company admins/ });
-  await assert.rejects(api('PUT', '/settings', { forward_replies_to: 'me@kokallogistics.com' }), { status: 403 });
+  await assert.rejects(api('PUT', '/settings', { forward_replies_to: 'me@acmefreight.com' }), { status: 403 });
   await assert.rejects(api('POST', '/setup/unlock', { password: 'longenough1' }), { status: 403 });
   await api('PUT', '/settings', { shift_start: '10:00' });
 
   cookie = '';
-  await api('POST', '/auth/login', { email: 'rahul@kokallogistics.com', password: 'correct horse 1' });
+  await api('POST', '/auth/login', { email: 'alex@acmefreight.com', password: 'correct horse 1' });
   assert.equal((await api('GET', '/setup')).lock.locked, false);
-  await api('PUT', '/settings', { forward_replies_to: 'sales@kokallogistics.com' });
+  await api('PUT', '/settings', { forward_replies_to: 'sales@acmefreight.com' });
 
   const locked = (await api('POST', '/setup/lock')).lock;
-  assert.deepEqual([locked.locked, locked.open, locked.locked_by], [true, false, 'Rahul']);
-  await assert.rejects(api('PUT', '/settings', { forward_replies_to: 'other@kokallogistics.com' }), { status: 423, message: /locked/ });
-  await assert.rejects(api('POST', '/setup/domains', { main_domain: 'kokallogistics.com' }), { status: 423 });
+  assert.deepEqual([locked.locked, locked.open, locked.locked_by], [true, false, 'Alex']);
+  await assert.rejects(api('PUT', '/settings', { forward_replies_to: 'other@acmefreight.com' }), { status: 423, message: /locked/ });
+  await assert.rejects(api('POST', '/setup/domains', { main_domain: 'acmefreight.com' }), { status: 423 });
   await assert.rejects(api('DELETE', '/accounts/1'), { status: 423 });
   await api('PUT', '/settings', { email_locked: '0', shift_end: '18:00' });   // the lock can't be switched off through settings
   assert.equal((await api('GET', '/setup')).lock.open, false);
-  assert.equal((await api('GET', '/settings')).forward_replies_to, 'sales@kokallogistics.com');
+  assert.equal((await api('GET', '/settings')).forward_replies_to, 'sales@acmefreight.com');
 
   await assert.rejects(api('POST', '/setup/unlock', { password: 'wrong password' }), { status: 403, message: /password is wrong/ });
   const open = (await api('POST', '/setup/unlock', { password: 'correct horse 1' })).lock;
   assert.equal(open.open, true);
   assert.ok(Math.abs(Date.parse(open.unlocked_until) - Date.now() - 15 * 60_000) < 60_000, 'open for 15 minutes');
-  await api('PUT', '/settings', { forward_replies_to: 'deals@kokallogistics.com' });
+  await api('PUT', '/settings', { forward_replies_to: 'deals@acmefreight.com' });
 
   // After 15 minutes it locks again by itself.
   const db = await import('../src/db.js');
   db.setSettings({ email_unlocked_until: new Date(Date.now() - 1000).toISOString() });
-  await assert.rejects(api('PUT', '/settings', { forward_replies_to: 'late@kokallogistics.com' }), { status: 423 });
-  assert.equal((await api('GET', '/settings')).forward_replies_to, 'deals@kokallogistics.com');
+  await assert.rejects(api('PUT', '/settings', { forward_replies_to: 'late@acmefreight.com' }), { status: 423 });
+  assert.equal((await api('GET', '/settings')).forward_replies_to, 'deals@acmefreight.com');
 });
 
 test('admins update the CRM from Settings: the server\'s updater picks the request up', async () => {
   const upd = path.join(dir, 'update');
   fs.writeFileSync(path.join(upd, 'status.json'), JSON.stringify({ ref: 'main', installed: 'a'.repeat(40), latest: 'b'.repeat(40), state: 'idle', message: '', at: '2026-12-08T03:30:00Z' }));
   cookie = '';
-  await api('POST', '/auth/login', { email: 'priya@kokallogistics.com', password: 'longenough1' });
+  await api('POST', '/auth/login', { email: 'maya@acmefreight.com', password: 'longenough1' });
   await assert.rejects(api('GET', '/updates'), { status: 403 });
   await assert.rejects(api('POST', '/updates/update'), { status: 403 });
   cookie = '';
-  await api('POST', '/auth/login', { email: 'rahul@kokallogistics.com', password: 'correct horse 1' });
+  await api('POST', '/auth/login', { email: 'alex@acmefreight.com', password: 'correct horse 1' });
   const u = await api('GET', '/updates');
   assert.deepEqual([u.available, u.newer, u.auto, u.requested], [true, true, true, null]);
   assert.equal((await api('POST', '/updates/update')).requested, 'update');

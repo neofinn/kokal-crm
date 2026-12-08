@@ -68,43 +68,43 @@ test('replies that ask something or show interest need a person', () => {
 });
 
 test('main domain in: subdomains, senders, one reply inbox and every DNS record out; no mailboxes or passwords', async () => {
-  const ov = await api('POST', '/setup/domains', { main_domain: 'https://www.KokalLogistics.com/', count: 3, sender_name: 'Kokal Logistics', server_ip: '203.0.113.7', timezone: 'Asia/Kolkata' });
-  assert.equal(ov.main_domain, 'kokallogistics.com');
+  const ov = await api('POST', '/setup/domains', { main_domain: 'https://www.AcmeFreight.com/', count: 3, sender_name: 'Acme Freight', server_ip: '203.0.113.7', timezone: 'Asia/Kolkata' });
+  assert.equal(ov.main_domain, 'acmefreight.com');
   assert.equal(ov.subdomains.length, 3);
-  assert.ok(ov.subdomains.every((d) => d.domain.endsWith('.kokallogistics.com') && !/^(reply|mail)\./.test(d.domain)));
-  assert.equal(ov.server.reply_to, 'replies@reply.kokallogistics.com');
-  assert.equal(ov.server.mail_host, 'mail.kokallogistics.com');
+  assert.ok(ov.subdomains.every((d) => d.domain.endsWith('.acmefreight.com') && !/^(reply|mail)\./.test(d.domain)));
+  assert.equal(ov.server.reply_to, 'replies@reply.acmefreight.com');
+  assert.equal(ov.server.mail_host, 'mail.acmefreight.com');
   assert.equal(ov.ready, true);
 
   const first = ov.subdomains[0];
   const host = first.domain.split('.')[0];
   const sel = `kokal${new Date().getFullYear()}`;
   assert.deepEqual(first.records.map((r) => [r.type, r.host]).sort(), [['MX', host], ['TXT', host], ['TXT', `${sel}._domainkey.${host}`], ['TXT', `_dmarc.${host}`]].sort());
-  assert.equal(first.records.find((r) => r.type === 'MX').value, 'mail.kokallogistics.com');
+  assert.equal(first.records.find((r) => r.type === 'MX').value, 'mail.acmefreight.com');
   assert.match(first.records.find((r) => r.type === 'TXT' && r.host === host).value, /^v=spf1 ip4:203\.0\.113\.7 /);
-  assert.match(first.records.find((r) => r.host === `_dmarc.${host}`).value, /rua=mailto:dmarc@reply\.kokallogistics\.com/);
+  assert.match(first.records.find((r) => r.host === `_dmarc.${host}`).value, /rua=mailto:dmarc@reply\.acmefreight\.com/);
   const srv = Object.fromEntries(ov.server.records.map((r) => [`${r.type} ${r.host}`, r.value]));
   assert.equal(srv['A mail'], '203.0.113.7');
-  assert.equal(srv['PTR 203.0.113.7'], 'mail.kokallogistics.com');
-  assert.equal(srv['MX reply'], 'mail.kokallogistics.com');
+  assert.equal(srv['PTR 203.0.113.7'], 'mail.acmefreight.com');
+  assert.equal(srv['MX reply'], 'mail.acmefreight.com');
   // Nothing on the main domain itself: its Outlook records stay untouched.
   assert.ok([...ov.server.records, ...ov.subdomains.flatMap((d) => d.records)].every((r) => r.host !== '@' && r.host !== '_dmarc'));
-  assert.match(ov.dns_text, /Do not change your existing records for kokallogistics\.com/);
+  assert.match(ov.dns_text, /Do not change your existing records for acmefreight\.com/);
 
   const accs = db.all('SELECT * FROM mail_accounts ORDER BY id');
   const outreach = accs.filter((a) => a.role === 'outreach');
   assert.equal(outreach.length, 3);
-  assert.ok(outreach.every((a) => a.transport === 'direct' && !a.smtp_pass && !a.imap_host && a.from_email.startsWith('hello@') && a.from_name === 'Kokal Logistics' && a.timezone === 'Asia/Kolkata'));
+  assert.ok(outreach.every((a) => a.transport === 'direct' && !a.smtp_pass && !a.imap_host && a.from_email.startsWith('hello@') && a.from_name === 'Acme Freight' && a.timezone === 'Asia/Kolkata'));
   const box = accs.filter((a) => a.role === 'inbox');
   assert.equal(box.length, 1);
-  assert.equal(box[0].from_email, 'replies@reply.kokallogistics.com');
+  assert.equal(box[0].from_email, 'replies@reply.acmefreight.com');
 
   // Running it again changes nothing; asking for 4 adds one.
-  assert.equal((await api('POST', '/setup/domains', { main_domain: 'kokallogistics.com', count: 3 })).subdomains.length, 3);
+  assert.equal((await api('POST', '/setup/domains', { main_domain: 'acmefreight.com', count: 3 })).subdomains.length, 3);
   assert.equal(db.get("SELECT COUNT(*) n FROM mail_accounts WHERE role = 'inbox'").n, 1);
   await assert.rejects(api('POST', '/setup/domains', { main_domain: 'not a domain' }), /main domain/);
-  await assert.rejects(api('POST', '/setup/domains', { main_domain: 'kokallogistics.com', server_ip: '999.1.1.1' }), /server IP/);
-  assert.throws(() => setup.connectMainMailbox({ email: 'me@other.com', password: 'x' }), /must be on kokallogistics\.com/);
+  await assert.rejects(api('POST', '/setup/domains', { main_domain: 'acmefreight.com', server_ip: '999.1.1.1' }), /server IP/);
+  assert.throws(() => setup.connectMainMailbox({ email: 'me@other.com', password: 'x' }), /must be on acmefreight\.com/);
 
   // Let everything send right away in the test.
   db.run("UPDATE mail_accounts SET min_delay_sec = 0, max_delay_sec = 0, per_minute = 6000, daily_limit = 1000, warmup_enabled = 0, window_start = '00:00', window_end = '23:59', send_days = '0,1,2,3,4,5,6', provider_caps = ? WHERE role = 'outreach'",
@@ -131,23 +131,23 @@ test('Kokal sends directly, signed, with one Reply-To; never from the main domai
   for (const { mail, envelope, helo, raw } of received) {
     const from = mail.from.value[0].address;
     const msg = db.get('SELECT * FROM messages WHERE to_email = ?', mail.to.value[0].address);
-    assert.match(from, /^hello@[a-z]+\.kokallogistics\.com$/);
-    assert.equal(mail.replyTo.value[0].address, 'replies@reply.kokallogistics.com');
-    assert.equal(envelope.mailFrom.address, `bounce+${msg.token}@reply.kokallogistics.com`);
-    assert.equal(helo, 'mail.kokallogistics.com');
+    assert.match(from, /^hello@[a-z]+\.acmefreight\.com$/);
+    assert.equal(mail.replyTo.value[0].address, 'replies@reply.acmefreight.com');
+    assert.equal(envelope.mailFrom.address, `bounce+${msg.token}@reply.acmefreight.com`);
+    assert.equal(helo, 'mail.acmefreight.com');
     assert.match(raw, new RegExp(`DKIM-Signature:[^]*d=${from.split('@')[1].replace(/\./g, '\\.')}`));
   }
   assert.equal(db.get("SELECT COUNT(*) n FROM messages WHERE status = 'sent'").n, 7);
 });
 
 test('the reply inbox receives replies and bounces, flags questions, and forwards them to Outlook', async () => {
-  await api('POST', '/setup/domains', { main_domain: 'kokallogistics.com', forward_to: 'rahul@kokallogistics.com' });
+  await api('POST', '/setup/domains', { main_domain: 'acmefreight.com', forward_to: 'alex@acmefreight.com' });
   const sent = db.get("SELECT * FROM messages WHERE to_email = 'buyer1@company1.com'");
   const before = received.length;
 
   await deliverToKokal({
-    envelope: { from: 'buyer1@company1.com', to: ['replies@reply.kokallogistics.com'] },
-    from: '"Buyer One" <buyer1@company1.com>', to: 'replies@reply.kokallogistics.com', subject: `Re: ${sent.subject}`,
+    envelope: { from: 'buyer1@company1.com', to: ['replies@reply.acmefreight.com'] },
+    from: '"Buyer One" <buyer1@company1.com>', to: 'replies@reply.acmefreight.com', subject: `Re: ${sent.subject}`,
     messageId: '<their-1@company1.com>', inReplyTo: sent.message_id, references: sent.message_id,
     text: 'Hi, could you send rates for 10 containers a month to Hamburg?\n\nOn Mon, Kokal wrote:\n> Freight idea',
   });
@@ -161,7 +161,7 @@ test('the reply inbox receives replies and bounces, flags questions, and forward
   // the prospect in the thread they already have.
   assert.ok(await waitFor(() => received.length === before + 1));
   const fwd = received.at(-1);
-  assert.deepEqual(fwd.envelope.rcptTo.map((x) => x.address), ['rahul@kokallogistics.com']);
+  assert.deepEqual(fwd.envelope.rcptTo.map((x) => x.address), ['alex@acmefreight.com']);
   assert.equal(fwd.mail.replyTo.value[0].address, 'buyer1@company1.com');
   assert.equal(fwd.mail.subject, `Re: ${sent.subject}`, 'the same subject, so it threads');
   assert.equal(fwd.mail.inReplyTo, '<their-1@company1.com>');
@@ -170,22 +170,22 @@ test('the reply inbox receives replies and bounces, flags questions, and forward
   assert.match(fwd.mail.text, /wrote:\n> Freight idea for Company1/);
   assert.doesNotMatch(fwd.mail.text, /flagged|Press Reply|#\/inbox/, 'nothing internal that would be quoted back to them');
   assert.equal(fwd.mail.headers.get('x-kokal-needs-reply'), 'Asked a question');
-  assert.ok(await waitFor(() => db.get("SELECT forwarded_to FROM inbound WHERE from_email = 'buyer1@company1.com'").forwarded_to === 'rahul@kokallogistics.com'));
+  assert.ok(await waitFor(() => db.get("SELECT forwarded_to FROM inbound WHERE from_email = 'buyer1@company1.com'").forwarded_to === 'alex@acmefreight.com'));
 
   // A bounce comes back to bounce+<token>@: matched by the address alone.
   const victim = db.get("SELECT * FROM messages WHERE to_email = 'buyer2@company2.com'");
   const dsn = fs.readFileSync(new URL('./fixtures/bounce.eml', import.meta.url), 'utf8')
     .replaceAll('nobody@acme.com', 'buyer2@company2.com').replace(/Message-ID: <kokal\.[^\n]+\n/, '');
-  await deliverToKokal({ envelope: { from: '', to: [`bounce+${victim.token}@reply.kokallogistics.com`] }, raw: dsn });
+  await deliverToKokal({ envelope: { from: '', to: [`bounce+${victim.token}@reply.acmefreight.com`] }, raw: dsn });
   assert.ok(await waitFor(() => db.get('SELECT label FROM messages WHERE id = ?', victim.id).label === 'bounced'));
   assert.ok(db.get("SELECT 1 FROM suppressions WHERE email = 'buyer2@company2.com'"));
   assert.equal(received.length, before + 1, 'bounces are not forwarded');
 
   // A human "no thanks" and an out-of-office are filed in Kokal, not forwarded.
   const s3 = db.get("SELECT * FROM messages WHERE to_email = 'buyer3@company3.com'");
-  await deliverToKokal({ from: 'buyer3@company3.com', to: 'replies@reply.kokallogistics.com', subject: `Re: ${s3.subject}`, inReplyTo: s3.message_id, text: "Thanks, but we're not interested at the moment." });
+  await deliverToKokal({ from: 'buyer3@company3.com', to: 'replies@reply.acmefreight.com', subject: `Re: ${s3.subject}`, inReplyTo: s3.message_id, text: "Thanks, but we're not interested at the moment." });
   const s4 = db.get("SELECT * FROM messages WHERE to_email = 'buyer4@company4.com'");
-  await deliverToKokal({ from: 'buyer4@company4.com', to: 'replies@reply.kokallogistics.com', subject: `Automatic reply: ${s4.subject}`, inReplyTo: s4.message_id,
+  await deliverToKokal({ from: 'buyer4@company4.com', to: 'replies@reply.acmefreight.com', subject: `Automatic reply: ${s4.subject}`, inReplyTo: s4.message_id,
     headers: { 'Auto-Submitted': 'auto-replied' }, text: 'I am out of the office until Monday 14 December with limited access to email.' });
   assert.ok(await waitFor(() => db.get("SELECT COUNT(*) n FROM inbound WHERE from_email IN ('buyer3@company3.com','buyer4@company4.com')").n === 2));
   assert.equal(db.get("SELECT classification FROM inbound WHERE from_email = 'buyer4@company4.com'").classification, 'out_of_office');
@@ -197,7 +197,7 @@ test('the reply inbox receives replies and bounces, flags questions, and forward
 });
 
 test('answer a reply from the main mailbox, or mark it answered in Outlook', async () => {
-  const id = setup.connectMainMailbox({ email: 'rahul@kokallogistics.com', password: 'Main#1', name: 'Rahul' });
+  const id = setup.connectMainMailbox({ email: 'alex@acmefreight.com', password: 'Main#1', name: 'Alex' });
   db.run('UPDATE mail_accounts SET smtp_host = ?, smtp_port = ?, smtp_secure = 0 WHERE id = ?', '127.0.0.1', internet.server.address().port, id);
   assert.equal(queue.mainAccount().id, id);
   assert.ok(!queue.outreachAccounts().some((a) => a.id === id));
@@ -207,15 +207,15 @@ test('answer a reply from the main mailbox, or mark it answered in Outlook', asy
 
   const [item] = await api('GET', '/inbound?needs=1');
   const detail = await api('GET', `/inbound/${item.id}`);
-  assert.equal(detail.reply_from.email, 'rahul@kokallogistics.com');
+  assert.equal(detail.reply_from.email, 'alex@acmefreight.com');
   assert.doesNotMatch(detail.body, /Freight idea/, 'quoted text is stripped');
 
   const before = received.length;
-  const out = await api('POST', `/inbound/${item.id}/reply`, { body: 'Hi, attached are our rates. Rahul' });
-  assert.equal(out.from, 'rahul@kokallogistics.com');
+  const out = await api('POST', `/inbound/${item.id}/reply`, { body: 'Hi, attached are our rates. Alex' });
+  assert.equal(out.from, 'alex@acmefreight.com');
   assert.ok(await waitFor(() => received.length === before + 1));
   const m = received.at(-1).mail;
-  assert.equal(m.from.value[0].address, 'rahul@kokallogistics.com');
+  assert.equal(m.from.value[0].address, 'alex@acmefreight.com');
   assert.equal(m.to.value[0].address, 'buyer1@company1.com');
   assert.equal(m.inReplyTo, '<their-1@company1.com>');
   assert.match(m.text, /attached are our rates[\s\S]*> Hi, could you send rates/);
@@ -237,13 +237,13 @@ test('answer a reply from the main mailbox, or mark it answered in Outlook', asy
 test('with no forwarding address, replies that need a person go to the main mailbox; failed forwards are retried', async () => {
   db.setSettings({ forward_replies_to: '' });
   const { forwardAddress, retryForwards } = await import('../src/mail/receive.js');
-  assert.equal(forwardAddress(), 'rahul@kokallogistics.com');            // the main mailbox from the test above
+  assert.equal(forwardAddress(), 'alex@acmefreight.com');            // the main mailbox from the test above
   const sent = db.get("SELECT * FROM messages WHERE to_email = 'buyer5@company5.com'");
   const before = received.length;
-  await deliverToKokal({ from: 'buyer5@company5.com', to: 'replies@reply.kokallogistics.com', subject: `Re: ${sent.subject}`,
+  await deliverToKokal({ from: 'buyer5@company5.com', to: 'replies@reply.acmefreight.com', subject: `Re: ${sent.subject}`,
     messageId: '<their-5@company5.com>', inReplyTo: sent.message_id, references: sent.message_id, text: 'Interested. Can we talk on Thursday?' });
   assert.ok(await waitFor(() => received.length === before + 1));
-  assert.deepEqual(received.at(-1).envelope.rcptTo.map((x) => x.address), ['rahul@kokallogistics.com']);
+  assert.deepEqual(received.at(-1).envelope.rcptTo.map((x) => x.address), ['alex@acmefreight.com']);
   assert.equal(received.at(-1).mail.inReplyTo, '<their-5@company5.com>');
   // A forward that failed is sent again by the background retry; one that never failed is left alone.
   db.run("UPDATE inbound SET forwarded_at = NULL, forward_tries = 1 WHERE from_email = 'buyer5@company5.com'");
