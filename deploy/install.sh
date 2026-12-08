@@ -62,13 +62,16 @@ else
 fi
 
 # ---- 6. Secrets and settings (created once, kept on re-runs)
+# KOKAL_SETUP_CODE: a setup code chosen in advance, for installs nobody watches (6–32 letters and digits).
+SETUP="$(openssl rand -hex 5 | tr 'a-f' 'A-F')"
+[[ "${KOKAL_SETUP_CODE:-}" =~ ^[A-Za-z0-9]{6,32}$ ]] && SETUP="$(echo "$KOKAL_SETUP_CODE" | tr 'a-z' 'A-Z')"
 if [ ! -f "$ENV" ]; then
   cat > "$ENV" <<EOF
 # Created by install.sh on $(date -u +%F). Keep this file private and backed up.
 DOMAIN=$DOMAIN
 PUBLIC_URL=https://$DOMAIN
 APP_SECRET=$(openssl rand -hex 32)
-SETUP_CODE=$(openssl rand -hex 5 | tr 'a-f' 'A-F')
+SETUP_CODE=$SETUP
 SERVER_IP=$IP
 MAIL_HOST=$MAILHOST
 EOF
@@ -78,7 +81,7 @@ else
   sed -i -E "s#^DOMAIN=.*#DOMAIN=$DOMAIN#; s#^PUBLIC_URL=.*#PUBLIC_URL=https://$DOMAIN#" "$ENV"
   grep -q '^SERVER_IP=' "$ENV" || echo "SERVER_IP=$IP" >> "$ENV"
   grep -q '^MAIL_HOST=' "$ENV" || echo "MAIL_HOST=$MAILHOST" >> "$ENV"
-  grep -q '^SETUP_CODE=' "$ENV" || echo "SETUP_CODE=$(openssl rand -hex 5 | tr 'a-f' 'A-F')" >> "$ENV"
+  grep -q '^SETUP_CODE=' "$ENV" || echo "SETUP_CODE=$SETUP" >> "$ENV"
   ok "Kept the existing deploy/.env"
 fi
 

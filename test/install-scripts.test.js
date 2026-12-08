@@ -7,7 +7,7 @@ import { execFileSync } from 'node:child_process';
 const read = (f) => fs.readFileSync(new URL(`../${f}`, import.meta.url), 'utf8');
 
 test('the install scripts are valid bash', () => {
-  for (const f of ['get.sh', 'ai-install.sh', 'install.sh', 'deploy/install.sh', 'deploy/update.sh', 'deploy/backup.sh']) {
+  for (const f of ['get.sh', 'ai-install.sh', 'install.sh', 'deploy/install.sh', 'deploy/update.sh', 'deploy/backup.sh', 'deploy/ports.sh']) {
     execFileSync('bash', ['-n', new URL(`../${f}`, import.meta.url).pathname]);
   }
 });
@@ -36,4 +36,13 @@ test('ai-install.sh downloads with get.sh and only downloads', () => {
   const sh = read('ai-install.sh');
   assert.match(sh, /get\.sh" \| .*KOKAL_DOWNLOAD_ONLY=1 bash/);
   assert.match(read('get.sh'), /KOKAL_DOWNLOAD_ONLY:-\}" = 1 \]; then .*exit 0/);
+});
+
+test('an unattended install can be given its setup code; anything else gets a random one', () => {
+  const sh = read('deploy/install.sh');
+  const block = sh.slice(sh.indexOf('SETUP="'), sh.indexOf('\n', sh.indexOf('KOKAL_SETUP_CODE:-')) + 1);
+  const run = (code) => execFileSync('bash', ['-c', `set -euo pipefail; ${block} echo "$SETUP"`], { env: { ...process.env, KOKAL_SETUP_CODE: code } }).toString().trim();
+  assert.equal(run('ab12cd34ef'), 'AB12CD34EF');
+  assert.match(run('bad code; rm -rf /'), /^[0-9A-F]{10}$/);
+  assert.match(run(''), /^[0-9A-F]{10}$/);
 });

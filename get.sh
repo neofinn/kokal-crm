@@ -7,6 +7,7 @@
 # to update: your settings (deploy/.env) and data are kept, and a backup is taken first.
 #   KOKAL_REF=<branch or tag>   install another version (default: main)
 #   KOKAL_DIR=<folder>          install somewhere else (default: /opt/kokal-crm)
+#   KOKAL_SETUP_CODE=<code>     the first-run setup code to use, for unattended installs (default: a new random one)
 #   KOKAL_DOWNLOAD_ONLY=1       only download the code (ai-install.sh uses this, then lets an AI agent install)
 set -euo pipefail
 
