@@ -124,7 +124,7 @@ Fill in **Settings → Your company name** and **Postal address**: anti-spam law
 | | Installed with the command, Docker or an agent | Without Docker |
 |---|---|---|
 | Backup now | `sudo kokal-backup`. Nightly at 02:30 into `/var/backups/kokal`, 14 days kept, `.env` included. | Copy `/var/lib/kokal-crm` and `/etc/kokal-crm.env` |
-| Update | Run the install line again without the address: `curl -fsSL https://raw.githubusercontent.com/neofinn/kokal-crm/main/get.sh \| sudo bash` | Replace the files, `npm ci --omit=dev`, `systemctl restart kokal-crm` |
+| Update | By itself every night at 03:30, or **Settings → Updates → Update now** in the CRM (admins). A backup is taken first. By hand: run the install line again without the address. It follows the branch you installed from. | Replace the files, `npm ci --omit=dev`, `systemctl restart kokal-crm` |
 | Logs | `cd deploy && docker compose logs -f kokal` | `journalctl -u kokal-crm -f` |
 | Restart | `cd deploy && docker compose restart` | `systemctl restart kokal-crm` |
 

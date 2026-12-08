@@ -1796,6 +1796,52 @@ const PRESETS = {
   custom: { note: '' },
 };
 
+// Settings → Updates: the server's updater does the work (deploy/updater.sh); this card asks it.
+let updatePoll = null;
+async function renderUpdates() {
+  const box = $('#updates-card');
+  if (!box) return;
+  let u;
+  try { u = await GET('/updates'); } catch { box.innerHTML = ''; return; }
+  if (!u.available) { box.innerHTML = ''; return; }
+  const short = (v) => (v ? v.slice(0, 7) : 'unknown');
+  const busy = !!u.requested || u.state === 'updating';
+  const line = u.requested === 'check' ? 'Looking for a new version…'
+    : busy ? `Updating to ${short(u.latest)}… A backup is taken first. ${APP} restarts by itself in a minute or two.`
+    : u.state === 'failed' ? `<span class="err">${esc(u.message || 'The last update did not finish.')}</span>`
+    : u.newer ? `A new version is ready: <b>${short(u.latest)}</b>.`
+    : u.latest ? 'You have the newest version.' : '';
+  box.innerHTML = `<div class="card"><h2>Updates</h2>
+    <p class="small muted">Version <b>${short(u.installed)}</b>${u.ref ? ` from <code>${esc(u.ref)}</code>` : ''}${u.at ? `, checked ${new Date(u.at).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })}` : ''}.</p>
+    <p class="small">${line}</p>
+    <div class="toolbar"><button class="btn primary" id="up-now" ${busy || !u.newer ? 'disabled' : ''}>Update now</button>
+      <button class="btn" id="up-check" ${busy ? 'disabled' : ''}>Check for updates</button></div>
+    <label class="check small"><input type="checkbox" id="up-auto" ${u.auto ? 'checked' : ''}> Update by itself every night at 03:30. A backup is taken first; your settings and data are kept.</label></div>`;
+  const ask = (kind) => run(async () => { await api('POST', `/updates/${kind}`); await renderUpdates(); });
+  $('#up-now').addEventListener('click', () => ask('update'));
+  $('#up-check').addEventListener('click', () => ask('check'));
+  $('#up-auto').addEventListener('change', (e) => run(async () => {
+    await api('PUT', '/updates/auto', { auto: e.target.checked });
+    toast(e.target.checked ? 'Updates every night' : 'Updates only when you press Update now');
+  }));
+  if (busy) watchUpdate();
+}
+/** While an update runs, look again every few seconds (the CRM is briefly offline while it restarts). */
+function watchUpdate() {
+  clearTimeout(updatePoll);
+  renderUpdatesSoon();
+}
+function renderUpdatesSoon() {
+  updatePoll = setTimeout(async () => {
+    if (!$('#updates-card')) return;
+    let u = null;
+    try { u = await GET('/updates'); } catch { /* restarting */ }
+    if (!u || u.requested || u.state === 'updating') return renderUpdatesSoon();
+    if (u.state === 'done' && !u.newer) toast('Updated. Reload the page to use the new version.');
+    renderUpdates();
+  }, 4000);
+}
+
 async function renderSettings() {
   const [accs, s, sup, tpls] = await Promise.all([accounts(true), GET('/settings'), GET('/suppressions'), templates(true)]);
   view.innerHTML = `<div class="head"><h1>Settings</h1></div>
@@ -1806,6 +1852,7 @@ async function renderSettings() {
         <div class="row"><label>Logo <span class="muted small">(PNG, JPG, WebP or SVG, up to 300 KB)</span><input name="logo" type="file" accept="image/png,image/jpeg,image/webp,image/svg+xml"></label>
         <div class="brand-preview">${brandMark()}<span>${esc(APP)}</span>${BRAND.logo ? '<button class="link small" type="button" id="br-nologo">Remove logo</button>' : ''}</div></div>
         <div><button class="btn">Save branding</button></div></form></div>` : ''}
+    ${ME.is_admin && (!ME.multi_company || ME.platform_admin) ? '<div id="updates-card"></div>' : ''}
     ${ME.user ? `<div class="card"><h2>Your account</h2><p class="small muted">${esc(ME.user.name)} · ${esc(ME.user.email)} · ${ME.is_admin ? 'admin' : 'member'} of ${esc(ME.workspace.name)}</p>
       <form class="form" id="pwf"><div class="row"><label>Current password<input type="password" name="current" autocomplete="current-password" required></label>
         <label>New password<input type="password" name="password" autocomplete="new-password" minlength="8" required></label></div>
@@ -1877,6 +1924,7 @@ ${a.warnings.length ? `<div class="sub err">${a.warnings.length} speed warning${
       <div class="toolbar"><input id="sup-add" class="search" placeholder="Add emails (comma separated)"><button class="btn" id="sup-btn">Add</button></div>
       <div style="max-height:260px;overflow:auto">${sup.map((x) => `<div class="small">${esc(x.email)} <span class="badge b-${esc(x.reason)}">${esc(LABEL_TEXT[x.reason] || x.reason)}</span> <button class="link small" data-action="unsup" data-email="${esc(x.email)}">remove</button></div>`).join('')}</div>
     </div>`;
+  renderUpdates();
   $('#add-acc').addEventListener('click', () => accountForm({}));
   $('#brf')?.addEventListener('submit', (e) => run(async () => {
     e.preventDefault();

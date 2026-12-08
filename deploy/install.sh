@@ -84,6 +84,11 @@ else
   grep -q '^SETUP_CODE=' "$ENV" || echo "SETUP_CODE=$SETUP" >> "$ENV"
   ok "Kept the existing deploy/.env"
 fi
+# The branch updates follow (get.sh passes it on).
+if [[ "${KOKAL_REF:-}" =~ ^[A-Za-z0-9._/-]+$ ]]; then
+  sed -i '/^KOKAL_REF=/d' "$ENV"
+  echo "KOKAL_REF=$KOKAL_REF" >> "$ENV"
+fi
 
 # ---- 6b. Port 53: the CRM's own DNS server for your sending subdomains (see ports.sh)
 . "$HERE/ports.sh"
@@ -116,6 +121,47 @@ chmod 755 /usr/local/bin/kokal-backup
 echo "30 2 * * * root /usr/local/bin/kokal-backup >/var/log/kokal-backup.log 2>&1" > /etc/cron.d/kokal-backup
 ok "Nightly backups to /var/backups/kokal"
 
+# ---- 10. Updates: every night, and "Update now" in the CRM (see updater.sh). A backup is taken first.
+mkdir -p /var/lib/kokal-update /usr/local/lib/kokal
+install -m 755 "$HERE/updater.sh" /usr/local/lib/kokal/updater.sh
+cat > /etc/systemd/system/kokal-update.service <<UNIT
+[Unit]
+Description=Update Kokal CRM
+After=network-online.target docker.service
+
+[Service]
+Type=oneshot
+Environment=KOKAL_DIR=$(dirname "$HERE")
+ExecStart=/usr/local/lib/kokal/updater.sh
+UNIT
+cat > /etc/systemd/system/kokal-update.path <<'UNIT'
+[Unit]
+Description=Update Kokal CRM when an admin asks for it in the CRM
+
+[Path]
+PathExists=/var/lib/kokal-update/request
+Unit=kokal-update.service
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+cat > /etc/systemd/system/kokal-update.timer <<'UNIT'
+[Unit]
+Description=Update Kokal CRM every night
+
+[Timer]
+OnCalendar=*-*-* 03:30
+RandomizedDelaySec=30m
+Persistent=true
+
+[Install]
+WantedBy=timers.target
+UNIT
+systemctl daemon-reload
+systemctl enable --now kokal-update.path kokal-update.timer >/dev/null 2>&1 || warn "Couldn't switch on automatic updates (systemd)."
+KOKAL_DIR="$(dirname "$HERE")" /usr/local/lib/kokal/updater.sh check >/dev/null 2>&1 || true
+ok "Updates every night at 03:30, or from the CRM: Settings, Updates"
+
 CODE="$(existing SETUP_CODE)"
 say "Done. Next:"
 cat <<EOF
@@ -128,6 +174,6 @@ cat <<EOF
      With the CRM's DNS server, the rest is one NS record per sending subdomain; the CRM serves the others.
   Colleagues sign up at https://$DOMAIN/#/signup with their @$MAIN email; you approve them under Users.
 
-  Update to the latest version:      curl -fsSL https://raw.githubusercontent.com/neofinn/kokal-crm/main/get.sh | sudo bash
+  Updates:                           by itself every night, or in the CRM: Settings, Updates, Update now
   Logs:                              cd $HERE && docker compose logs -f kokal
 EOF

@@ -38,7 +38,9 @@ Follow [INSTALL.md](INSTALL.md). In short:
 The task you were given may come from `ai-install.sh` or an `/install-kokal` command. Both use
 `deploy/ai-install-prompt.txt`, so follow that prompt's steps.
 
-Updating an existing install: run the `get.sh` line again without the address, or `sudo bash deploy/update.sh` if the files were replaced by hand. Both back up first.
+Updating an existing install: it updates itself every night (`deploy/updater.sh`, run by the `kokal-update` systemd timer, and by
+`kokal-update.path` when an admin presses Update now in Settings). By hand: run the `get.sh` line again without the address
+(it follows `KOKAL_REF` in `deploy/.env`), or `sudo bash deploy/update.sh` if the files were replaced by hand. All back up first.
 
 ## Don't
 
@@ -77,6 +79,6 @@ npm run package              # the zip given to companies, in dist/ (packs the l
 * `public/app.js`: the whole UI. `public/dnspdf.js` builds the DNS settings PDF.
 * `src/dns/`: the CRM's own DNS server, authoritative only for the sending subdomains and reply domain
   (`zones.js` builds them, `server.js` answers; it refuses every other name).
-* `deploy/`: the installer, Docker Compose, Caddy, backups and updates.
+* `deploy/`: the installer, Docker Compose, Caddy, backups and updates (`updater.sh`; the CRM side is `src/updates.js`).
 
 Keep tests passing. Add a test with each behaviour change. User-facing text is plain, short and specific.

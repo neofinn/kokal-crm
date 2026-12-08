@@ -4,6 +4,7 @@ import { placeRoutes } from './places.js';
 import { config } from '../config.js';
 import { sign, unsign } from '../crypto.js';
 import { inWorkspace } from '../db.js';
+import { updateStatus, requestUpdate, setAutoUpdate } from '../updates.js';
 import {
   signup, verifyEmail, install, needsInstall, getBrand, setBrand, login, sessionUser, requestReset, resetPassword, changePassword,
   listUsers, manageUser, listWorkspaces, setWorkspaceStatus, isPlatformAdmin, publicUser, workspaceById, userById,
@@ -106,6 +107,13 @@ authPrivate.put('/brand', adminOnly, wrap(async (req, res) => {
   if (config.multiCompany && !isPlatformAdmin(req.user)) throw Object.assign(new Error('Only platform admins can change the branding'), { status: 403 });
   res.json(setBrand({ name: req.body?.name, color: req.body?.color, logo: req.body?.logo }));
 }));
+// Updates: the server's own, so on a server for many companies only platform admins may run them.
+const serverAdmin = (req, res, next) => (req.user?.role === 'admin' && (!config.multiCompany || isPlatformAdmin(req.user)) ? next()
+  : res.status(403).json({ error: config.multiCompany ? 'Only platform admins can update the CRM' : 'Only your company admins can update the CRM' }));
+authPrivate.get('/updates', serverAdmin, (req, res) => res.json(updateStatus()));
+authPrivate.post('/updates/update', serverAdmin, wrap(async (req, res) => res.json(requestUpdate('update'))));
+authPrivate.post('/updates/check', serverAdmin, wrap(async (req, res) => res.json(requestUpdate('check'))));
+authPrivate.put('/updates/auto', serverAdmin, wrap(async (req, res) => res.json(setAutoUpdate(!!req.body?.auto))));
 const platformOnly = (req, res, next) => (isPlatformAdmin(req.user) ? next() : res.status(403).json({ error: 'Only platform admins can do this' }));
 authPrivate.get('/platform/workspaces', platformOnly, (req, res) => res.json({
   workspaces: listWorkspaces(), mail_host: config.mailHost, server_ip: config.serverIp, inbound: !!process.env.INBOUND_SMTP_PORT,

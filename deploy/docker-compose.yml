@@ -12,8 +12,11 @@ services:
       DATA_DIR: /app/data
       # Kokal's reply inbox: replies and bounces for reply.<your domain> arrive on port 25.
       INBOUND_SMTP_PORT: 2525
+      # Updates: the CRM asks the server's updater (deploy/updater.sh) through files in this folder.
+      UPDATE_DIR: /app/update
     volumes:
       - kokal-data:/app/data
+      - /var/lib/kokal-update:/app/update
     expose:
       - "3000"
     ports:

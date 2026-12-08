@@ -9,7 +9,8 @@ import { SMTPServer } from 'smtp-server';
 import { simpleParser } from 'mailparser';
 
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'kokal-install-'));
-Object.assign(process.env, { DATA_DIR: dir, DB_PATH: path.join(dir, 'kokal.sqlite'), DISABLE_WORKERS: '1', KOKAL_NO_DNS: '1', SETUP_CODE: 'AB12CD34EF' });
+Object.assign(process.env, { DATA_DIR: dir, DB_PATH: path.join(dir, 'kokal.sqlite'), DISABLE_WORKERS: '1', KOKAL_NO_DNS: '1', SETUP_CODE: 'AB12CD34EF', UPDATE_DIR: path.join(dir, 'update') });
+fs.mkdirSync(path.join(dir, 'update'));
 for (const k of ['KOKAL_NO_AUTH', 'MULTI_COMPANY', 'PLATFORM_ADMINS', 'MAIL_HOST', 'SERVER_IP']) delete process.env[k];
 
 const mails = [];
@@ -128,4 +129,23 @@ test('Email setup is for admins only, and once locked it needs the admin\'s pass
   db.setSettings({ email_unlocked_until: new Date(Date.now() - 1000).toISOString() });
   await assert.rejects(api('PUT', '/settings', { forward_replies_to: 'late@kokallogistics.com' }), { status: 423 });
   assert.equal((await api('GET', '/settings')).forward_replies_to, 'deals@kokallogistics.com');
+});
+
+test('admins update the CRM from Settings: the server\'s updater picks the request up', async () => {
+  const upd = path.join(dir, 'update');
+  fs.writeFileSync(path.join(upd, 'status.json'), JSON.stringify({ ref: 'main', installed: 'a'.repeat(40), latest: 'b'.repeat(40), state: 'idle', message: '', at: '2026-12-08T03:30:00Z' }));
+  cookie = '';
+  await api('POST', '/auth/login', { email: 'priya@kokallogistics.com', password: 'longenough1' });
+  await assert.rejects(api('GET', '/updates'), { status: 403 });
+  await assert.rejects(api('POST', '/updates/update'), { status: 403 });
+  cookie = '';
+  await api('POST', '/auth/login', { email: 'rahul@kokallogistics.com', password: 'correct horse 1' });
+  const u = await api('GET', '/updates');
+  assert.deepEqual([u.available, u.newer, u.auto, u.requested], [true, true, true, null]);
+  assert.equal((await api('POST', '/updates/update')).requested, 'update');
+  assert.equal(fs.readFileSync(path.join(upd, 'request'), 'utf8'), 'update');
+  await api('POST', '/updates/check');
+  assert.equal(fs.readFileSync(path.join(upd, 'request'), 'utf8'), 'check');
+  assert.equal((await api('PUT', '/updates/auto', { auto: false })).auto, false);
+  assert.equal(fs.readFileSync(path.join(upd, 'auto'), 'utf8'), '0');
 });
