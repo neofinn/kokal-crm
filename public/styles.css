@@ -553,3 +553,11 @@ label.check > span { flex: 1; }
 .place-list .place b { font-weight: 600; }
 .place-list .place .muted { white-space: nowrap; }
 .place-list .place:hover, .place-list .place.on { background: var(--hover); }
+
+/* Email setup lock */
+.lock-card .lock-row { display: flex; gap: 12px; align-items: center; justify-content: space-between; flex-wrap: wrap; }
+.lock-card { margin-bottom: 16px; }
+.lock-card h2 { margin: 0 0 4px; }
+.lock-card p { margin: 0; max-width: 640px; }
+.lock-card.locked { border-left: 4px solid var(--accent); }
+.lock-card form input { min-width: 200px; }

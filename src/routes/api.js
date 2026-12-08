@@ -12,6 +12,7 @@ import { importRows, upsertContact, mapRow, summarizeImport } from '../import/im
 import nodemailer from 'nodemailer';
 import { enqueue, processQueue, resetPacing, estimate, outreachAccounts, isMainAccount, mainAccount, currentShift, officeZone, companyTimeZone } from '../mail/queue.js';
 import { isTimeZone } from '../timezones.js';
+import { emailGuard, lockState, lock, unlock } from '../email-lock.js';
 import { overview as setupOverview, setupDomain, connectMainMailbox, checkServer, sendTest, dnsText, MAIL_HOSTS } from '../setup.js';
 import { SPEED_PRESETS, simulate, speedWarnings, dailyAllowance, inShift, nextShiftOpening } from '../mail/pacing.js';
 import { createDomain, getDomain, listDomains, checkDomain, availability, pushToCloudflare } from '../domains/domains.js';
@@ -26,6 +27,7 @@ import { ROLES, STAGES, assignCompany, convertCompany, convertFromContact, setSt
 export const api = express.Router();
 placeRoutes(api);
 api.use(express.json({ limit: '5mb' }));
+api.use(emailGuard);   // Email setup: admins only, and nothing changes while it's locked
 
 const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 50 * 1024 * 1024 } });
 const wrap = (fn) => (req, res, next) => Promise.resolve(fn(req, res, next)).catch(next);
@@ -655,7 +657,7 @@ api.post('/inbound/:id/reopen', (req, res) => {
 });
 
 // ---------------------------------------------------------------- one-step email setup
-const setupView = () => { const ov = setupOverview(); return { ...ov, dns_text: dnsText(ov), main_providers: Object.fromEntries(Object.entries(MAIL_HOSTS).map(([k, v]) => [k, v.label])) }; };
+const setupView = () => { const ov = setupOverview(); return { ...ov, lock: lockState(), dns_text: dnsText(ov), main_providers: Object.fromEntries(Object.entries(MAIL_HOSTS).map(([k, v]) => [k, v.label])) }; };
 api.get('/setup', (req, res) => res.json(setupView()));
 api.post('/setup/domains', wrap(async (req, res) => {
   const b = req.body || {};
@@ -674,6 +676,11 @@ api.post('/setup/main-mailbox', wrap(async (req, res) => {
   const test = await testConnection(get('SELECT * FROM mail_accounts WHERE id = ?', id));
   res.json({ test, ...setupView() });
 }));
+api.post('/setup/lock', (req, res) => { lock(req.user); res.json(setupView()); });
+api.post('/setup/unlock', (req, res) => {
+  try { unlock(req.user, req.body?.password); } catch (e) { return res.status(e.status || 400).json({ error: e.message }); }
+  res.json(setupView());
+});
 api.post('/setup/check', wrap(async (req, res) => { await checkServer({ port25: req.body?.port25 !== false }); res.json(setupView()); }));
 api.post('/setup/test', wrap(async (req, res) => {
   try { res.json(await sendTest({ to: req.body?.to, accountId: req.body?.account_id ? int(req.body.account_id) : null })); }

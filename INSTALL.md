@@ -110,6 +110,11 @@ It's safe to run again.
 5. Press **Check everything**. It checks every record, reverse DNS, port 25 and spam blocklists.
 6. **Send test email** to your own Gmail or Outlook, then reply to it. The reply should appear in the CRM's
    **Inbox**.
+7. When every check is green, press **Lock now** at the top of Email setup. Nothing about email can then be
+   changed by mistake. To change something later, an admin types their sign-in password: it unlocks for 15
+   minutes, then locks again by itself.
+
+Only admins see Email setup. Sending, checks and test emails keep working while it's locked.
 
 New subdomains warm up on their own: 10 emails a day each at first, rising to 120 over about five weeks.
 Fill in **Settings → Your company name** and **Postal address**: anti-spam laws require them in the email footer.

@@ -93,3 +93,39 @@ test('only the company\'s own domain can sign up, and joins after approval', asy
   await api('POST', '/auth/login', { email: 'priya@kokallogistics.com', password: 'longenough1' });
   await assert.rejects(api('PUT', '/brand', { name: 'Mine' }), /company admins/);
 });
+
+test('Email setup is for admins only, and once locked it needs the admin\'s password to change', async () => {
+  // Priya is a member: Email setup is closed to her, other settings are not.
+  cookie = '';
+  await api('POST', '/auth/login', { email: 'priya@kokallogistics.com', password: 'longenough1' });
+  await assert.rejects(api('GET', '/setup'), { status: 403, message: /company admins/ });
+  await assert.rejects(api('PUT', '/settings', { forward_replies_to: 'me@kokallogistics.com' }), { status: 403 });
+  await assert.rejects(api('POST', '/setup/unlock', { password: 'longenough1' }), { status: 403 });
+  await api('PUT', '/settings', { shift_start: '10:00' });
+
+  cookie = '';
+  await api('POST', '/auth/login', { email: 'rahul@kokallogistics.com', password: 'correct horse 1' });
+  assert.equal((await api('GET', '/setup')).lock.locked, false);
+  await api('PUT', '/settings', { forward_replies_to: 'sales@kokallogistics.com' });
+
+  const locked = (await api('POST', '/setup/lock')).lock;
+  assert.deepEqual([locked.locked, locked.open, locked.locked_by], [true, false, 'Rahul']);
+  await assert.rejects(api('PUT', '/settings', { forward_replies_to: 'other@kokallogistics.com' }), { status: 423, message: /locked/ });
+  await assert.rejects(api('POST', '/setup/domains', { main_domain: 'kokallogistics.com' }), { status: 423 });
+  await assert.rejects(api('DELETE', '/accounts/1'), { status: 423 });
+  await api('PUT', '/settings', { email_locked: '0', shift_end: '18:00' });   // the lock can't be switched off through settings
+  assert.equal((await api('GET', '/setup')).lock.open, false);
+  assert.equal((await api('GET', '/settings')).forward_replies_to, 'sales@kokallogistics.com');
+
+  await assert.rejects(api('POST', '/setup/unlock', { password: 'wrong password' }), { status: 403, message: /password is wrong/ });
+  const open = (await api('POST', '/setup/unlock', { password: 'correct horse 1' })).lock;
+  assert.equal(open.open, true);
+  assert.ok(Math.abs(Date.parse(open.unlocked_until) - Date.now() - 15 * 60_000) < 60_000, 'open for 15 minutes');
+  await api('PUT', '/settings', { forward_replies_to: 'deals@kokallogistics.com' });
+
+  // After 15 minutes it locks again by itself.
+  const db = await import('../src/db.js');
+  db.setSettings({ email_unlocked_until: new Date(Date.now() - 1000).toISOString() });
+  await assert.rejects(api('PUT', '/settings', { forward_replies_to: 'late@kokallogistics.com' }), { status: 423 });
+  assert.equal((await api('GET', '/settings')).forward_replies_to, 'deals@kokallogistics.com');
+});

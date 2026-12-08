@@ -40,3 +40,16 @@ export function unsign(signed) {
 export function token(bytes = 12) {
   return crypto.randomBytes(bytes).toString('hex');
 }
+
+// Sign-in passwords: scrypt with a random salt.
+export function hashPassword(pw) {
+  const salt = crypto.randomBytes(16);
+  return `scrypt$${salt.toString('hex')}$${crypto.scryptSync(String(pw), salt, 64).toString('hex')}`;
+}
+export function checkPassword(pw, stored) {
+  const [kind, salt, hash] = String(stored || '').split('$');
+  if (kind !== 'scrypt' || !salt || !hash) return false;
+  const got = crypto.scryptSync(String(pw), Buffer.from(salt, 'hex'), 64);
+  const want = Buffer.from(hash, 'hex');
+  return got.length === want.length && crypto.timingSafeEqual(got, want);
+}

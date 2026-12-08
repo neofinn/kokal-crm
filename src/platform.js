@@ -13,6 +13,7 @@ import { db as defaultDb, inWorkspace, get as wsGet, setSettings } from './db.js
 import { FREE_DOMAINS } from './util.js';
 import { createDirectTransport } from './mail/direct.js';
 import { setBrandSource } from './brand.js';
+import { hashPassword, checkPassword } from './crypto.js';
 
 let pdb = null;
 function P() {
@@ -58,17 +59,7 @@ const EMAIL = /^[^\s@]+@([a-z0-9-]+\.)+[a-z]{2,}$/i;
 const err = (message, status = 400) => Object.assign(new Error(message), { status });
 
 // ---------------------------------------------------------------- passwords and tokens
-export function hashPassword(pw) {
-  const salt = crypto.randomBytes(16);
-  return `scrypt$${salt.toString('hex')}$${crypto.scryptSync(String(pw), salt, 64).toString('hex')}`;
-}
-export function checkPassword(pw, stored) {
-  const [kind, salt, hash] = String(stored || '').split('$');
-  if (kind !== 'scrypt' || !salt || !hash) return false;
-  const got = crypto.scryptSync(String(pw), Buffer.from(salt, 'hex'), 64);
-  const want = Buffer.from(hash, 'hex');
-  return got.length === want.length && crypto.timingSafeEqual(got, want);
-}
+export { hashPassword, checkPassword };
 function checkStrength(pw) {
   if (String(pw || '').length < 8) throw err('Use a password of at least 8 characters');
 }

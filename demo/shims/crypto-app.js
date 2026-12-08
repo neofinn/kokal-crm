@@ -6,3 +6,6 @@ export function decrypt(stored) { if (!stored || !String(stored).startsWith('dem
 export function sign(v) { return `${v}.demo`; }
 export function unsign(s) { return s && s.endsWith('.demo') ? s.slice(0, -5) : null; }
 export function token(bytes = 12) { return [...crypto.getRandomValues(new Uint8Array(bytes))].map((b) => b.toString(16).padStart(2, '0')).join(''); }
+// The demo has no sign-in, so unlocking Email setup needs no password.
+export function hashPassword(pw) { return `demo:${enc(String(pw))}`; }
+export function checkPassword(pw, stored) { return stored === hashPassword(pw); }

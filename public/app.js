@@ -280,6 +280,7 @@ async function boot() {
   $('#shell').classList.remove('hidden');
   if (AUTH_PATHS.includes(parseHash().path)) history.replaceState(null, '', '#/');
   $$('[data-admin]').forEach((el) => el.classList.toggle('hidden', !ME.is_admin));
+  $$('[data-admin-email]').forEach((el) => el.classList.toggle('hidden', !!ME.auth_required && !ME.is_admin));
   $$('[data-platform]').forEach((el) => el.classList.toggle('hidden', !ME.platform_admin));
   $('#logout').classList.toggle('hidden', !ME.auth_required);
   const su = $('#side-user');
@@ -1585,7 +1586,26 @@ async function saveFile(name, bytes, type) {
   setTimeout(() => URL.revokeObjectURL(url), 30000);
 }
 
+/** The Email setup lock: Lock now, or unlock with your sign-in password. */
+function lockCard(l) {
+  if (!l) return '';
+  const when = (iso) => new Date(iso).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' });
+  if (!l.locked) return `<div class="card lock-card"><div class="lock-row"><div><h2>Lock Email setup</h2>
+    <p class="small muted">Once every check is green, lock it so nothing here changes by mistake. To change anything later, an admin types their sign-in password.</p></div>
+    <button class="btn primary" id="lock-now">Lock now</button></div></div>`;
+  if (l.open) return `<div class="card lock-card"><div class="lock-row"><div><h2>Unlocked for now</h2>
+    <p class="small muted">${esc(l.unlocked_by || 'An admin')} unlocked Email setup. It locks again by itself at ${new Date(l.unlocked_until).toLocaleTimeString([], { timeStyle: 'short' })}.</p></div>
+    <button class="btn primary" id="lock-now">Lock now</button></div></div>`;
+  return `<div class="card lock-card locked"><div class="lock-row"><div><h2>Email setup is locked</h2>
+    <p class="small muted">Locked by ${esc(l.locked_by || 'an admin')}${l.locked_at ? ` on ${when(l.locked_at)}` : ''}. Sending keeps running; checks and test emails still work. To change a setting, type your sign-in password: it unlocks for ${l.unlock_minutes} minutes.</p></div>
+    <form id="unlock" class="lock-row"><input type="password" name="password" placeholder="${ME.auth_required ? 'Your password' : 'No password needed here'}" autocomplete="current-password" ${ME.auth_required ? 'required' : ''}><button class="btn">Unlock</button></form></div></div>`;
+}
+
 async function renderSetup() {
+  if (ME.auth_required && !ME.is_admin) {
+    view.innerHTML = `<div class="head"><h1>Email setup</h1></div><div class="notice">Only your company admins can open Email setup. Ask one of them if something about sending needs to change.</div>`;
+    return;
+  }
   const [ov, st] = await Promise.all([GET('/setup'), GET('/settings')]);
   const tz = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
   const hasDomains = ov.subdomains.length > 0;
@@ -1607,6 +1627,7 @@ async function renderSetup() {
   const allRecs = ov.subdomains.reduce((n, d) => n + d.records.length, 0) + (srv.served?.length || 0) + srv.records.filter((r) => r.type !== 'NS').length;
 
   view.innerHTML = `<div class="head"><div><h1>Email setup</h1><p class="muted">Your main domain in, every setting out. ${APP} is the mail server: no mailboxes, no provider to pick, no passwords.</p></div></div>
+    ${lockCard(ov.lock)}
     <div class="notice lock">${APP} has its own mail server. It sends from ${hasDomains ? ov.subdomains.length : 'a few'} sending subdomains, spread evenly so none gets overheated, and never from <b>${esc(ov.main_domain || 'your main domain')}</b>. Your existing email on ${esc(ov.main_domain || 'the main domain')} and its DNS records stay as they are. Every email has the same reply address, <b>${esc(srv.reply_to || 'replies@reply.your-domain')}</b>, so all replies and bounces come back to one inbox, here in ${APP}.</div>
 
     <div class="card setup-step"><h2><span class="step-n">1</span>Your domain</h2>
@@ -1707,6 +1728,13 @@ async function renderSetup() {
         <td class="small">${d.account.paused ? `<span class="badge b-bounced">paused</span> ${esc(d.account.pause_reason || '')}` : '<span class="badge b-replied">ready</span>'}</td></tr>`).join('')}
       </tbody></table></div><p class="small">Replies go to <b>${esc(srv.reply_to)}</b>${srv.forward_effective ? `; the ones that need you are forwarded right away to <b>${esc(srv.forward_effective)}</b>, in the same email chain` : ''}.${ov.main_mailbox ? ` Manual replies from ${APP} go out from <b>${esc(ov.main_mailbox.email)}</b>.` : ''}</p></div>` : ''}`;
 
+  if (ov.lock && !ov.lock.open) $$('#s1 :is(input,select,textarea,button), #s-main :is(input,select,textarea,button), #dns-mode input').forEach((el) => { el.disabled = true; });
+  $('#lock-now')?.addEventListener('click', () => run(async () => { await api('POST', '/setup/lock'); toast('Email setup locked'); renderSetup(); }));
+  $('#unlock')?.addEventListener('submit', (e) => run(async () => {
+    e.preventDefault();
+    await api('POST', '/setup/unlock', { password: e.target.password.value });
+    toast(`Unlocked for ${ov.lock.unlock_minutes} minutes`); renderSetup();
+  }));
   $$('#dns-mode input').forEach((el) => el.addEventListener('change', () => run(async () => {
     await api('PUT', '/settings', { dns_mode: el.value });
     toast(el.value === 'kokal' ? `${APP} answers DNS for your subdomains` : 'Add every record at your DNS host');

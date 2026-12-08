@@ -348,6 +348,12 @@ const DEFAULT_SETTINGS = {
   shift_timezone: '',              // your office's time zone, set by hand; empty: worked out from office_location
   office_location: '',             // where your office is, e.g. "Mumbai, India": sets the time zone of your sending hours
   office_location_tz: '',          // the time zone of the place picked for office_location (empty if typed by hand)
+  // The Email setup lock (src/email-lock.js): once locked, an admin's password opens it for 15 minutes.
+  email_locked: '0',
+  email_locked_by: '',
+  email_locked_at: '',
+  email_unlocked_until: '',
+  email_unlocked_by: '',
 };
 
 export function getSettings() {
