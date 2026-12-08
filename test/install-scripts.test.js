@@ -46,3 +46,20 @@ test('an unattended install can be given its setup code; anything else gets a ra
   assert.match(run('bad code; rm -rf /'), /^[0-9A-F]{10}$/);
   assert.match(run(''), /^[0-9A-F]{10}$/);
 });
+
+test('every file the app imports is in git, so the server and the Docker image have it', async () => {
+  const { execFileSync } = await import('node:child_process');
+  const fsm = await import('node:fs');
+  const pathm = await import('node:path');
+  const tracked = new Set(execFileSync('git', ['ls-files', 'src', 'public'], { encoding: 'utf8' }).split('\n').filter(Boolean));
+  const missing = [];
+  for (const file of tracked) {
+    if (!file.endsWith('.js')) continue;
+    const text = fsm.readFileSync(file, 'utf8');
+    for (const [, spec] of text.matchAll(/(?:from|import\()\s*['"](\.{1,2}\/[^'"]+)['"]/g)) {
+      const target = pathm.posix.normalize(pathm.posix.join(pathm.posix.dirname(file), spec));
+      if (!tracked.has(target)) missing.push(`${file} → ${target}`);
+    }
+  }
+  assert.deepEqual(missing, []);
+});
