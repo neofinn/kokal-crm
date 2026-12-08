@@ -987,7 +987,7 @@ const outlookLinks = (emails, label = 'Email in Outlook') => {
     <a class="btn" href="https://outlook.office.com/mail/deeplink/compose?to=${encodeURIComponent(to)}" target="_blank" rel="noopener">Outlook on the web</a>`;
 };
 const managedNotice = (co, who = 'this company') => `<div class="notice lock"><b>Active account${co.manager_name || co.manager?.name ? `, handled by ${esc(co.manager_name || co.manager.name)}` : ''}.</b>
-  ${APP} no longer emails ${esc(who)}: no campaigns, follow-ups or automatic replies. Write from your own Outlook mailbox instead.</div>`;
+  ${APP} no longer emails ${esc(who)}: no campaigns, follow-ups or automatic replies. Write from your own mailbox instead.</div>`;
 
 async function renderTeam() {
   const t = await GET('/team');
@@ -1607,7 +1607,7 @@ async function renderSetup() {
   const allRecs = ov.subdomains.reduce((n, d) => n + d.records.length, 0) + (srv.served?.length || 0) + srv.records.filter((r) => r.type !== 'NS').length;
 
   view.innerHTML = `<div class="head"><div><h1>Email setup</h1><p class="muted">Your main domain in, every setting out. ${APP} is the mail server: no mailboxes, no provider to pick, no passwords.</p></div></div>
-    <div class="notice lock">${APP} has its own mail server. It sends from ${hasDomains ? ov.subdomains.length : 'a few'} sending subdomains, spread evenly so none gets overheated, and never from <b>${esc(ov.main_domain || 'your main domain')}</b>. Your Outlook mail on ${esc(ov.main_domain || 'the main domain')} and its DNS records stay as they are. Every email has the same reply address, <b>${esc(srv.reply_to || 'replies@reply.your-domain')}</b>, so all replies and bounces come back to one inbox, here in ${APP}.</div>
+    <div class="notice lock">${APP} has its own mail server. It sends from ${hasDomains ? ov.subdomains.length : 'a few'} sending subdomains, spread evenly so none gets overheated, and never from <b>${esc(ov.main_domain || 'your main domain')}</b>. Your existing email on ${esc(ov.main_domain || 'the main domain')} and its DNS records stay as they are. Every email has the same reply address, <b>${esc(srv.reply_to || 'replies@reply.your-domain')}</b>, so all replies and bounces come back to one inbox, here in ${APP}.</div>
 
     <div class="card setup-step"><h2><span class="step-n">1</span>Your domain</h2>
       <form class="form" id="s1"><div class="row">
@@ -1633,12 +1633,12 @@ async function renderSetup() {
 
     ${hasDomains ? `<div class="card setup-step"><h2><span class="step-n">2</span>${dnsK ? 'Hand your subdomains to ' + APP : 'Add these DNS records'}</h2>
       ${ov.dns.available ? `<div class="choice" id="dns-mode">
-        <label class="check"><input type="radio" name="dns_mode" value="kokal" ${dnsK ? 'checked' : ''}> <span><b>${APP} answers DNS for your subdomains</b> (recommended)<br><span class="muted small">Add a few records once at your DNS host: the mail server, and one NS record per subdomain. After that ${APP} serves SPF, DKIM, DMARC and MX itself and keeps them right. New keys and policy changes need nothing from you.</span></span></label>
+        <label class="check"><input type="radio" name="dns_mode" value="kokal" ${dnsK ? 'checked' : ''}> <span><b>${APP} answers DNS for your subdomains</b> (recommended)<br><span class="muted small">Add a few records once at your DNS host: the mail server, and one NS record per subdomain. After that ${APP} serves SPF, DKIM, DMARC and MX itself and keeps them right. New keys and policy changes need nothing from you. Some DNS hosts, such as Hostinger, can't add NS records for subdomains: then choose the other option.</span></span></label>
         <label class="check"><input type="radio" name="dns_mode" value="host" ${dnsK ? '' : 'checked'}> <span><b>Add every record at your DNS host</b><br><span class="muted small">About ${allRecs} records, and again whenever one changes.</span></span></label>
       </div>` : ''}
       <ol class="steps">
         <li>Open the DNS editor for <b>${esc(ov.main_domain)}</b> (wherever its nameservers point: Hostinger, Microsoft, Cloudflare or another host).</li>
-        <li><b>Add</b> the records below${dnsK ? ', once. Each <b>NS</b> record hands one subdomain to ' + APP + ': it answers for every record under it from then on' : ''}. Don't edit or delete any record that's already there: those run your Outlook mail.</li>
+        <li><b>Add</b> the records below${dnsK ? ', once. Each <b>NS</b> record hands one subdomain to ' + APP + ': it answers for every record under it from then on' : ''}. Don't edit or delete any record that's already there: those run your existing email.</li>
         ${srv.shared ? `<li>Nothing to do on a server: ${APP} sends for you from its shared mail server <code>${esc(srv.mail_host)}</code>.</li>` : `<li>In Hostinger hPanel, open your VPS → Settings → <b>Reverse DNS (PTR)</b> and set it to <code>${esc(srv.mail_host)}</code>.</li>`}
       </ol>
       <div class="sub-chips">

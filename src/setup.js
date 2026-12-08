@@ -248,7 +248,7 @@ export async function sendTest({ to, accountId } = {}) {
 
 /** All DNS records as text, ready to paste into a ticket or a DNS import box. */
 export function dnsText(ov = overview()) {
-  const lines = [`; DNS records for Kokal on ${ov.main_domain}`, `; Add these. Do not change your existing records for ${ov.main_domain} (your Outlook mail keeps working).`, '; Type  Host  Value', ''];
+  const lines = [`; DNS records for Kokal on ${ov.main_domain}`, `; Add these. Do not change your existing records for ${ov.main_domain} (your existing email keeps working).`, '; Type  Host  Value', ''];
   if (ov.server.records.length) {
     lines.push(ov.dns?.mode === 'kokal' ? `; Kokal mail server, and the NS records that hand your subdomains to Kokal's DNS (add once)` : `; Kokal mail server and reply inbox (${ov.server.reply_to})`);
     for (const r of ov.server.records) lines.push(r.type === 'PTR' ? `; PTR ${r.name} → ${r.value}  (set in your VPS panel: Reverse DNS)` : `${r.type}\t${r.host}\t${r.priority != null ? `${r.priority} ` : ''}${r.value}`);

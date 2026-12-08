@@ -80,6 +80,7 @@ test('Email setup: with Kokal\'s DNS you add only the mail server records and on
   assert.ok(ov.subdomains.every((d) => d.served));
   assert.ok(ov.server.served.some((r) => r.type === 'MX' && r.name === 'reply.kokallogistics.com'));
   assert.match(ov.dns_text ?? setup.dnsText(ov), /NS\tgo|served by Kokal's DNS/);
+  assert.doesNotMatch(setup.dnsText(ov), /Outlook/, 'the mail provider is not always Microsoft');
   assert.equal(await (await import('../src/dns/zones.js')).selfCheck(), 'answering');
   // Changing the SPF of a subdomain changes what Kokal serves, with a new serial, and nothing to do at your DNS host.
   const go = ov.subdomains[0];
