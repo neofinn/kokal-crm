@@ -1,5 +1,6 @@
 # Kokal CRM in production: the app plus Caddy, which gets and renews the HTTPS certificate automatically.
 # Run from this folder:  docker compose up -d --build
+# Port 53 (Kokal's DNS server) is in docker-compose.dns.yml, added through COMPOSE_FILE in .env by install.sh.
 services:
   kokal:
     build: ..

@@ -16,6 +16,7 @@ import { createDirectTransport } from './mail/direct.js';
 import { config } from './config.js';
 import { forwardAddress } from './mail/receive.js';
 import { currentWorkspace } from './db.js';
+import { companyZones, delegationRecords, dnsMode, dnsAvailable, nameServer, checkDelegation, selfCheck } from './dns/zones.js';
 
 /** SMTP for your main mailbox, used only if you want to answer replies from inside Kokal. */
 export const MAIL_HOSTS = {
@@ -68,6 +69,16 @@ export function overview() {
     };
   });
   const reply = replyDomainRow();
+  // With Kokal's DNS, everything under the sending subdomains and the reply domain is served by
+  // Kokal: at your DNS host you add only the mail server's own records and one NS record per zone.
+  const mode = dnsMode(s);
+  const zones = mode === 'kokal' ? companyZones(s).map((z) => z.zone) : [];
+  const inZone = (name) => zones.some((z) => name === z || name.endsWith(`.${z}`));
+  const dnsCheck = json(s.dns_check, null);
+  const replyRecs = reply ? reply.records.map(rel) : [];
+  const serverRecs = mode === 'kokal' ? [...replyRecs.filter((r) => !inZone(r.name)), ...delegationRecords(s).map(rel)] : replyRecs;
+  const serverCheck = reply?.last_check ? { ...reply.last_check, checks: [...(reply.last_check.checks || []), ...(mode === 'kokal' ? dnsCheck?.checks || [] : [])] } : dnsCheck && mode === 'kokal' ? dnsCheck : null;
+  for (const r of rows) r.served = inZone(r.domain);
   const mainAcc = accounts.find((a) => a.role === 'main') || accounts.find((a) => isMainAccount(a, s) && a.role !== 'inbox');
   const check = json(s.server_check, null);
   const ws = currentWorkspace();
@@ -83,11 +94,13 @@ export function overview() {
       shared: !!(config.multiCompany && s.mail_host && main && !s.mail_host.endsWith(`.${main}`)),   // a Kokal server several companies use
       ip_fixed: !!config.serverIp,
       inbound_port: process.env.INBOUND_SMTP_PORT ? Number(process.env.INBOUND_SMTP_PORT) : null,
-      records: reply ? reply.records.map(rel) : [],
-      last_check: reply?.last_check || null,
+      records: serverRecs,
+      served: mode === 'kokal' ? replyRecs.filter((r) => inZone(r.name)) : [],
+      last_check: serverCheck,
       check,
     },
     subdomains: rows,
+    dns: { available: dnsAvailable(), mode, ns: nameServer(s), zones, self: dnsCheck?.self || null, checked_at: dnsCheck?.checked_at || null },
     main_mailbox: mainAcc ? { id: mainAcc.id, email: mainAcc.from_email, name: mainAcc.from_name } : null,
     ready: rows.length > 0 && rows.every((r) => r.account) && !!s.server_ip,
   };
@@ -202,6 +215,10 @@ export async function checkServer({ port25 = true } = {}) {
     try { await createDirectTransport({ heloName: s.mail_host || undefined }).verify(); out.port25 = 'ok'; } catch (e) { out.port25 = e.code === 'ETIMEDOUT' || /timeout|ECONNREFUSED/i.test(e.message) ? 'blocked' : (e.response || e.message); }
   }
   out.inbound = process.env.INBOUND_SMTP_PORT ? 'listening' : 'off';
+  if (dnsMode(s) === 'kokal') {
+    const [checks, self] = await Promise.all([checkDelegation(s), selfCheck(s)]);
+    setSettings({ dns_check: JSON.stringify({ checked_at: out.checked_at, checks, self }) });
+  }
   setSettings({ server_check: JSON.stringify(out) });
   return overview();
 }
@@ -233,11 +250,12 @@ export async function sendTest({ to, accountId } = {}) {
 export function dnsText(ov = overview()) {
   const lines = [`; DNS records for Kokal on ${ov.main_domain}`, `; Add these. Do not change your existing records for ${ov.main_domain} (your Outlook mail keeps working).`, '; Type  Host  Value', ''];
   if (ov.server.records.length) {
-    lines.push(`; Kokal mail server and reply inbox (${ov.server.reply_to})`);
+    lines.push(ov.dns?.mode === 'kokal' ? `; Kokal mail server, and the NS records that hand your subdomains to Kokal's DNS (add once)` : `; Kokal mail server and reply inbox (${ov.server.reply_to})`);
     for (const r of ov.server.records) lines.push(r.type === 'PTR' ? `; PTR ${r.name} → ${r.value}  (set in your VPS panel: Reverse DNS)` : `${r.type}\t${r.host}\t${r.priority != null ? `${r.priority} ` : ''}${r.value}`);
     lines.push('');
   }
   for (const sd of ov.subdomains) {
+    if (sd.served) { lines.push(`; ${sd.domain} (sends as ${sd.mailbox}): served by Kokal's DNS, nothing to add`, ''); continue; }
     lines.push(`; ${sd.domain} (sends as ${sd.mailbox})`);
     for (const r of sd.records) lines.push(`${r.type}\t${r.host}\t${r.priority != null ? `${r.priority} ` : ''}${r.value}`);
     lines.push('');

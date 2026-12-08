@@ -12,6 +12,7 @@ import { pollAll } from './mail/inbox.js';
 import { sweep } from './mail/lifecycle.js';
 import { startInboundServer } from './mail/inbound-server.js';
 import { retryForwards } from './mail/receive.js';
+import { startDnsServer } from './dns/server.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -68,5 +69,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     every(10 * 60e3, () => retryForwards(), 'forward');
     // Kokal's reply inbox (replies and bounces for every company's reply domain). Docker maps port 25 to it.
     if (process.env.INBOUND_SMTP_PORT) startInboundServer(Number(process.env.INBOUND_SMTP_PORT));
+    // Kokal's DNS server for your sending subdomains, once they are handed to it. Docker maps port 53 to it.
+    if (process.env.DNS_PORT) startDnsServer(Number(process.env.DNS_PORT), { eachWorkspace });
   }
 }

@@ -32,7 +32,7 @@ The example below uses **kokallogistics.com** with the CRM at **https://crm.koka
 
    It downloads the code from GitHub to `/opt/kokal-crm` and runs the installer.
 
-   The installer, by itself: installs Docker; opens the firewall (22, 80, 443, 25); checks outgoing port 25;
+   The installer, by itself: installs Docker; opens the firewall (22, 80, 443, 25, and 53 for its DNS server); checks outgoing port 25;
    creates `deploy/.env` with a fresh encryption key, a **setup code**, the server IP and the mail name
    `mail.kokallogistics.com`; checks the DNS record; starts the CRM behind Caddy, which gets the HTTPS
    certificate; and installs a nightly backup. At the end it prints the setup code.

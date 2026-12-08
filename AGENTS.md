@@ -21,13 +21,15 @@ Follow [INSTALL.md](INSTALL.md). In short:
    `curl -fsSL https://raw.githubusercontent.com/neofinn/kokal-crm/main/get.sh | sudo bash -s crm.<domain>`
    downloads it to `/opt/kokal-crm` and runs the installer. From a copy of the repository, run
    `sudo bash install.sh crm.<domain>` in its root folder. It installs Docker,
-   opens ports 22/80/443/25 with ufw, writes `deploy/.env`, starts the app behind Caddy (HTTPS), and schedules
+   opens ports 22/80/443/25 with ufw (and 53 for its DNS server, when port 53 is free), writes `deploy/.env`, starts the app behind Caddy (HTTPS), and schedules
    backups. It's safe to run again. Prefer it over doing the steps by hand. Use the "Other ways to install" in INSTALL.md only
    if the user asks, or the installer can't run (no apt, no Docker).
 4. **Verify:**
    * `cd deploy && docker compose ps` shows `kokal` and `caddy` running;
    * `curl -fsS https://crm.<domain>/api/brand` returns JSON;
-   * `ss -ltn | grep ':25 '` shows port 25 listening.
+   * `ss -ltn | grep ':25 '` shows port 25 listening;
+   * `dig +short SOA <a sending subdomain> @<server IP>` answers, if `COMPOSE_FILE` in `deploy/.env` includes
+     `docker-compose.dns.yml` (the CRM's DNS server for its sending subdomains).
 
    If HTTPS fails, it's almost always DNS: check `docker compose logs caddy`.
 5. Hand over the setup code (`grep SETUP_CODE deploy/.env`) and the next steps in INSTALL.md under "After installing". The
@@ -45,7 +47,9 @@ Updating an existing install: run the `get.sh` line again without the address, o
 * Delete the `kokal-data` Docker volume, `/var/lib/kokal-crm` or `/var/backups/kokal`, or run
   `docker compose down -v`. That's the company's data.
 * Open the SQLite databases for writing while the app runs.
-* Turn off the firewall, or open ports other than 22, 80, 443 and 25.
+* Turn off the firewall, or open ports other than 22, 80, 443, 25 and 53 (53 only through `deploy/ports.sh`).
+* Point a domain's own nameservers at the CRM, or delegate the main domain: only the sending subdomains and the
+  reply domain are handed to it, with one NS record each.
 * Put the app behind shared hosting or cPanel: it needs root, Docker or a long-running Node process, and port 25.
 * Raise the sending speed or turn off warm-up to "fix" slow sending. Slow sending is deliberate: it protects
   the new IP and subdomains.
@@ -70,6 +74,8 @@ npm run package              # the zip given to companies, in dist/ (packs the l
 * `src/places.js`: 34,000 real cities with their time zones (`src/data/places.js`, generated from GeoNames by
   `scripts/build-places.mjs`). `src/timezones.js`: a company's time zone from its office location or website; `src/mail/pacing.js` has the sending-hours rules.
 * `public/app.js`: the whole UI. `public/dnspdf.js` builds the DNS settings PDF.
+* `src/dns/`: the CRM's own DNS server, authoritative only for the sending subdomains and reply domain
+  (`zones.js` builds them, `server.js` answers; it refuses every other name).
 * `deploy/`: the installer, Docker Compose, Caddy, backups and updates.
 
 Keep tests passing. Add a test with each behaviour change. User-facing text is plain, short and specific.

@@ -82,6 +82,10 @@ else
   ok "Kept the existing deploy/.env"
 fi
 
+# ---- 6b. Port 53: the CRM's own DNS server for your sending subdomains (see ports.sh)
+. "$HERE/ports.sh"
+kokal_dns_setup
+
 # ---- 7. DNS for the CRM address (HTTPS needs it)
 RESOLVED="$(dig +short A "$DOMAIN" @1.1.1.1 | tail -1 || true)"
 if [ -n "$IP" ] && [ "$RESOLVED" = "$IP" ]; then
@@ -115,9 +119,10 @@ cat <<EOF
   1. Open https://$DOMAIN
   2. Enter the setup code   $CODE
      with your company name, domain, logo and colour. You become the first admin.
-  3. Open Email setup: it lists the DNS records to add, including these two for the mail server:
+  3. Open Email setup: it lists the DNS records to add once, including these two for the mail server:
        A    ${MAILHOST%%.$MAIN}   ${IP:-<server IP>}
        PTR  ${IP:-<server IP>} → $MAILHOST   (in your VPS panel: Reverse DNS)
+     With the CRM's DNS server, the rest is one NS record per sending subdomain; the CRM serves the others.
   Colleagues sign up at https://$DOMAIN/#/signup with their @$MAIN email; you approve them under Users.
 
   Update to the latest version:      curl -fsSL https://raw.githubusercontent.com/neofinn/kokal-crm/main/get.sh | sudo bash

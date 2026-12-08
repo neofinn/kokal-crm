@@ -110,7 +110,7 @@ export function dnsPdf(ov, { brand = 'Kokal CRM', color = '#1240e0' } = {}) {
     y -= 12;
   };
   if (srv.records?.length) section(srv.shared ? 'Reply inbox' : 'Mail server and reply inbox', `${srv.mail_host || ''}${srv.ip ? ` · ${srv.ip}` : ''}`, srv.records);
-  for (const d of ov.subdomains || []) section(d.domain, `sends as ${d.mailbox}`, d.records);
+  for (const d of ov.subdomains || []) if (!d.served) section(d.domain, `sends as ${d.mailbox}`, d.records);
 
   // Page numbers
   pages.forEach((p, i) => p.push(`BT /F1 8 Tf 0.5 g ${M} 24 Td ${pdfStr(`${ov.main_domain} DNS settings · page ${i + 1} of ${pages.length}`)} Tj ET`));

@@ -11,6 +11,10 @@ import { sweep } from '../src/mail/lifecycle.js';
 import { config } from '../src/config.js';
 import { createSim } from './sim.js';
 import { seed, registerFates } from './seed.js';
+import { setDnsHooks } from '../src/dns/live.js';
+
+// The demo's DNS server: it "answers" for your subdomains, the way Kokal's own does on a real server.
+setDnsHooks({ self: async () => 'answering' });
 
 db.exec("CREATE TABLE IF NOT EXISTS demo_mailbox (id INTEGER PRIMARY KEY, mailbox TEXT NOT NULL, raw TEXT NOT NULL, created_at TEXT NOT NULL DEFAULT (datetime('now')))");
 

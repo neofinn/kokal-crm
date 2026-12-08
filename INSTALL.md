@@ -71,10 +71,13 @@ Already have the code open in **Claude Code**, **VS Code (Copilot)** or **Cursor
 3. Finds the server's IP address.
 4. Opens the firewall: ports 22, 80, 443 and 25.
 5. Checks that the server can send email.
-6. Creates the secrets and the one-time setup code in `/opt/kokal-crm/deploy/.env`.
-7. Checks that `crm.yourcompany.com` points to this server.
-8. Starts the CRM with automatic HTTPS (Caddy).
-9. Schedules a nightly backup.
+6. Frees port 53 and opens it for the CRM's DNS server, which answers for your sending subdomains. On Ubuntu
+   it turns off only systemd-resolved's local helper on 127.0.0.53; name lookups keep working. If another
+   program uses port 53, the CRM runs without its DNS server and you add every record at your DNS host.
+7. Creates the secrets and the one-time setup code in `/opt/kokal-crm/deploy/.env`.
+8. Checks that `crm.yourcompany.com` points to this server.
+9. Starts the CRM with automatic HTTPS (Caddy).
+10. Schedules a nightly backup.
 
 It's safe to run again.
 </details>

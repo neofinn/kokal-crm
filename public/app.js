@@ -1594,15 +1594,17 @@ async function renderSetup() {
   const checkOf = (d) => Object.fromEntries((d?.last_check?.checks || []).map((c) => [`${c.type}:${c.name}`, c]));
   const srvChk = checkOf({ last_check: srv.last_check });
   if (ck?.ptr) srvChk[`PTR:${srv.ip}`] = { status: ck.ptr.ok ? 'ok' : ck.ptr.found.length ? 'different' : 'missing' };
-  const recRow = (r, c) => `<tr><td>${r.type}</td><td><code>${esc(r.host)}</code><div class="sub">${esc(r.name)}</div></td>
+  const recRow = (r, c, copy = true) => `<tr><td>${r.type}</td><td><code>${esc(r.host)}</code><div class="sub">${esc(r.name)}</div></td>
     <td class="small" style="max-width:420px"><code style="overflow-wrap:anywhere">${r.priority != null ? `${r.priority} ` : ''}${esc(r.value)}</code><div class="sub">${esc(r.purpose)}</div></td>
     <td>${c ? `<span class="badge ${c.status === 'ok' ? 'b-replied' : 'b-bounced'}">${STATUS_TEXT[c.status]}</span>` : '<span class="muted small">not checked</span>'}</td>
-    <td>${r.panel ? '' : `<button class="btn sm" data-action="copy" data-v="${esc(r.value)}">Copy</button>`}</td></tr>`;
-  const recTable = (recs, chk) => `<div class="table-wrap"><table><thead><tr><th>Type</th><th>Host</th><th>Value</th><th>Status</th><th></th></tr></thead><tbody>
-    ${recs.map((r) => recRow(r, chk[`${r.type}:${r.name}`])).join('')}</tbody></table></div>`;
+    <td>${r.panel || !copy ? '' : `<button class="btn sm" data-action="copy" data-v="${esc(r.value)}">Copy</button>`}</td></tr>`;
+  const recTable = (recs, chk, copy = true) => `<div class="table-wrap"><table><thead><tr><th>Type</th><th>Host</th><th>Value</th><th>Status</th><th></th></tr></thead><tbody>
+    ${recs.map((r) => recRow(r, chk[`${r.type}:${r.name}`], copy)).join('')}</tbody></table></div>`;
   const allOk = (recs, chk) => recs.length && recs.every((r) => chk[`${r.type}:${r.name}`]?.status === 'ok');
   const state = (ok, bad, text) => `<span class="badge ${ok ? 'b-replied' : bad ? 'b-bounced' : ''}">${esc(text)}</span>`;
   const sending = ov.subdomains.filter((d) => d.account);
+  const dnsK = ov.dns?.mode === 'kokal';
+  const allRecs = ov.subdomains.reduce((n, d) => n + d.records.length, 0) + (srv.served?.length || 0) + srv.records.filter((r) => r.type !== 'NS').length;
 
   view.innerHTML = `<div class="head"><div><h1>Email setup</h1><p class="muted">Your main domain in, every setting out. ${APP} is the mail server: no mailboxes, no provider to pick, no passwords.</p></div></div>
     <div class="notice lock">${APP} has its own mail server. It sends from ${hasDomains ? ov.subdomains.length : 'a few'} sending subdomains, spread evenly so none gets overheated, and never from <b>${esc(ov.main_domain || 'your main domain')}</b>. Your Outlook mail on ${esc(ov.main_domain || 'the main domain')} and its DNS records stay as they are. Every email has the same reply address, <b>${esc(srv.reply_to || 'replies@reply.your-domain')}</b>, so all replies and bounces come back to one inbox, here in ${APP}.</div>
@@ -1629,28 +1631,41 @@ async function renderSetup() {
       <p class="small muted">No mailboxes, no email provider and no passwords: ${APP} is the mail server. It creates the sending addresses on the subdomains itself. Each subdomain warms up on its own, 10 emails a day at first rising to 120 a day, on weekdays in office hours. More subdomains send more each day without pushing any one of them harder. You can add more later, up to 8.</p>
     </div>
 
-    ${hasDomains ? `<div class="card setup-step"><h2><span class="step-n">2</span>Add these DNS records</h2>
+    ${hasDomains ? `<div class="card setup-step"><h2><span class="step-n">2</span>${dnsK ? 'Hand your subdomains to ' + APP : 'Add these DNS records'}</h2>
+      ${ov.dns.available ? `<div class="choice" id="dns-mode">
+        <label class="check"><input type="radio" name="dns_mode" value="kokal" ${dnsK ? 'checked' : ''}> <span><b>${APP} answers DNS for your subdomains</b> (recommended)<br><span class="muted small">Add a few records once at your DNS host: the mail server, and one NS record per subdomain. After that ${APP} serves SPF, DKIM, DMARC and MX itself and keeps them right. New keys and policy changes need nothing from you.</span></span></label>
+        <label class="check"><input type="radio" name="dns_mode" value="host" ${dnsK ? '' : 'checked'}> <span><b>Add every record at your DNS host</b><br><span class="muted small">About ${allRecs} records, and again whenever one changes.</span></span></label>
+      </div>` : ''}
       <ol class="steps">
-        <li>Open the DNS editor for <b>${esc(ov.main_domain)}</b> (wherever its nameservers point: Hostinger, Microsoft, or another host).</li>
-        <li><b>Add</b> the records below. Don't edit or delete any record that's already there: those run your Outlook mail.</li>
+        <li>Open the DNS editor for <b>${esc(ov.main_domain)}</b> (wherever its nameservers point: Hostinger, Microsoft, Cloudflare or another host).</li>
+        <li><b>Add</b> the records below${dnsK ? ', once. Each <b>NS</b> record hands one subdomain to ' + APP + ': it answers for every record under it from then on' : ''}. Don't edit or delete any record that's already there: those run your Outlook mail.</li>
         ${srv.shared ? `<li>Nothing to do on a server: ${APP} sends for you from its shared mail server <code>${esc(srv.mail_host)}</code>.</li>` : `<li>In Hostinger hPanel, open your VPS → Settings → <b>Reverse DNS (PTR)</b> and set it to <code>${esc(srv.mail_host)}</code>.</li>`}
       </ol>
       <div class="sub-chips">
-        <span class="badge ${allOk(srv.records, srvChk) ? 'b-replied' : srv.last_check ? 'b-bounced' : ''}">Mail server and reply inbox · ${srv.records.filter((r) => srvChk[`${r.type}:${r.name}`]?.status === 'ok').length} of ${srv.records.length} found</span>
+        <span class="badge ${allOk(srv.records, srvChk) ? 'b-replied' : srv.last_check ? 'b-bounced' : ''}">${dnsK ? 'At your DNS host' : 'Mail server and reply inbox'} · ${srv.records.filter((r) => srvChk[`${r.type}:${r.name}`]?.status === 'ok').length} of ${srv.records.length} found</span>
         ${ov.subdomains.map((d) => {
     const c = checkOf(d);
+    if (d.served) {
+      const ns = srvChk[`NS:${d.domain}`]?.status;
+      return `<span class="badge ${d.account?.paused ? 'b-out_of_office' : ns === 'ok' ? 'b-replied' : ns ? 'b-bounced' : ''}">${esc(d.domain.split('.')[0])} · ${d.account?.paused ? 'paused' : ns === 'ok' ? `served by ${APP}` : ns ? 'waiting for its NS record' : 'not checked'}</span>`;
+    }
     const n = d.records.filter((r) => c[`${r.type}:${r.name}`]?.status === 'ok').length;
     const paused = d.account?.paused;
     return `<span class="badge ${paused ? 'b-out_of_office' : n === d.records.length ? 'b-replied' : d.last_check ? 'b-bounced' : ''}">${esc(d.domain.split('.')[0])} · ${paused ? 'paused' : d.last_check ? `${n} of ${d.records.length} found` : 'not checked'}</span>`;
   }).join('')}
       </div>
       <div class="toolbar"><button class="btn primary" id="s-pdf">Download PDF</button><button class="btn" data-action="copy" data-v="${esc(ov.dns_text)}">Copy all records</button><button class="btn" id="s-check">Check everything</button><span class="small muted" id="s-check-out"></span></div>
-      <details class="sd" ${allOk(srv.records, srvChk) ? '' : 'open'}><summary class="sd-head"><b>${srv.shared ? 'Reply inbox' : 'Mail server and reply inbox'}</b> ${allOk(srv.records, srvChk) ? '<span class="badge b-replied">all records found</span>' : ''}<span class="muted small">${esc(srv.mail_host)} · ${esc(srv.ip || 'IP not known yet')}</span></summary>
+      <details class="sd" ${allOk(srv.records, srvChk) ? '' : 'open'}><summary class="sd-head"><b>${dnsK ? 'Add these once at your DNS host' : srv.shared ? 'Reply inbox' : 'Mail server and reply inbox'}</b> ${allOk(srv.records, srvChk) ? '<span class="badge b-replied">all records found</span>' : ''}<span class="muted small">${esc(srv.mail_host)} · ${esc(srv.ip || 'IP not known yet')}</span></summary>
         ${srv.ip ? '' : '<p class="err small">' + APP + ' couldn\'t find this server\'s IP. Enter it under “More options” in step 1 (Hostinger hPanel → VPS → Overview).</p>'}
         ${recTable(srv.records, srvChk)}</details>
       ${ov.subdomains.map((d) => {
     const chk = checkOf(d);
     const ok = allOk(d.records, chk);
+    if (d.served) {
+      return `<details class="sd"><summary class="sd-head"><b>${esc(d.domain)}</b> <span class="badge ${ok ? 'b-replied' : ''}">served by ${APP}</span><span class="muted small">sends as ${esc(d.mailbox)} · nothing to add</span></summary>
+        <p class="small muted">${APP} answers for these records itself once the NS record for ${esc(d.domain)} is in place.</p>
+        ${recTable(d.records, chk, false)}</details>`;
+    }
     return `<details class="sd" ${ok ? '' : 'open'}><summary class="sd-head"><b>${esc(d.domain)}</b> ${ok ? '<span class="badge b-replied">all records found</span>' : d.health != null ? healthBadge(d.health) : ''}<span class="muted small">sends as ${esc(d.mailbox)}</span></summary>
         ${recTable(d.records, chk)}</details>`;
   }).join('')}
@@ -1665,6 +1680,8 @@ async function renderSetup() {
           <td class="small muted">Must be <code>${esc(srv.mail_host)}</code>. Outlook and Gmail reject or junk mail from servers without it.${srv.shared ? ' Set once by whoever runs this ' + APP + '.' : ''}</td></tr>
         <tr><td>IP blocklists</td><td>${!ck?.blocklists ? state(false, false, 'not checked') : ck.blocklists.length ? state(false, true, `listed on ${ck.blocklists.length}`) : state(true, false, 'clean')}</td>
           <td class="small muted">${ck?.blocklists?.length ? `Listed on ${esc(ck.blocklists.join(', '))}. Ask for delisting on each site before sending.` : 'A listed IP gets mail rejected no matter how good the domain is.'}</td></tr>
+        ${dnsK ? `<tr><td>DNS server</td><td>${ov.dns.self === 'answering' ? state(true, false, 'answering') : ov.dns.self ? state(false, true, 'no answer') : state(false, false, 'not checked')}</td>
+          <td class="small muted">${ov.dns.self && ov.dns.self !== 'answering' ? 'Not answering on port 53. Run the installer again: it opens port 53 and starts it.' : `Answers for ${ov.dns.zones.length} ${ov.dns.zones.length === 1 ? 'zone' : 'zones'} as <code>${esc(ov.dns.ns)}</code>, on port 53.`}</td></tr>` : ''}
         <tr><td>Reply inbox</td><td>${srv.inbound_port ? state(true, false, 'listening') : state(false, true, 'off')}</td>
           <td class="small muted">${srv.inbound_port ? `Receives mail for ${esc(srv.reply_domain)} on port 25.` : 'Start ' + APP + ' with the deploy kit (it maps port 25) so replies and bounces can arrive.'}</td></tr>
       </tbody></table></div>
@@ -1690,6 +1707,11 @@ async function renderSetup() {
         <td class="small">${d.account.paused ? `<span class="badge b-bounced">paused</span> ${esc(d.account.pause_reason || '')}` : '<span class="badge b-replied">ready</span>'}</td></tr>`).join('')}
       </tbody></table></div><p class="small">Replies go to <b>${esc(srv.reply_to)}</b>${srv.forward_effective ? `; the ones that need you are forwarded right away to <b>${esc(srv.forward_effective)}</b>, in the same email chain` : ''}.${ov.main_mailbox ? ` Manual replies from ${APP} go out from <b>${esc(ov.main_mailbox.email)}</b>.` : ''}</p></div>` : ''}`;
 
+  $$('#dns-mode input').forEach((el) => el.addEventListener('change', () => run(async () => {
+    await api('PUT', '/settings', { dns_mode: el.value });
+    toast(el.value === 'kokal' ? `${APP} answers DNS for your subdomains` : 'Add every record at your DNS host');
+    renderSetup();
+  })));
   const showPlan = () => {
     const n = Number($('#s-count').value), p = sendingPlan(n);
     $$('.seg button').forEach((b) => b.setAttribute('aria-checked', String(Number(b.dataset.n) === n)));

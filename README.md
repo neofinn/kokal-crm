@@ -24,6 +24,8 @@ out of office, left the company, bounced, blocked, unsubscribed**.
   34,000 real places worldwide, each with its real time zone, daylight saving included. Selling abroad? Switch to
   each client's own time zone: Kokal finds each company's from the city in its address, or its website's country
   domain, and you can change it on the company's page.
+* **Its own DNS for the sending subdomains.** Add a few records at your DNS host once, and Kokal answers for SPF,
+  DKIM, DMARC and MX on every sending subdomain itself.
 * **Big imports are quick.** An Excel or CSV file of 1,000 contacts imports in under a second, and 20,000 in a few
   seconds. Contacts are cleaned up, de-duplicated and grouped by company.
 * **DNS made simple.** Type your domain in **Email setup**. Kokal lists every DNS record, checks them, and gives
@@ -232,6 +234,13 @@ Kokal is its own mail server: no mailboxes to create, no SMTP passwords. Open **
 1. picks 2–6 sending subdomains (`go.`, `hi.`, …) and creates a sender on each (`hello@go.kokallogistics.com`);
 2. lists every DNS record, with the host names your DNS editor asks for and a "Copy all records" button: SPF, DKIM, DMARC and MX for each subdomain, plus `mail.` (A, and the reverse DNS to set at the VPS) and `reply.` (MX, SPF, DKIM, DMARC). Nothing on the main domain itself changes, so Outlook / Microsoft 365 keeps working as it is;
 3. checks the records, reverse DNS, outgoing port 25 and IP blocklists, and sends a test email.
+
+**Kokal's own DNS for the subdomains.** Kokal also runs a DNS server (port 53, `DNS_PORT`). Choose "Kokal
+answers DNS for your subdomains" in Email setup and you add only a few records at your DNS host, once: `mail.` (A
+and its SPF), and one NS record per sending subdomain and for `reply.`, pointing at `mail.<domain>`. From then on
+Kokal serves SPF, DKIM, DMARC and MX for them itself, and new DKIM keys or a stricter DMARC policy need nothing at
+your DNS host. A subdomain you add later needs its one NS record. The server answers only for those zones and
+refuses every other name, so it is not an open resolver. Your main domain stays with your DNS host.
 
 **Sending.** Each email goes straight from the server to the recipient's mail server (MX lookup, port 25, STARTTLS when offered), DKIM-signed for its subdomain. The bounce address is `bounce+<id>@reply.<domain>`, so every bounce is tied to the exact email.
 

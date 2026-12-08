@@ -1,4 +1,5 @@
 import { placeRoutes } from './places.js';
+import { refreshDns } from '../dns/live.js';
 import express from 'express';
 import multer from 'multer';
 import { ImapFlow } from 'imapflow';
@@ -663,6 +664,7 @@ api.post('/setup/domains', wrap(async (req, res) => {
       serverIp: b.server_ip, forwardTo: b.forward_to, timezone: b.timezone });
   } catch (e) { return res.status(400).json({ error: e.message }); }
   resetPacing();
+  refreshDns();
   res.json(setupView());
 }));
 api.post('/setup/main-mailbox', wrap(async (req, res) => {
@@ -701,13 +703,16 @@ api.put('/settings', (req, res) => {
   if ('primary_domain' in b) b.primary_domain = normaliseDomain(b.primary_domain);
   const bad = shiftError(b);
   if (bad) return res.status(400).json({ error: bad });
-  res.json(publicSettings(setSettings(b)));
+  const saved = setSettings(b);
+  if ('dns_mode' in b) refreshDns();
+  res.json(publicSettings(saved));
 });
 
 /** Plain message for invalid sending hours, or null. */
 function shiftError(b) {
   for (const k of ['shift_start', 'shift_end']) if (k in b && !/^([01]\d|2[0-3]):[0-5]\d$/.test(String(b[k]))) return 'Use a time like 09:00 for the sending hours';
   for (const k of ['shift_first_day', 'shift_last_day']) if (k in b && !/^[0-6]$/.test(String(b[k]))) return 'Pick the first and last sending day';
+  if ('dns_mode' in b && !['kokal', 'host'].includes(b.dns_mode)) return 'Choose who answers DNS for your subdomains';
   if (b.office_location_tz && !isTimeZone(b.office_location_tz)) return 'Pick your office location from the list';
   if ('office_location' in b && !('office_location_tz' in b)) b.office_location_tz = '';   // typed by hand: worked out again
   if (b.shift_timezone && !isTimeZone(b.shift_timezone)) return `"${b.shift_timezone}" is not a time zone. Use one like Asia/Kolkata or Europe/London.`;

@@ -1,0 +1,9 @@
+# Kokal's DNS server: answers for your sending subdomains once their NS records point here.
+# Switched on by install.sh and update.sh (COMPOSE_FILE in .env) only when port 53 is free.
+services:
+  kokal:
+    environment:
+      DNS_PORT: 5353
+    ports:
+      - "53:5353/udp"
+      - "53:5353/tcp"
