@@ -1,0 +1,383 @@
+import { DatabaseSync } from 'node:sqlite';
+import { AsyncLocalStorage } from 'node:async_hooks';
+import { config } from './config.js';
+
+// Each company (workspace) has its own SQLite file; the platform database (platform.js) lists them.
+// Every request and every background job runs inside one workspace (inWorkspace), and all/get/run
+// below use that workspace's file. Outside any workspace (single-company mode, tests, the demo)
+// they use the default file, DB_PATH.
+function migrate(db) {
+db.exec('PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;');
+
+db.exec(`
+CREATE TABLE IF NOT EXISTS companies (
+  id INTEGER PRIMARY KEY,
+  name TEXT NOT NULL,
+  name_key TEXT,
+  domain TEXT UNIQUE,
+  website TEXT, industry TEXT, size TEXT, location TEXT, linkedin TEXT, phone TEXT,
+  description TEXT, notes TEXT,
+  extra TEXT NOT NULL DEFAULT '{}',
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS idx_companies_key ON companies(name_key);
+
+CREATE TABLE IF NOT EXISTS contacts (
+  id INTEGER PRIMARY KEY,
+  company_id INTEGER REFERENCES companies(id) ON DELETE SET NULL,
+  email TEXT NOT NULL UNIQUE COLLATE NOCASE,
+  first_name TEXT, last_name TEXT, full_name TEXT,
+  title TEXT, department TEXT, seniority TEXT,
+  phone TEXT, mobile TEXT, linkedin TEXT, twitter TEXT, website TEXT,
+  city TEXT, state TEXT, country TEXT, location TEXT,
+  notes TEXT,
+  extra TEXT NOT NULL DEFAULT '{}',
+  status TEXT NOT NULL DEFAULT 'new',
+  source TEXT,
+  -- set when this contact was discovered from another contact (e.g. out-of-office "contact X instead")
+  referred_by_contact_id INTEGER REFERENCES contacts(id) ON DELETE SET NULL,
+  returns_at TEXT,
+  last_contacted_at TEXT,
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS idx_contacts_company ON contacts(company_id);
+CREATE INDEX IF NOT EXISTS idx_contacts_status ON contacts(status);
+
+CREATE TABLE IF NOT EXISTS lists (
+  id INTEGER PRIMARY KEY,
+  name TEXT NOT NULL,
+  source_file TEXT,
+  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE TABLE IF NOT EXISTS list_contacts (
+  list_id INTEGER NOT NULL REFERENCES lists(id) ON DELETE CASCADE,
+  contact_id INTEGER NOT NULL REFERENCES contacts(id) ON DELETE CASCADE,
+  PRIMARY KEY (list_id, contact_id)
+);
+
+CREATE TABLE IF NOT EXISTS templates (
+  id INTEGER PRIMARY KEY,
+  name TEXT NOT NULL,
+  subject TEXT NOT NULL,
+  body TEXT NOT NULL,
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+CREATE TABLE IF NOT EXISTS mail_accounts (
+  id INTEGER PRIMARY KEY,
+  name TEXT NOT NULL,
+  from_name TEXT, from_email TEXT NOT NULL,
+  reply_to TEXT,
+  smtp_host TEXT NOT NULL, smtp_port INTEGER NOT NULL DEFAULT 587, smtp_secure INTEGER NOT NULL DEFAULT 0,
+  smtp_user TEXT, smtp_pass TEXT,
+  imap_host TEXT, imap_port INTEGER DEFAULT 993, imap_secure INTEGER DEFAULT 1,
+  imap_user TEXT, imap_pass TEXT, imap_mailbox TEXT DEFAULT 'INBOX',
+  imap_last_uid INTEGER NOT NULL DEFAULT 0, imap_uidvalidity TEXT,
+  imap_last_check TEXT, imap_error TEXT,
+  per_minute INTEGER NOT NULL DEFAULT 10,
+  daily_limit INTEGER NOT NULL DEFAULT 300,
+  signature TEXT,
+  active INTEGER NOT NULL DEFAULT 1,
+  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+CREATE TABLE IF NOT EXISTS campaigns (
+  id INTEGER PRIMARY KEY,
+  name TEXT NOT NULL,
+  template_id INTEGER REFERENCES templates(id) ON DELETE SET NULL,
+  account_id INTEGER REFERENCES mail_accounts(id) ON DELETE SET NULL,
+  list_id INTEGER REFERENCES lists(id) ON DELETE SET NULL,
+  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+CREATE TABLE IF NOT EXISTS messages (
+  id INTEGER PRIMARY KEY,
+  token TEXT NOT NULL UNIQUE,
+  campaign_id INTEGER REFERENCES campaigns(id) ON DELETE SET NULL,
+  contact_id INTEGER REFERENCES contacts(id) ON DELETE CASCADE,
+  account_id INTEGER REFERENCES mail_accounts(id) ON DELETE SET NULL,
+  template_id INTEGER REFERENCES templates(id) ON DELETE SET NULL,
+  parent_id INTEGER REFERENCES messages(id) ON DELETE SET NULL,
+  kind TEXT NOT NULL DEFAULT 'initial',   -- initial | referral | return_followup | manual
+  to_email TEXT NOT NULL,
+  subject TEXT, body TEXT,
+  message_id TEXT,                        -- RFC 5322 Message-ID we generated
+  status TEXT NOT NULL DEFAULT 'queued',  -- queued | sending | sent | failed | cancelled
+  label TEXT NOT NULL DEFAULT 'queued',   -- outreach outcome label (see lifecycle.js)
+  scheduled_at TEXT NOT NULL DEFAULT (datetime('now')),
+  sent_at TEXT, first_opened_at TEXT, last_opened_at TEXT, open_count INTEGER NOT NULL DEFAULT 0,
+  first_clicked_at TEXT, click_count INTEGER NOT NULL DEFAULT 0,
+  replied_at TEXT, bounced_at TEXT,
+  attempts INTEGER NOT NULL DEFAULT 0,
+  error TEXT,
+  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS idx_messages_queue ON messages(status, scheduled_at);
+CREATE INDEX IF NOT EXISTS idx_messages_contact ON messages(contact_id);
+CREATE INDEX IF NOT EXISTS idx_messages_campaign ON messages(campaign_id);
+CREATE INDEX IF NOT EXISTS idx_messages_msgid ON messages(message_id);
+
+CREATE TABLE IF NOT EXISTS events (
+  id INTEGER PRIMARY KEY,
+  message_id INTEGER REFERENCES messages(id) ON DELETE CASCADE,
+  contact_id INTEGER REFERENCES contacts(id) ON DELETE CASCADE,
+  type TEXT NOT NULL,
+  detail TEXT,
+  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS idx_events_contact ON events(contact_id);
+CREATE INDEX IF NOT EXISTS idx_events_message ON events(message_id);
+
+CREATE TABLE IF NOT EXISTS inbound (
+  id INTEGER PRIMARY KEY,
+  account_id INTEGER REFERENCES mail_accounts(id) ON DELETE CASCADE,
+  message_id INTEGER REFERENCES messages(id) ON DELETE SET NULL,
+  contact_id INTEGER REFERENCES contacts(id) ON DELETE SET NULL,
+  rfc_message_id TEXT,
+  from_email TEXT, from_name TEXT, subject TEXT,
+  classification TEXT NOT NULL,            -- reply | auto_reply | out_of_office | left_company | bounce | blocked | unsubscribe | unknown
+  sentiment TEXT,                          -- positive | negative | neutral (replies only)
+  snippet TEXT,
+  return_date TEXT,
+  alternate_emails TEXT NOT NULL DEFAULT '[]',
+  received_at TEXT,
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  UNIQUE(account_id, rfc_message_id)
+);
+
+CREATE TABLE IF NOT EXISTS suppressions (
+  email TEXT PRIMARY KEY COLLATE NOCASE,
+  reason TEXT,
+  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+CREATE TABLE IF NOT EXISTS settings (
+  key TEXT PRIMARY KEY,
+  value TEXT
+);
+`);
+
+
+// ---- additive migrations (safe to run on every start)
+function addColumn(table, col, def) {
+  const cols = db.prepare(`PRAGMA table_info(${table})`).all().map((c) => c.name);
+  if (!cols.includes(col)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${col} ${def}`);
+}
+// Sending speed / anti-throttling
+addColumn('mail_accounts', 'min_delay_sec', 'INTEGER NOT NULL DEFAULT 60');
+addColumn('mail_accounts', 'max_delay_sec', 'INTEGER NOT NULL DEFAULT 180');
+addColumn('mail_accounts', 'window_start', "TEXT NOT NULL DEFAULT '08:00'");
+addColumn('mail_accounts', 'window_end', "TEXT NOT NULL DEFAULT '18:00'");
+addColumn('mail_accounts', 'send_days', "TEXT NOT NULL DEFAULT '1,2,3,4,5'");
+addColumn('mail_accounts', 'timezone', "TEXT NOT NULL DEFAULT 'UTC'");
+addColumn('mail_accounts', 'warmup_enabled', 'INTEGER NOT NULL DEFAULT 1');
+addColumn('mail_accounts', 'warmup_start', 'INTEGER NOT NULL DEFAULT 15');
+addColumn('mail_accounts', 'warmup_increment', 'INTEGER NOT NULL DEFAULT 5');
+addColumn('mail_accounts', 'warmup_started_at', 'TEXT');
+addColumn('mail_accounts', 'provider_caps', `TEXT NOT NULL DEFAULT '{"microsoft":15,"google":25,"other":40}'`);
+addColumn('mail_accounts', 'speed_preset', "TEXT NOT NULL DEFAULT 'outlook-safe'");
+addColumn('mail_accounts', 'paused_until', 'TEXT');
+addColumn('mail_accounts', 'pause_reason', 'TEXT');
+addColumn('messages', 'provider', 'TEXT');
+db.exec(`
+CREATE INDEX IF NOT EXISTS idx_messages_account_sent ON messages(account_id, sent_at);
+CREATE TABLE IF NOT EXISTS mx_cache (
+  domain TEXT PRIMARY KEY,
+  provider TEXT NOT NULL,
+  mx TEXT,
+  checked_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE TABLE IF NOT EXISTS sending_domains (
+  id INTEGER PRIMARY KEY,
+  domain TEXT NOT NULL UNIQUE COLLATE NOCASE,
+  parent_domain TEXT,
+  kind TEXT NOT NULL DEFAULT 'subdomain',      -- subdomain | lookalike | primary
+  mail_provider TEXT NOT NULL DEFAULT 'custom', -- google | microsoft | custom
+  dkim_selector TEXT,
+  dkim_public TEXT,
+  dkim_private TEXT,                            -- encrypted
+  spf_extra TEXT,                               -- extra include:/ip4: mechanisms for custom SMTP
+  tracking_host TEXT,
+  last_check TEXT,                              -- JSON results of the last DNS check
+  health INTEGER,
+  checked_at TEXT,
+  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+`);
+addColumn('sending_domains', 'ms_tenant', 'TEXT');
+
+// Team: account managers own converted (active) accounts.
+db.exec(`
+CREATE TABLE IF NOT EXISTS team_members (
+  id INTEGER PRIMARY KEY,
+  name TEXT NOT NULL,
+  email TEXT NOT NULL UNIQUE COLLATE NOCASE,
+  role TEXT NOT NULL DEFAULT 'account_manager',  -- account_manager | sales | admin
+  capacity INTEGER NOT NULL DEFAULT 25,          -- target number of active accounts (shown as a load bar)
+  active INTEGER NOT NULL DEFAULT 1,
+  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE TABLE IF NOT EXISTS assignments (
+  id INTEGER PRIMARY KEY,
+  company_id INTEGER NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
+  member_id INTEGER REFERENCES team_members(id) ON DELETE SET NULL,
+  method TEXT NOT NULL DEFAULT 'manual',          -- auto | manual
+  note TEXT,
+  assigned_at TEXT NOT NULL DEFAULT (datetime('now')),
+  ended_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_assignments_company ON assignments(company_id);
+`);
+addColumn('companies', 'stage', "TEXT NOT NULL DEFAULT 'lead'");   // lead | active | churned
+addColumn('companies', 'account_manager_id', 'INTEGER REFERENCES team_members(id) ON DELETE SET NULL');
+addColumn('companies', 'converted_at', 'TEXT');
+
+// Mailbox role: 'outreach' (sending subdomains) or 'main' (main domain: manual replies and team notes only).
+addColumn('mail_accounts', 'role', "TEXT NOT NULL DEFAULT 'outreach'");
+// 'smtp': log in to a mailbox's SMTP server; 'direct': Kokal delivers to recipients' mail servers itself.
+addColumn('mail_accounts', 'transport', "TEXT NOT NULL DEFAULT 'smtp'");
+// Replies a person must answer ("Needs reply" queue), and how they were answered.
+addColumn('inbound', 'needs_response', 'INTEGER NOT NULL DEFAULT 0');
+addColumn('inbound', 'response_reason', 'TEXT');
+addColumn('inbound', 'body', 'TEXT');
+addColumn('inbound', 'references_hdr', 'TEXT');
+addColumn('inbound', 'handled_at', 'TEXT');
+addColumn('inbound', 'handled_how', 'TEXT');   // kokal | outlook | done
+addColumn('inbound', 'forwarded_to', 'TEXT');  // the main mailbox a reply that needs a person was forwarded to, in its thread
+addColumn('inbound', 'forwarded_at', 'TEXT');
+addColumn('inbound', 'forward_tries', 'INTEGER NOT NULL DEFAULT 0');   // failed forwards, retried by retryForwards
+// Sending hours: each email goes out inside the recipient company's office hours, in its own time zone.
+addColumn('companies', 'timezone', 'TEXT');           // IANA zone, e.g. Europe/Berlin
+addColumn('companies', 'timezone_from', 'TEXT');      // city | state | country | website | manual
+addColumn('messages', 'recipient_tz', 'TEXT');
+db.exec(`
+CREATE TABLE IF NOT EXISTS manual_replies (
+  id INTEGER PRIMARY KEY,
+  inbound_id INTEGER REFERENCES inbound(id) ON DELETE SET NULL,
+  contact_id INTEGER REFERENCES contacts(id) ON DELETE SET NULL,
+  account_id INTEGER REFERENCES mail_accounts(id) ON DELETE SET NULL,
+  to_email TEXT NOT NULL, subject TEXT, body TEXT, message_id TEXT,
+  sent_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+`);
+}
+
+const opened = new Map();
+/** Open (once) and migrate a workspace database file. */
+export function openDb(file) {
+  if (opened.has(file)) return opened.get(file);
+  const d = new DatabaseSync(file);
+  migrate(d);
+  opened.set(file, d);
+  return d;
+}
+
+export const db = openDb(config.dbPath);
+
+const als = new AsyncLocalStorage();
+const cur = () => als.getStore()?.db || db;
+/** Run fn (sync or async) with every query going to this workspace's database. */
+export function inWorkspace(ws, fn) {
+  return als.run({ ws, db: openDb(ws.db_file) }, fn);
+}
+/** The workspace this code runs in, or null in single-company mode. */
+export const currentWorkspace = () => als.getStore()?.ws || null;
+/** Key to separate in-memory caches by workspace. */
+export const wsKey = () => als.getStore()?.ws?.id ?? 0;
+
+export const all = (sql, ...p) => cur().prepare(sql).all(...p);
+export const get = (sql, ...p) => cur().prepare(sql).get(...p);
+export const run = (sql, ...p) => cur().prepare(sql).run(...p);
+
+const depth = new Map();
+/** Run fn inside a transaction (nesting-safe; fn must be synchronous). */
+export function tx(fn) {
+  const d = cur();
+  if (depth.get(d) > 0) return fn();
+  depth.set(d, 1);
+  d.exec('BEGIN');
+  try {
+    const r = fn();
+    d.exec('COMMIT');
+    return r;
+  } catch (e) {
+    d.exec('ROLLBACK');
+    throw e;
+  } finally {
+    depth.set(d, 0);
+  }
+}
+
+const DEFAULT_SETTINGS = {
+  ignore_after_days: '5',          // sent and never opened after N days → "ignored"
+  no_reply_after_days: '4',        // opened but no reply after N days → "opened_no_reply"
+  track_opens: '1',
+  track_clicks: '1',
+  add_unsubscribe: '1',
+  follow_alternates: '1',          // auto-email alternate contacts named in out-of-office replies
+  followup_on_return: '1',         // re-send to original contact the day after they return
+  referral_template_id: '',        // template used for alternate contacts (defaults to original)
+  return_template_id: '',          // template used when contact returns (defaults to original)
+  company_name: '',
+  physical_address: '',
+  primary_domain: '',              // your main business domain, e.g. acme.com
+  protect_primary_domain: '1',     // always on: outreach never uses main-domain mailboxes
+  mail_provider: 'hostinger',
+  setup_mailbox: 'hello',
+  // Kokal's own mail server (direct sending + built-in reply inbox)
+  server_ip: '',                   // public IPv4 of the Kokal server (detected from PUBLIC_URL's A record)
+  mail_host: '',                   // its mail name, e.g. mail.acme.com (A record + reverse DNS)
+  reply_domain: '',                // e.g. reply.acme.com: MX → mail_host, Kokal receives everything sent to it
+  dns_mode: '',                    // 'kokal': Kokal's DNS answers for the sending subdomains (once handed to it); 'host': add every record at your DNS host
+  dns_check: '',                   // last NS (delegation) check, JSON
+  server_check: '',               // last result of Email setup → Check (JSON)
+  reply_to_address: '',            // the one Reply-To on every outreach email, e.g. replies@reply.acme.com
+  forward_replies_to: '',          // optional: forward replies that need a person to this mailbox (e.g. sales@acme.com)          // mailbox name on each sending subdomain (hello@go.acme.com)      // who hosts the mailboxes (quick setup fills in SMTP/IMAP from this)
+  cloudflare_api_token: '',        // optional: lets the domain wizard create DNS records for you
+  bounce_pause_rate: '0.08',       // auto-pause an account when >8% of its last 50 emails bounced
+  notify_account_manager: '1',     // email the account manager a handover when an account is assigned to them
+  // Sending hours (the "shift"): outreach goes out only between these times on these days.
+  shift_start: '09:00',
+  shift_end: '17:00',
+  shift_first_day: '1',            // 0 = Sunday … 6 = Saturday; Monday to Friday by default
+  shift_last_day: '5',             // the range wraps, so Sunday (0) to Thursday (4) works for the Gulf
+  shift_by_recipient: '0',         // 0: all in your office's time zone (your team's working hours); 1: in each client's own time zone
+  shift_timezone: '',              // your office's time zone, set by hand; empty: worked out from office_location
+  office_location: '',             // where your office is, e.g. "Mumbai, India": sets the time zone of your sending hours
+  office_location_tz: '',          // the time zone of the place picked for office_location (empty if typed by hand)
+  // The Email setup lock (src/email-lock.js): once locked, an admin's password opens it for 15 minutes.
+  email_locked: '0',
+  email_locked_by: '',
+  email_locked_at: '',
+  email_unlocked_until: '',
+  email_unlocked_by: '',
+};
+
+export function getSettings() {
+  const out = { ...DEFAULT_SETTINGS };
+  for (const r of all('SELECT key, value FROM settings')) out[r.key] = r.value;
+  return out;
+}
+
+export function setSettings(obj) {
+  tx(() => {
+    for (const [k, v] of Object.entries(obj)) {
+      if (!(k in DEFAULT_SETTINGS)) continue;
+      run('INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value', k, String(v ?? ''));
+    }
+  });
+  return getSettings();
+}
+
+export function logEvent(type, { messageId = null, contactId = null, detail = null } = {}) {
+  run('INSERT INTO events(message_id, contact_id, type, detail) VALUES (?,?,?,?)',
+    messageId, contactId, type, detail == null ? null : (typeof detail === 'string' ? detail : JSON.stringify(detail)));
+}
+
+/** SQLite-compatible UTC timestamp ('YYYY-MM-DD HH:MM:SS'). */
+export function sqlTime(d = new Date()) {
+  return new Date(d).toISOString().replace('T', ' ').slice(0, 19);
+}

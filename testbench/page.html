@@ -1,0 +1,474 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Kokal Test Bench</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;600&family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+/* VOICE work: an engineer's bench inside the Kokal app
+   IDEA the Kokal web app itself: same sidebar, cards, badges, so it feels like one product
+   PICTURE each tool's live result drawn large: verdict card, send timeline, DNS record sheet
+   COLOUR app grey ground, white cards, cobalt #1240e0 lead, signal red/amber/green for outcomes
+   TYPE Space Grotesk 600 for titles and readouts + Inter for text
+   LAYOUT sidebar + content on laptop (inputs left, result right); phone: top bar, result first, bottom tab bar */
+:root{color-scheme:light dark;--bg:light-dark(#f4f5f8,#0b0e17);--panel:light-dark(#ffffff,#121624);--ink:light-dark(#0e1220,#e7eaf3);--mute:light-dark(#5d6478,#98a0b8);--zone:light-dark(#eef2ff,#1a2347);--line:light-dark(#e4e7ee,#242a3d);--hover:light-dark(#f3f5fa,#181d2e);--cob:#1240e0;--cob2:light-dark(#1240e0,#7c9bff);--ok:light-dark(#0f7a3d,#4ade80);--okb:light-dark(#e3f6ea,#0f2a1b);--warn:light-dark(#9a5b00,#fbbf24);--warnb:light-dark(#fff3dc,#2b2210);--bad:light-dark(#c0261c,#ff7b72);--badb:light-dark(#fde8e6,#2e1414);--ms:#2f6bff;--g:#0f9d58;--o:#9a6bff}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html,body{margin:0}
+body{background:var(--bg);color:var(--ink);font:15px/1.55 Inter,system-ui,sans-serif;overflow-x:clip;-webkit-font-smoothing:antialiased}
+h1,h2,h3,.num{font-family:"Space Grotesk",Inter,system-ui,sans-serif;letter-spacing:-.02em}
+h1{font-size:28px;line-height:1.1;margin:0 0 8px;font-weight:600}
+h2{font-size:21px;margin:0 0 10px;font-weight:600}
+h3{font-size:16px;margin:18px 0 8px;font-weight:600}
+p{margin:0 0 10px}
+.shell{display:grid;grid-template-columns:248px minmax(0,1fr);min-height:100vh}
+.side{background:var(--panel);border-right:1px solid var(--line);padding:16px 12px;position:sticky;top:0;height:100vh;display:flex;flex-direction:column}
+.brand{display:flex;align-items:center;gap:10px;font:700 19px "Space Grotesk",Inter,sans-serif;letter-spacing:-.02em;padding:2px 8px 4px}
+.logo{display:inline-grid;place-items:center;width:32px;height:32px;background:var(--cob);color:#fff;border-radius:9px;font-size:17px}
+.side .sub{font-size:13px;color:var(--mute);padding:0 8px 18px 50px;margin-top:-6px}
+.navh{font-size:12px;font-weight:600;color:var(--mute);padding:4px 10px 6px}
+.tabs{display:grid;gap:2px}
+.tabs a{display:flex;align-items:center;gap:11px;color:var(--ink);text-decoration:none;padding:10px;border-radius:9px;font-weight:500;min-height:42px}
+.tabs a:hover{background:var(--hover)}
+.tabs a svg{color:var(--mute)}
+.tabs a[aria-current=true]{background:var(--zone);color:var(--cob2);font-weight:600}
+.tabs a[aria-current=true] svg{color:var(--cob2)}
+.side .grow{flex:1}
+.side .foot{font-size:13px;color:var(--mute);padding:12px 10px 4px;border-top:1px solid var(--line)}
+.icon{width:18px;height:18px;flex:none;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}
+.topbar{position:sticky;top:0;z-index:20;height:60px;display:flex;align-items:center;gap:12px;padding:0 32px;background:color-mix(in srgb,var(--bg) 88%,transparent);backdrop-filter:blur(10px);border-bottom:1px solid var(--line)}
+.topbar .t{font-weight:600}
+.topbar .pill{margin-left:auto;font-size:13px;font-weight:600;color:var(--ok);background:var(--okb);border-radius:999px;padding:4px 11px}
+.tbrand{display:none;align-items:center;gap:9px;font:700 18px "Space Grotesk",Inter,sans-serif}
+.tbrand .logo{width:28px;height:28px;font-size:15px}
+.tabbar{display:none}
+main{padding:24px 32px 48px;max-width:1360px;margin:0 auto;width:100%}
+.lede{color:var(--mute);margin:-4px 0 18px;max-width:75ch}
+.grid{display:grid;grid-template-columns:minmax(0,5fr) minmax(0,6fr);gap:22px;align-items:start}
+.panel{border:1px solid var(--line);border-radius:12px;padding:20px;background:var(--panel);box-shadow:0 1px 2px light-dark(#0e122014,#0006)}
+.zone{background:var(--panel)}
+label{display:grid;gap:4px;font-size:14px;color:var(--mute);font-weight:500}
+input,select,textarea{font:15px/1.4 Inter,system-ui,sans-serif;color:var(--ink);background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:10px 12px;width:100%;min-height:44px}
+textarea{min-height:300px;font:14px/1.5 ui-monospace,Menlo,Consolas,monospace;resize:vertical}
+input:focus-visible,select:focus-visible,textarea:focus-visible,button:focus-visible{outline:2px solid var(--cob2);outline-offset:1px}
+.row{display:grid;grid-template-columns:repeat(auto-fit,minmax(105px,1fr));gap:12px;margin-bottom:12px}
+.chk{display:flex;align-items:center;gap:8px;color:var(--ink);min-height:44px}
+.chk input{width:20px;min-height:20px}
+button{font:600 14px Inter,system-ui,sans-serif;border-radius:9px;border:1px solid var(--line);background:var(--panel);color:var(--ink);padding:10px 14px;min-height:44px;cursor:pointer}
+button:hover{border-color:var(--cob2)}
+button.pri{background:var(--cob);color:#fff;border-color:var(--cob)}
+.chips{display:flex;flex-wrap:wrap;gap:6px;margin:0 0 12px}
+.chips button{min-height:36px;padding:6px 12px;font-size:14px;font-weight:500}
+.chips button[aria-pressed=true]{background:var(--cob);color:#fff;border-color:var(--cob)}
+.verdict{border-radius:12px;padding:20px;margin-bottom:16px}
+.verdict .num{font-size:clamp(30px,4.6vw,46px);font-weight:600;line-height:1.05}
+.v-ok{background:var(--okb);color:var(--ok)}.v-warn{background:var(--warnb);color:var(--warn)}.v-bad{background:var(--badb);color:var(--bad)}.v-info{background:var(--zone);color:var(--cob2)}
+.verdict p{color:var(--ink);margin:8px 0 0}
+dl{display:grid;grid-template-columns:max-content 1fr;gap:6px 16px;margin:0}
+dt{color:var(--mute)}dd{margin:0;overflow-wrap:anywhere}
+ol.acts{margin:0;padding-left:20px}ol.acts li{margin:4px 0}
+.tag{display:inline-block;border-radius:999px;padding:2px 10px;font-size:13px;font-weight:600;background:var(--zone);color:var(--cob2);margin:2px 4px 2px 0}
+.kpis{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;margin-bottom:16px}
+.kpi{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:14px 16px;box-shadow:0 1px 2px light-dark(#0e122014,#0006)}
+.kpi:first-child{background:var(--cob);border-color:var(--cob);color:#fff}.kpi:first-child span{color:#dbe3ff}
+.kpi b{display:block;font:600 clamp(22px,2.6vw,30px)/1.1 "Space Grotesk",Inter,sans-serif}
+.kpi span{font-size:13px;color:var(--mute)}
+.fig{position:relative;height:150px;margin:6px 0 4px}.fig>svg{position:absolute;inset:0;width:100%;height:100%}
+.bars{display:grid;gap:4px}
+.bar{display:grid;grid-template-columns:5.5em minmax(0,1fr) 3em;gap:8px;align-items:center;font-size:13px}
+.bar i{display:block;height:14px;background:var(--cob2);border-radius:3px}
+.bar .n{text-align:right;font-variant-numeric:tabular-nums}
+.legend{display:flex;gap:14px;flex-wrap:wrap;font-size:13px;color:var(--mute)}
+.legend i{display:inline-block;width:10px;height:10px;border-radius:50%;margin-right:5px;vertical-align:-1px}
+.warns{margin:0 0 14px;padding:12px 14px 12px 32px;background:var(--warnb);color:var(--warn);border-radius:10px;font-size:14px}
+.scroll{overflow-x:auto}
+table{border-collapse:collapse;width:100%;font-size:14px}
+th,td{text-align:left;padding:9px 8px;border-bottom:1px solid var(--line);vertical-align:top}
+th{font-weight:600;color:var(--mute);font-size:13px}
+td code{font:13px/1.45 ui-monospace,Menlo,Consolas,monospace;overflow-wrap:anywhere}
+td small{display:block;color:var(--mute)}
+.sugg{display:flex;flex-wrap:wrap;gap:6px}
+.sugg button{min-height:36px;padding:6px 10px;font-weight:500;font-size:14px}
+.score{display:flex;gap:14px;align-items:center;margin-bottom:12px}
+.ring{width:84px;height:84px;flex:none}
+.note{font-size:13px;color:var(--mute)}
+[hidden]{display:none!important}
+@media(max-width:1000px){.shell{grid-template-columns:minmax(0,1fr)}.side{display:none}.tbrand{display:flex}.topbar{padding:0 16px}main{padding:18px 16px calc(92px + env(safe-area-inset-bottom))}
+.tabbar{display:grid;grid-template-columns:repeat(3,1fr);position:fixed;left:0;right:0;bottom:0;z-index:20;background:color-mix(in srgb,var(--panel) 94%,transparent);backdrop-filter:blur(12px);border-top:1px solid var(--line);padding-bottom:env(safe-area-inset-bottom)}
+.tabbar a{display:grid;justify-items:center;gap:3px;padding:8px 0 7px;color:var(--mute);font:600 11.5px Inter,sans-serif;text-decoration:none}.tabbar a .icon{width:23px;height:23px}.tabbar a[aria-current=true]{color:var(--cob2)}}
+@media(max-width:860px){.grid{grid-template-columns:minmax(0,1fr)}.res{order:-1}.topbar .t{display:none}}
+@media(max-width:600px){table{font-size:13px}th,td{padding:6px 4px}.stack thead{display:none}.stack tr{display:grid;padding-block:8px;border-bottom:1px solid var(--line)}.stack td{border:0;display:grid;grid-template-columns:5.5em minmax(0,1fr);gap:8px}.stack td::before{content:attr(data-l);color:var(--mute);font-size:12px}textarea{min-height:220px}}
+@media(prefers-reduced-motion:no-preference){.verdict{transition:background .25s,color .25s}}
+</style>
+</head>
+<body>
+<div class="shell">
+<aside class="side">
+  <div class="brand"><span class="logo">K</span>Kokal</div>
+  <div class="sub">Test bench</div>
+  <div class="navh">Tools</div>
+  <nav class="tabs" aria-label="Tools"><a href="#replies" data-tab="replies"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 13.5 6.5 5h11l2.5 8.5V19a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1z"/><path d="M4 13.5h4.5l1.5 2.5h4l1.5-2.5H20"/></svg>Reply detector</a><a href="#speed" data-tab="speed"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4.5 16.5a8 8 0 1 1 15 0"/><path d="m12 13 3.5-4.5"/><circle cx="12" cy="13.5" r="1.3"/></svg>Sending speed</a><a href="#domains" data-tab="domains"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M3.5 12h17M12 3.5c2.4 2.4 3.5 5.3 3.5 8.5s-1.1 6.1-3.5 8.5c-2.4-2.4-3.5-5.3-3.5-8.5s1.1-6.1 3.5-8.5z"/></svg>Subdomain planner</a></nav>
+  <div class="grow"></div>
+  <div class="foot">Runs Kokal's real detection, pacing and DNS code in your browser. Nothing here sends email.</div>
+</aside>
+<div>
+<header class="topbar"><span class="tbrand"><span class="logo">K</span>Test bench</span><span class="t" id="ttl"></span><span class="pill">Runs locally · sends nothing</span></header>
+<main>
+
+<section id="t-replies" data-view="replies">
+  <h1>Reply detector</h1><p class="lede">Paste a reply, bounce or auto-reply and see how Kokal labels it and what it does next.</p>
+  <div class="grid">
+    <div class="panel zone">
+      <h2>Paste a reply</h2>
+      <p class="note">A full raw message (in Outlook: File › Properties; in Gmail: ⋮ › Show original) gives the most accurate result. Plain body text works too.</p>
+      <div class="chips" id="samples"></div>
+      <label for="raw">Email</label>
+      <textarea id="raw" spellcheck="false"></textarea>
+      <div class="row" style="margin-top:12px">
+        <label for="ours">Your sending addresses<input id="ours" value="alex@hello.kokal.io"></label>
+        <label for="orig">Originally sent to<input id="orig" placeholder="optional"></label>
+      </div>
+    </div>
+    <div class="res">
+      <div class="verdict v-info" id="verdict"><div class="num">Waiting for an email</div><p>Pick a sample or paste one.</p></div>
+      <div class="panel">
+        <h2>What Kokal will do</h2>
+        <ol class="acts" id="acts"></ol>
+        <h3>What it found</h3>
+        <dl id="found"></dl>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section id="t-speed" data-view="speed" hidden>
+  <h1>Sending speed</h1><p class="lede">Tune a mailbox's pace and see when a campaign finishes and whether Outlook or Gmail would object.</p>
+  <div class="grid">
+    <div class="panel zone">
+      <h2>Mailbox speed settings</h2>
+      <div class="row"><label for="preset">Preset<select id="preset"></select></label></div>
+      <div class="row">
+        <label for="min">Min gap (s)<input id="min" type="number" min="0"></label>
+        <label for="max">Max gap (s)<input id="max" type="number" min="0"></label>
+        <label for="daily">Daily max<input id="daily" type="number" min="1"></label>
+      </div>
+      <div class="row">
+        <label for="cms">Microsoft / hour<input id="cms" type="number" min="1"></label>
+        <label for="cg">Google / hour<input id="cg" type="number" min="1"></label>
+        <label for="co">Other / hour<input id="co" type="number" min="1"></label>
+      </div>
+      <div class="row">
+        <label class="chk"><input type="checkbox" id="wu"> Warm-up</label>
+        <label for="wus">Start / day<input id="wus" type="number" min="1"></label>
+        <label for="wui">Add / day<input id="wui" type="number" min="0"></label>
+      </div>
+      <div class="row">
+        <label for="ws">From<input id="ws" type="time"></label>
+        <label for="we">Until<input id="we" type="time"></label>
+        <label for="age">Mailbox age (days)<input id="age" type="number" min="0" value="0"></label>
+      </div>
+      <h3>The campaign</h3>
+      <div class="row">
+        <label for="count">Contacts<input id="count" type="number" min="1" value="1000"></label>
+        <label for="boxes">Mailboxes rotating<input id="boxes" type="number" min="1" max="50" value="1"></label>
+      </div>
+      <div class="row">
+        <label for="mms">On Microsoft (%)<input id="mms" type="number" min="0" max="100" value="45"></label>
+        <label for="mg">On Google (%)<input id="mg" type="number" min="0" max="100" value="35"></label>
+        <label for="mo">Other (%)<input id="mo" type="number" min="0" max="100" value="20"></label>
+      </div>
+      <h3>Test an SMTP error</h3>
+      <label for="smtp">Paste a server response<input id="smtp" value="451 4.7.500 Server busy. Please try again later from [203.0.113.7]. (S77719)"></label>
+      <p id="smtpOut" class="note" style="margin-top:8px"></p>
+    </div>
+    <div class="res">
+      <div class="kpis" id="kpis"></div>
+      <ul class="warns" id="warns" hidden></ul>
+      <div class="panel">
+        <h2 id="dayTitle">Day one, hour by hour</h2>
+        <div class="fig"><svg id="tl" role="img" aria-label="Sends on the first sending day"></svg></div>
+        <div class="legend"><span><i style="background:var(--ms)"></i>Microsoft</span><span><i style="background:var(--g)"></i>Google</span><span><i style="background:var(--o)"></i>Other</span></div>
+        <h3>Emails per day, per mailbox</h3>
+        <div class="bars" id="perday"></div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section id="t-domains" data-view="domains" hidden>
+  <h1>Subdomain planner</h1><p class="lede">Pick a sending domain that keeps cold email off your main domain, and get every DNS record for it.</p>
+  <div class="grid">
+    <div class="panel zone">
+      <h2>Plan a sending domain</h2>
+      <div class="row"><label for="main">Your main domain<input id="main" value="acmefreight.com"></label></div>
+      <h3>Suggested subdomains (free)</h3>
+      <div class="sugg" id="ssub"></div>
+      <h3>Lookalike domains (register first, full isolation)</h3>
+      <div class="sugg" id="slook"></div>
+      <div class="row" style="margin-top:16px">
+        <label for="sd">Sending domain<input id="sd"></label>
+        <label for="prov">Mailboxes hosted by<select id="prov"><option value="hostinger">Hostinger Email</option><option value="microsoft">Microsoft 365</option><option value="google">Google Workspace</option><option value="custom">Other SMTP</option></select></label>
+      </div>
+      <div class="row">
+        <label for="tenant" id="tenantL">Microsoft tenant<input id="tenant" placeholder="contoso"></label>
+        <label for="spfx" id="spfxL">Extra SPF<input id="spfx" placeholder="include:mailgun.org"></label>
+        <label for="pol">DMARC policy<select id="pol"><option>none</option><option>quarantine</option><option>reject</option></select></label>
+      </div>
+      <button class="pri" id="dkimBtn" hidden>Generate DKIM key</button>
+      <p class="note" id="dkimNote"></p>
+      <h3>Check what you already have</h3>
+      <label for="have">Paste the current TXT values for the domain, one per line<textarea id="have" style="min-height:96px" placeholder="v=spf1 include:spf.protection.outlook.com -all"></textarea></label>
+    </div>
+    <div class="res">
+      <div class="panel">
+        <div class="score"><svg class="ring" id="ring" viewBox="0 0 84 84" aria-hidden="true"></svg><div><h2 id="dTitle" style="margin:0"></h2><p class="note" id="dKind"></p></div></div>
+        <div class="scroll"><table class="stack"><thead><tr><th>Type</th><th>Name</th><th>Value</th><th></th></tr></thead><tbody id="recs"></tbody></table></div>
+        <ul id="dnotes" class="note" style="padding-left:18px"></ul>
+        <p class="note">Sample values. In Kokal, the Domains page creates these for you (or pushes them to Cloudflare) and checks them live.</p>
+      </div>
+    </div>
+  </div>
+</section>
+</main>
+</div>
+</div>
+<nav class="tabbar" aria-label="Tools"><a href="#replies" data-tab="replies"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 13.5 6.5 5h11l2.5 8.5V19a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1z"/><path d="M4 13.5h4.5l1.5 2.5h4l1.5-2.5H20"/></svg>Replies</a><a href="#speed" data-tab="speed"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4.5 16.5a8 8 0 1 1 15 0"/><path d="m12 13 3.5-4.5"/><circle cx="12" cy="13.5" r="1.3"/></svg>Speed</a><a href="#domains" data-tab="domains"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M3.5 12h17M12 3.5c2.4 2.4 3.5 5.3 3.5 8.5s-1.1 6.1-3.5 8.5c-2.4-2.4-3.5-5.3-3.5-8.5s1.1-6.1 3.5-8.5z"/></svg>Domains</a></nav>
+<script>/*__KOKAL_BUNDLE__*/</script>
+<script>
+{
+const $ = (s) => document.querySelector(s);
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const { pacing, plan } = Kokal;
+const store = { get(k, d) { try { return JSON.parse(localStorage.getItem(`kb:${k}`)) ?? d; } catch { return d; } }, set(k, v) { try { localStorage.setItem(`kb:${k}`, JSON.stringify(v)); } catch {} } };
+
+// ---------------- tabs
+const showTab = () => {
+  const t = (location.hash || '#replies').slice(1);
+  const tab = ['replies', 'speed', 'domains'].includes(t) ? t : 'replies';
+  document.querySelectorAll('[data-view]').forEach((v) => { v.hidden = v.dataset.view !== tab; });
+  document.querySelectorAll('[data-tab]').forEach((a) => a.setAttribute('aria-current', a.dataset.tab === tab));
+  window.scrollTo(0, 0);
+};
+window.addEventListener('hashchange', showTab);
+showTab();
+
+// ---------------- reply detector
+const d = new Date(); const fmt = (x) => x.toUTCString();
+const later = (n) => new Date(Date.now() + n * 864e5).toDateString();
+const SAMPLES = {
+  'Out of office': `From: Olivia Bennett <olivia@northwind.io>\nTo: alex@hello.kokal.io\nSubject: Automatic reply: Quick idea for Northwind\nAuto-Submitted: auto-replied\nDate: ${fmt(d)}\n\nThank you for your message. I'm on annual leave and will be back on ${later(9)}.\nFor procurement questions please contact Hannah Cole (hannah.cole@northwind.io).\n\nOlivia`,
+  'Left company': `From: IT Desk <noreply@bluefin.health>\nTo: alex@hello.kokal.io\nSubject: Re: Quick idea for Bluefin\nDate: ${fmt(d)}\n\nTom Okafor is no longer with Bluefin Health. Please direct enquiries to Maya Nair at maya.nair@bluefin.health.`,
+  'Interested': `From: Maya Nair <maya@bluefin.health>\nTo: alex@hello.kokal.io\nSubject: Re: Quick idea for Bluefin\nDate: ${fmt(d)}\n\nHi Alex, sounds interesting. Can we book a call Thursday afternoon?\n\nOn Mon, Alex wrote:\n> Hi Maya, unsubscribe link below`,
+  'Not interested': `From: Dan <dan@beta.com>\nTo: alex@hello.kokal.io\nSubject: Re: Hello\nDate: ${fmt(d)}\n\nThanks, but we already work with someone for this. Not interested.`,
+  'Unsubscribe': `From: Eve <eve@beta.com>\nTo: alex@hello.kokal.io\nSubject: Re: Hello\nDate: ${fmt(d)}\n\nPlease remove me from your list.`,
+  'Hard bounce': `From: Mail Delivery Subsystem <mailer-daemon@googlemail.com>\nTo: alex@hello.kokal.io\nSubject: Delivery Status Notification (Failure)\nDate: ${fmt(d)}\nMIME-Version: 1.0\nContent-Type: multipart/report; report-type=delivery-status; boundary="b1"\n\n--b1\nContent-Type: text/plain\n\nAddress not found. Your message wasn't delivered to ghost@acme.com.\n\n--b1\nContent-Type: message/delivery-status\n\nReporting-MTA: dns; googlemail.com\n\nFinal-Recipient: rfc822; ghost@acme.com\nAction: failed\nStatus: 5.1.1\nDiagnostic-Code: smtp; 550-5.1.1 The email account that you tried to reach does not exist.\n\n--b1--\n`,
+  'Blocked by Outlook': `From: postmaster@outlook.com\nTo: alex@hello.kokal.io\nSubject: Undeliverable: Quick idea\nDate: ${fmt(d)}\n\nDelivery has failed to these recipients or groups:\nceo@bigcorp.com\nRemote server returned '550 5.7.1 Unfortunately, messages from [203.0.113.7] weren't sent. Please contact your Internet service provider since part of their network is on our block list (S3150).'`,
+  'Delayed': `From: Mail Delivery Subsystem <mailer-daemon@googlemail.com>\nTo: alex@hello.kokal.io\nSubject: Delivery Status Notification (Delay)\nDate: ${fmt(d)}\n\nMessage temporarily rejected. We will continue trying to deliver it for 46 hours.`,
+};
+const V = {
+  reply: ['Human reply', 'v-ok'], out_of_office: ['Out of office', 'v-warn'], auto_reply: ['Automatic reply', 'v-warn'],
+  left_company: ['Left the company', 'v-warn'], unsubscribe: ['Unsubscribe request', 'v-bad'], bounce: ['Hard bounce', 'v-bad'],
+  blocked: ['Blocked', 'v-bad'], delayed: ['Delivery delayed', 'v-info'],
+};
+const actionsFor = (r) => {
+  const plus1 = (s) => { const x = new Date(`${s}T09:00:00`); x.setDate(x.getDate() + 1); return x.toLocaleString([], { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }); };
+  const alts = r.alternates.slice(0, 2);
+  const altActs = alts.map((a) => `Add <b>${esc(a.name || a.email)}</b> (${esc(a.email)}) to the same company and email them`);
+  switch (r.type) {
+    case 'reply': return [`Label the email <b>Replied</b> and set the contact to <b>${r.sentiment === 'positive' ? 'Interested' : r.sentiment === 'negative' ? 'Not interested' : 'Replied'}</b>`, 'Cancel every follow-up still queued for this person', ...(alts.length ? [`Note the other people they mention: ${alts.map((a) => esc(a.email)).join(', ')}`] : [])];
+    case 'out_of_office': return ['Label the email <b>Auto-reply</b>', r.returnDate ? `Record that they are back on <b>${esc(r.returnDate)}</b>` : 'No return date given', `Schedule a follow-up in the same thread for <b>${r.returnDate ? plus1(r.returnDate) : 'one week from now'}</b>`, ...altActs];
+    case 'auto_reply': return ['Label the email <b>Auto-reply</b>', 'No follow-up scheduled (not an absence notice)', ...altActs];
+    case 'left_company': return ['Label the email <b>Left company</b> and mark the contact', ...(altActs.length ? altActs : ['No replacement named, so nobody new is contacted'])];
+    case 'unsubscribe': return ['Label <b>Unsubscribed</b> and add the address to the suppression list', 'Cancel everything queued to them. They are never emailed again.'];
+    case 'bounce': return [`Label <b>Bounced</b>${r.failedRecipient ? ` for ${esc(r.failedRecipient)}` : ''}`, 'Suppress the address so it is never retried', 'Count it toward the mailbox bounce rate (auto-pause if it gets too high)'];
+    case 'blocked': return ['Label <b>Blocked</b> and suppress the recipient', 'If the reply names a blocklist (Spamhaus, S3150), check the sending domain on the Domains page'];
+    case 'delayed': return ['Log it only. The receiving server is still retrying, so nothing changes yet.'];
+    default: return [];
+  }
+};
+const runDetect = async () => {
+  const raw = $('#raw').value;
+  store.set('raw', raw);
+  if (!raw.trim()) return;
+  try {
+    const { mail, result: r } = await Kokal.classifyRaw(raw, { ourAddresses: $('#ours').value.split(/[\s,]+/).filter(Boolean).map((x) => x.toLowerCase()), originalRecipient: $('#orig').value.trim().toLowerCase() || null });
+    const [label, cls] = V[r.type] || [r.type, 'v-info'];
+    const v = $('#verdict');
+    v.className = `verdict ${cls}`;
+    v.innerHTML = `<div class="num">${esc(label)}</div><p>${esc(r.snippet || r.diagnostic || '').slice(0, 220)}</p>`;
+    $('#acts').innerHTML = actionsFor(r).map((a) => `<li>${a}</li>`).join('');
+    const signals = [];
+    const h = (k) => mail.headers.get(k);
+    if (h('auto-submitted')) signals.push(`Auto-Submitted: ${h('auto-submitted')}`);
+    if (h('x-autoreply') || h('x-autorespond')) signals.push('X-Autoreply header');
+    if (h('precedence')) signals.push(`Precedence: ${h('precedence')}`);
+    if (/multipart\/report/i.test(h('content-type') || '')) signals.push('Delivery status report');
+    const rows = [
+      ['From', `${r.fromName ? `${r.fromName} ` : ''}${r.from}`], ['Subject', r.subject],
+      ['Sentiment', r.sentiment], ['Back on', r.returnDate], ['Failed address', r.failedRecipient], ['Status code', r.statusCode],
+      ['Alternates', r.alternates.map((a) => `${a.name ? `${a.name} ` : ''}<${a.email}>`).join(', ')],
+      ['Signals', signals.join(' · ')],
+    ].filter(([, x]) => x);
+    $('#found').innerHTML = rows.map(([k, x]) => `<dt>${esc(k)}</dt><dd>${esc(x)}</dd>`).join('');
+  } catch (e) {
+    $('#verdict').className = 'verdict v-bad';
+    $('#verdict').innerHTML = `<div class="num">Couldn't read that</div><p>${esc(e.message)}</p>`;
+  }
+};
+$('#samples').innerHTML = Object.keys(SAMPLES).map((k) => `<button type="button" data-s="${esc(k)}" aria-pressed="false">${esc(k)}</button>`).join('');
+$('#samples').addEventListener('click', (e) => {
+  const b = e.target.closest('button[data-s]'); if (!b) return;
+  document.querySelectorAll('#samples button').forEach((x) => x.setAttribute('aria-pressed', x === b));
+  $('#raw').value = SAMPLES[b.dataset.s]; runDetect();
+});
+let rt; const deb = (fn) => { clearTimeout(rt); rt = setTimeout(fn, 200); };
+['#raw', '#ours', '#orig'].forEach((s) => $(s).addEventListener('input', () => deb(runDetect)));
+$('#raw').value = store.get('raw', '') || SAMPLES['Out of office'];
+if ($('#raw').value === SAMPLES['Out of office']) document.querySelector('#samples button').setAttribute('aria-pressed', 'true');
+runDetect();
+
+// ---------------- sending speed
+const P = pacing.SPEED_PRESETS;
+$('#preset').innerHTML = Object.entries(P).map(([k, v]) => `<option value="${k}">${esc(v.label)}</option>`).join('') + '<option value="custom">Custom</option>';
+const F = { min: 'min_delay_sec', max: 'max_delay_sec', daily: 'daily_limit', wus: 'warmup_start', wui: 'warmup_increment', ws: 'window_start', we: 'window_end' };
+const loadPreset = (k) => {
+  const p = P[k]; if (!p) return;
+  for (const [id, key] of Object.entries(F)) $(`#${id}`).value = p[key];
+  $('#cms').value = p.provider_caps.microsoft; $('#cg').value = p.provider_caps.google; $('#co').value = p.provider_caps.other;
+  $('#wu').checked = !!p.warmup_enabled;
+};
+const saved = store.get('speed', null);
+$('#preset').value = saved?.preset || 'outlook-safe';
+loadPreset($('#preset').value);
+if (saved) for (const [id, v] of Object.entries(saved.vals || {})) { const el = $(`#${id}`); if (el) el.type === 'checkbox' ? (el.checked = v) : (el.value = v); }
+const IDS = [...Object.keys(F), 'cms', 'cg', 'co', 'wu', 'age', 'count', 'boxes', 'mms', 'mg', 'mo'];
+const acct = () => ({
+  ...(P[$('#preset').value] || P['outlook-safe']), speed_preset: $('#preset').value,
+  min_delay_sec: +$('#min').value, max_delay_sec: +$('#max').value, daily_limit: +$('#daily').value, per_minute: 60,
+  warmup_enabled: $('#wu').checked ? 1 : 0, warmup_start: +$('#wus').value, warmup_increment: +$('#wui').value,
+  window_start: $('#ws').value, window_end: $('#we').value, timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC',
+  provider_caps: { microsoft: +$('#cms').value, google: +$('#cg').value, other: +$('#co').value },
+});
+const nextMonday9 = () => { const x = new Date(); x.setHours(8, 0, 0, 0); while (x.getDay() === 0 || x.getDay() === 6 || x < new Date()) x.setDate(x.getDate() + 1); return x; };
+const COL = { microsoft: 'var(--ms)', google: 'var(--g)', other: 'var(--o)' };
+let lastSim = null;
+const drawTimeline = () => {
+  const s = $('#tl'); const W = s.clientWidth; const H = s.clientHeight;
+  if (!lastSim || !W) return;
+  const first = lastSim.sends.length ? new Date(lastSim.sends[0].t) : new Date();
+  const day0 = new Date(first); day0.setHours(0, 0, 0, 0);
+  const sends = lastSim.sends.filter((x) => x.t < day0.getTime() + 864e5);
+  const a = acct(); const toMin = (hm) => { const [h, m] = hm.split(':').map(Number); return h * 60 + m; };
+  const startH = Math.max(0, Math.floor(toMin(a.window_start || '00:00') / 60) - 1); const endH = Math.min(24, Math.ceil(toMin(a.window_end || '23:59') / 60) + 1);
+  const L = 22, R = 22, top = 12, base = H - 26;
+  const x = (t) => L + ((t - day0.getTime() - startH * 3600e3) / ((endH - startH) * 3600e3)) * (W - L - R);
+  const step = W < 520 ? 3 : 1;
+  let g = `<line x1="${L}" x2="${W - R}" y1="${base}" y2="${base}" stroke="var(--line)"/>`;
+  for (let h = startH; h <= endH; h += step) { const xx = x(day0.getTime() + h * 3600e3); g += `<line x1="${xx}" x2="${xx}" y1="${top}" y2="${base}" stroke="var(--line)" stroke-dasharray="2 4"/><text x="${xx}" y="${H - 6}" font-size="12" text-anchor="middle" fill="var(--mute)">${String(h).padStart(2, '0')}:00</text>`; }
+  const rows = { microsoft: top + 12, google: top + (base - top) / 2, other: base - 14 };
+  for (const p of sends) { const b = pacing.capBucket(p.provider); g += `<circle cx="${x(p.t)}" cy="${rows[b]}" r="5" fill="${COL[b]}"><title>${new Date(p.t).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })} · ${b}</title></circle>`; }
+  s.innerHTML = g;
+  $('#dayTitle').textContent = `${first.toLocaleDateString([], { weekday: 'long' })}: ${sends.length} emails from one mailbox, hour by hour`;
+};
+const ro = new ResizeObserver(drawTimeline); ro.observe($('#tl'));
+const runSpeed = () => {
+  const a = acct(); const boxes = Math.max(1, +$('#boxes').value || 1); const count = Math.max(1, +$('#count').value || 1);
+  store.set('speed', { preset: $('#preset').value, vals: Object.fromEntries(IDS.map((id) => [id, $(`#${id}`).type === 'checkbox' ? $(`#${id}`).checked : $(`#${id}`).value])) });
+  const mix = { microsoft: +$('#mms').value || 0, google: +$('#mg').value || 0, other: +$('#mo').value || 0 };
+  const start = nextMonday9();
+  lastSim = pacing.simulate(a, { count: Math.ceil(count / boxes), mix, start, alreadySentDays: +$('#age').value || 0 });
+  const finish = lastSim.finish;
+  const first = lastSim.perDay[0]?.n || 0; const peak = Math.max(0, ...lastSim.perDay.map((x) => x.n));
+  $('#kpis').innerHTML = [
+    [`${lastSim.days} day${lastSim.days > 1 ? 's' : ''}`, `to send ${count.toLocaleString()} with ${boxes} mailbox${boxes > 1 ? 'es' : ''}`],
+    [finish.toLocaleDateString([], { weekday: 'short', day: 'numeric', month: 'short' }), 'last email goes out'],
+    [`${first} → ${peak}`, 'per mailbox: day 1 → peak day'],
+    [`${Math.round(3600 / Math.max(1, (a.min_delay_sec + a.max_delay_sec) / 2))}/h`, 'average pace inside hours'],
+  ].map(([b, s]) => `<div class="kpi"><b class="num">${esc(b)}</b><span>${esc(s)}</span></div>`).join('');
+  const w = pacing.speedWarnings(a);
+  $('#warns').hidden = !w.length; $('#warns').innerHTML = w.map((x) => `<li>${esc(x)}</li>`).join('');
+  const days = lastSim.perDay.slice(0, 21); const mx = Math.max(1, ...days.map((x) => x.n));
+  $('#perday').innerHTML = days.map((x) => `<div class="bar"><span>${new Date(`${x.date}T12:00:00Z`).toLocaleDateString([], { weekday: 'short', day: 'numeric' })}</span><i style="width:${(x.n / mx) * 100}%"></i><span class="n">${x.n}</span></div>`).join('') + (lastSim.perDay.length > 21 ? `<p class="note">…and ${lastSim.perDay.length - 21} more days</p>` : '');
+  drawTimeline();
+};
+const runSmtp = () => {
+  const t = $('#smtp').value; const sig = pacing.throttleSignal(0, t);
+  $('#smtpOut').innerHTML = !t.trim() ? '' : sig ? `<b>Kokal pauses this mailbox for ${sig.pauseMinutes >= 60 ? `${Math.round(sig.pauseMinutes / 60)} h` : `${sig.pauseMinutes} min`}</b>: ${esc(sig.reason)}. The email stays queued and the recipient is not marked as bad.`
+    : /^5\d\d|\b5\.\d\.\d/.test(t) ? '<b>Recipient-level failure</b>: the email is labelled Bounced (or Blocked for 5.7.x) and the address is suppressed. The mailbox keeps sending.'
+      : 'Not a throttle or failure Kokal recognises. Transient errors are retried after 5 and 20 minutes.';
+};
+$('#preset').addEventListener('change', (e) => { loadPreset(e.target.value); runSpeed(); });
+IDS.forEach((id) => $(`#${id}`).addEventListener('input', () => { if (!['age', 'count', 'boxes', 'mms', 'mg', 'mo'].includes(id)) $('#preset').value = 'custom'; deb(runSpeed); }));
+$('#smtp').addEventListener('input', runSmtp);
+runSpeed(); runSmtp();
+
+// ---------------- domains
+let dkim = null;
+const recsNow = () => {
+  const dom = plan.normaliseDomain($('#sd').value);
+  const main = plan.normaliseDomain($('#main').value);
+  return plan.buildRecords(dom, { provider: $('#prov').value, msTenant: $('#tenant').value.trim(), spfExtra: $('#spfx').value, dmarcPolicy: $('#pol').value,
+    reportEmail: main ? `dmarc@${main}` : null, dkimSelector: 'kokal2026', dkimPublic: dkim?.domain === dom ? dkim.pub : null });
+};
+const ring = (score) => {
+  const c = 2 * Math.PI * 34; const col = score >= 80 ? 'var(--ok)' : score >= 55 ? 'var(--warn)' : 'var(--bad)';
+  $('#ring').innerHTML = `<circle cx="42" cy="42" r="34" fill="none" stroke="var(--zone)" stroke-width="9"/><circle cx="42" cy="42" r="34" fill="none" stroke="${col}" stroke-width="9" stroke-dasharray="${(score / 100) * c} ${c}" transform="rotate(-90 42 42)" stroke-linecap="round"/><text x="42" y="49" text-anchor="middle" font-size="22" font-weight="600" fill="var(--ink)" font-family="Space Grotesk, Inter, sans-serif">${score}</text>`;
+};
+const runDomains = () => {
+  const main = plan.normaliseDomain($('#main').value);
+  store.set('dom', { main: $('#main').value, sd: $('#sd').value, prov: $('#prov').value, tenant: $('#tenant').value, spfx: $('#spfx').value });
+  if (plan.isValidDomain(main)) {
+    $('#ssub').innerHTML = plan.suggestSubdomains(main).slice(0, 6).map((s) => `<button type="button" data-d="${esc(s.domain)}">${esc(s.domain)}</button>`).join('');
+    $('#slook').innerHTML = plan.suggestLookalikes(main).slice(0, 8).map((s) => `<button type="button" data-d="${esc(s.domain)}">${esc(s.domain)}</button>`).join('');
+  }
+  if (!$('#sd').value && main) $('#sd').value = `hello.${main}`;
+  const dom = plan.normaliseDomain($('#sd').value);
+  const ok = plan.isValidDomain(dom);
+  $('#tenantL').hidden = $('#prov').value !== 'microsoft';
+  $('#spfxL').hidden = $('#prov').value !== 'custom';
+  $('#dkimBtn').hidden = $('#prov').value !== 'custom';
+  $('#dTitle').textContent = ok ? dom : 'Enter a domain';
+  $('#dKind').textContent = !ok ? '' : dom.endsWith(`.${main}`) ? 'Subdomain: own SPF, DKIM and reputation; the parent domain still carries some of it.' : dom === main ? 'This is your main domain. Send outreach from a subdomain or lookalike instead.' : 'Lookalike domain: fully separate reputation. Point its website at your main site.';
+  if (!ok) { $('#recs').innerHTML = ''; ring(0); return; }
+  const recs = recsNow();
+  const have = $('#have').value.split('\n').map((x) => x.trim()).filter(Boolean);
+  const checks = recs.map((rec) => {
+    const found = rec.type === 'TXT' ? have.filter((v) => rec.name.startsWith('_dmarc.') ? /^v=dmarc1/i.test(v) : /_domainkey/.test(rec.name) ? /^v=dkim1/i.test(v) : /^v=spf1/i.test(v)) : [];
+    return { rec, status: have.length && rec.type === 'TXT' ? plan.recordStatus(rec, found) : 'missing', checked: have.length && rec.type === 'TXT' };
+  });
+  const h = plan.healthScore(checks, { ageDays: 0 });
+  ring(h.score);
+  $('#dnotes').innerHTML = h.notes.map((n) => `<li>${esc(n)}</li>`).join('');
+  $('#recs').innerHTML = checks.map(({ rec, status, checked }, i) => `<tr><td data-l="Type">${rec.type}${rec.priority != null ? ` ${rec.priority}` : ''}</td>
+    <td data-l="Name"><code>${esc(rec.name)}</code><small>${esc(rec.purpose)}${rec.required ? '' : ' (optional)'}</small></td>
+    <td data-l="Value"><code>${esc(rec.value)}</code>${checked ? `<small style="color:${status === 'ok' ? 'var(--ok)' : 'var(--bad)'}">${status === 'ok' ? 'Matches what you pasted' : status === 'different' ? 'You have a different value' : 'Not in what you pasted'}</small>` : ''}</td>
+    <td data-l=""><button type="button" data-copy="${i}">Copy</button></td></tr>`).join('');
+  $('#recs').dataset.vals = JSON.stringify(recs.map((r) => r.value));
+};
+const sd = store.get('dom', null);
+if (sd) { $('#main').value = sd.main; $('#sd').value = sd.sd; $('#prov').value = sd.prov; $('#tenant').value = sd.tenant; $('#spfx').value = sd.spfx; }
+['#main', '#sd', '#prov', '#tenant', '#spfx', '#pol', '#have'].forEach((s) => $(s).addEventListener('input', () => deb(runDomains)));
+$('#prov').addEventListener('change', runDomains);
+['#ssub', '#slook'].forEach((s) => $(s).addEventListener('click', (e) => { const b = e.target.closest('button[data-d]'); if (b) { $('#sd').value = b.dataset.d; runDomains(); } }));
+$('#recs').addEventListener('click', async (e) => {
+  const b = e.target.closest('button[data-copy]'); if (!b) return;
+  const v = JSON.parse($('#recs').dataset.vals)[+b.dataset.copy];
+  try { await navigator.clipboard.writeText(v); b.textContent = 'Copied'; } catch { b.textContent = 'Select it'; }
+  setTimeout(() => { b.textContent = 'Copy'; }, 1500);
+});
+$('#dkimBtn').addEventListener('click', async () => {
+  try {
+    const k = await crypto.subtle.generateKey({ name: 'RSASSA-PKCS1-v1_5', modulusLength: 2048, publicExponent: new Uint8Array([1, 0, 1]), hash: 'SHA-256' }, true, ['sign', 'verify']);
+    const spki = new Uint8Array(await crypto.subtle.exportKey('spki', k.publicKey));
+    dkim = { domain: plan.normaliseDomain($('#sd').value), pub: btoa(String.fromCharCode(...spki)) };
+    $('#dkimNote').textContent = 'Key pair made in this browser to preview the record. Kokal generates and keeps its own when you add the domain there.';
+    runDomains();
+  } catch (err) { $('#dkimNote').textContent = `This browser could not generate a key: ${err.message}`; }
+});
+runDomains();
+}
+</script>
+</body>
+</html>

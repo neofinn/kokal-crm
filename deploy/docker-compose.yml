@@ -1,0 +1,42 @@
+# Kokal CRM in production: the app plus Caddy, which gets and renews the HTTPS certificate automatically.
+# Run from this folder:  docker compose up -d --build
+# Port 53 (Kokal's DNS server) is in docker-compose.dns.yml, added through COMPOSE_FILE in .env by install.sh.
+services:
+  kokal:
+    build: ..
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      HOST: 0.0.0.0
+      PORT: 3000
+      DATA_DIR: /app/data
+      # Kokal's reply inbox: replies and bounces for reply.<your domain> arrive on port 25.
+      INBOUND_SMTP_PORT: 2525
+      # Updates: the CRM asks the server's updater (deploy/updater.sh) through files in this folder.
+      UPDATE_DIR: /app/update
+    volumes:
+      - kokal-data:/app/data
+      - /var/lib/kokal-update:/app/update
+    expose:
+      - "3000"
+    ports:
+      - "25:2525"
+
+  caddy:
+    image: caddy:2.8.4-alpine
+    restart: unless-stopped
+    depends_on: [kokal]
+    ports:
+      - "80:80"
+      - "443:443"
+    environment:
+      DOMAIN: ${DOMAIN}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+
+volumes:
+  kokal-data:
+  caddy-data:
+  caddy-config:

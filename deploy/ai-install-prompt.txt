@@ -1,0 +1,20 @@
+Install Kokal CRM on this server so it runs at https://{{CRM}} for the company domain {{DOMAIN}}.
+The code is in {{DIR}}. Read AGENTS.md there first and follow its "Installing it on a server" steps and its "Don't" list.
+
+1. Check the server, then tell me what you found:
+   * the OS and root access;
+   * free memory and disk;
+   * whether outgoing port 25 is open;
+   * this server's public IP;
+   * whether {{CRM}} and mail.{{DOMAIN}} already point to that IP.
+2. If a DNS record is missing, tell me the exact record to add (type, name, value) and wait until I say it's done.
+   Also remind me to set Reverse DNS (PTR) for the IP to mail.{{DOMAIN}} in my VPS provider's panel.
+3. Run: sudo bash {{DIR}}/install.sh {{CRM}}
+4. Check that it worked:
+   * the containers are running (docker compose ps, in {{DIR}}/deploy);
+   * https://{{CRM}}/api/brand answers;
+   * port 25 is listening.
+
+   If something failed, find out why and fix it, asking me before changing anything outside {{DIR}}.
+5. Finish with the setup code (SETUP_CODE in {{DIR}}/deploy/.env, the only line of that file you may show) and the
+   next steps under "After installing" in INSTALL.md.

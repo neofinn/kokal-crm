@@ -1,0 +1,10 @@
+From: postmaster@outlook.com
+To: me@kokal.io
+Subject: Undeliverable: Hello
+Date: Mon, 07 Dec 2026 10:00:00 +0000
+Content-Type: text/plain
+
+Delivery has failed to these recipients or groups:
+ceo@bigcorp.com
+Your message wasn't delivered because the recipient's email provider rejected it.
+Remote server returned '550 5.7.1 Service unavailable; Client host [1.2.3.4] blocked using Spamhaus'

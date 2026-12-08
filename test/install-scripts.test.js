@@ -1,0 +1,131 @@
+// The one-line installers and the AI install commands stay consistent with each other.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import { execFileSync } from 'node:child_process';
+
+const read = (f) => fs.readFileSync(new URL(`../${f}`, import.meta.url), 'utf8');
+
+test('the install scripts are valid bash', () => {
+  for (const f of ['get.sh', 'ai-install.sh', 'install.sh', 'deploy/install.sh', 'deploy/update.sh', 'deploy/backup.sh', 'deploy/ports.sh', 'deploy/updater.sh']) {
+    execFileSync('bash', ['-n', new URL(`../${f}`, import.meta.url).pathname]);
+  }
+});
+
+test('the AI install prompt has every placeholder ai-install.sh fills in, and no others', () => {
+  const prompt = read('deploy/ai-install-prompt.txt');
+  const used = new Set(prompt.match(/\{\{\w+\}\}/g));
+  assert.deepEqual([...used].sort(), ['{{CRM}}', '{{DIR}}', '{{DOMAIN}}']);
+  const sh = read('ai-install.sh');
+  for (const p of used) assert.ok(sh.includes(`s#${p}#`), `ai-install.sh fills ${p}`);
+  assert.match(prompt, /install\.sh \{\{CRM\}\}/);
+  assert.match(prompt, /AGENTS\.md/);
+});
+
+test('every /install-kokal command points at the same prompt and explains its placeholders', () => {
+  for (const f of ['.claude/commands/install-kokal.md', '.github/prompts/install-kokal.prompt.md', '.cursor/commands/install-kokal.md']) {
+    const s = read(f);
+    assert.ok(s.includes('deploy/ai-install-prompt.txt'), f);
+    for (const p of ['{{CRM}}', '{{DOMAIN}}', '{{DIR}}']) assert.ok(s.includes(p), `${f} explains ${p}`);
+  }
+  assert.match(read('.claude/commands/install-kokal.md'), /\$ARGUMENTS/);
+  assert.match(read('.github/prompts/install-kokal.prompt.md'), /\$\{input:crm/);
+});
+
+test('ai-install.sh downloads with get.sh and only downloads', () => {
+  const sh = read('ai-install.sh');
+  assert.match(sh, /get\.sh" \| .*KOKAL_DOWNLOAD_ONLY=1 bash/);
+  assert.match(read('get.sh'), /KOKAL_DOWNLOAD_ONLY:-\}" = 1 \]; then .*exit 0/);
+});
+
+test('an unattended install can be given its setup code; anything else gets a random one', () => {
+  const sh = read('deploy/install.sh');
+  const block = sh.slice(sh.indexOf('SETUP="'), sh.indexOf('\n', sh.indexOf('KOKAL_SETUP_CODE:-')) + 1);
+  const run = (code) => execFileSync('bash', ['-c', `set -euo pipefail; ${block} echo "$SETUP"`], { env: { ...process.env, KOKAL_SETUP_CODE: code } }).toString().trim();
+  assert.equal(run('ab12cd34ef'), 'AB12CD34EF');
+  assert.match(run('bad code; rm -rf /'), /^[0-9A-F]{10}$/);
+  assert.match(run(''), /^[0-9A-F]{10}$/);
+});
+
+test('every file the app imports is in git, so the server and the Docker image have it', async () => {
+  const { execFileSync } = await import('node:child_process');
+  const fsm = await import('node:fs');
+  const pathm = await import('node:path');
+  const tracked = new Set(execFileSync('git', ['ls-files', 'src', 'public'], { encoding: 'utf8' }).split('\n').filter(Boolean));
+  const missing = [];
+  for (const file of tracked) {
+    if (!file.endsWith('.js')) continue;
+    const text = fsm.readFileSync(file, 'utf8');
+    for (const [, spec] of text.matchAll(/(?:from|import\()\s*['"](\.{1,2}\/[^'"]+)['"]/g)) {
+      const target = pathm.posix.normalize(pathm.posix.join(pathm.posix.dirname(file), spec));
+      if (!tracked.has(target)) missing.push(`${file} → ${target}`);
+    }
+  }
+  assert.deepEqual(missing, []);
+});
+
+test('the updater: checks GitHub, updates through get.sh with the branch and exact commit, and says how it went', async () => {
+  const os = await import('node:os');
+  const p = await import('node:path');
+  const root = fs.mkdtempSync(p.join(os.tmpdir(), 'kokal-updater-'));
+  const dir = p.join(root, 'opt'), st = p.join(root, 'state'), bin = p.join(root, 'bin');
+  for (const d of [p.join(dir, 'deploy'), st, bin]) fs.mkdirSync(d, { recursive: true });
+  const OLD = 'a'.repeat(40), NEW = 'b'.repeat(40);
+  fs.writeFileSync(p.join(dir, 'deploy/.env'), 'DOMAIN=crm.acme.com\nKOKAL_REF=acme\n');
+  fs.writeFileSync(p.join(dir, 'VERSION'), `${OLD}\n`);
+  // A stand-in for get.sh: records how it was called and installs the commit it was given.
+  fs.writeFileSync(p.join(dir, 'get.sh'), `echo "$KOKAL_REF $KOKAL_SHA $KOKAL_DIR" >> "${root}/calls"; [ -f "${root}/fail" ] && exit 1; echo "$KOKAL_SHA" > "$KOKAL_DIR/VERSION"`);
+  // A stand-in for curl that answers GitHub's "latest commit of this branch" with NEW.
+  fs.writeFileSync(p.join(bin, 'curl'), `#!/bin/sh\necho "$@" >> "${root}/urls"\n[ -f "${root}/offline" ] && exit 7\nprintf '${NEW}'`, { mode: 0o755 });
+  const env = { ...process.env, PATH: `${bin}:${process.env.PATH}`, KOKAL_DIR: dir, KOKAL_UPDATE_DIR: st };
+  const updater = new URL('../deploy/updater.sh', import.meta.url).pathname;
+  const runIt = (...args) => { try { execFileSync('bash', [updater, ...args], { env }); } catch { /* status.json says why */ } };
+  const status = () => JSON.parse(fs.readFileSync(p.join(st, 'status.json'), 'utf8'));
+  const calls = () => (fs.existsSync(p.join(root, 'calls')) ? fs.readFileSync(p.join(root, 'calls'), 'utf8').trim().split('\n') : []);
+
+  runIt('check');
+  assert.deepEqual([status().ref, status().installed, status().latest, status().state], ['acme', OLD, NEW, 'idle']);
+  assert.match(fs.readFileSync(p.join(root, 'urls'), 'utf8'), /repos\/neofinn\/kokal-crm\/commits\/acme/);
+  assert.equal(calls().length, 0, 'a check never installs anything');
+
+  fs.writeFileSync(p.join(st, 'auto'), '0');
+  runIt();   // the nightly run, with automatic updates off
+  assert.equal(calls().length, 0);
+
+  fs.writeFileSync(p.join(st, 'request'), 'update');   // an admin pressed Update now
+  runIt();
+  assert.ok(!fs.existsSync(p.join(st, 'request')));
+  assert.deepEqual(calls(), [`acme ${NEW} ${dir}`]);
+  assert.deepEqual([status().installed, status().state], [NEW, 'done']);
+
+  fs.writeFileSync(p.join(st, 'auto'), '1');
+  runIt();   // nightly, already up to date
+  assert.equal(calls().length, 1);
+  assert.equal(status().state, 'idle');
+
+  fs.writeFileSync(p.join(dir, 'VERSION'), OLD);
+  fs.writeFileSync(p.join(root, 'fail'), '');
+  runIt('update');
+  assert.equal(status().state, 'failed');
+  assert.equal(status().installed, OLD);
+  assert.match(status().message, /did not finish/);
+
+  fs.writeFileSync(p.join(root, 'offline'), '');
+  runIt('check');
+  assert.equal(status().state, 'failed');
+  assert.match(status().message, /Could not reach GitHub/);
+  fs.rmSync(root, { recursive: true, force: true });
+});
+
+test('the installer sets up the updater, and an update follows the branch the server was installed from', () => {
+  const install = read('deploy/install.sh');
+  assert.match(install, /kokal-update\.path/);
+  assert.match(install, /kokal-update\.timer/);
+  assert.match(install, /OnCalendar=\*-\*-\* 03:30/);
+  assert.match(install, /echo "KOKAL_REF=\$KOKAL_REF" >> "\$ENV"/);
+  assert.match(read('deploy/docker-compose.yml'), /\/var\/lib\/kokal-update:\/app\/update/);
+  const get = read('get.sh');
+  assert.match(get, /grep -E '\^KOKAL_REF=' "\$DIR\/deploy\/\.env"/);
+  assert.ok(get.indexOf('KOKAL_REF=') < get.indexOf('REF="${KOKAL_REF:-main}"'), 'the saved branch is read before the default');
+  assert.match(get, /echo "\$SHA" > "\$DIR\/VERSION"/);
+});
