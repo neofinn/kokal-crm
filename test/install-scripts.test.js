@@ -137,3 +137,12 @@ test('the installer sets up the updater, and an update follows the branch the se
   assert.ok(get.indexOf('KOKAL_REF=') < get.indexOf('REF="${KOKAL_REF:-main}"'), 'the saved branch is read before the default');
   assert.match(get, /echo "\$SHA" > "\$DIR\/VERSION"/);
 });
+
+test('other Kokal apps (Kokal TMS) can add their site to Caddy, and CRM updates keep it', () => {
+  // The sites live in /etc/kokal/caddy-sites, outside /opt/kokal-crm, which an update replaces.
+  assert.match(read('deploy/Caddyfile'), /^import \/etc\/caddy\/sites\/\*\.caddy$/m);
+  const compose = read('deploy/docker-compose.yml');
+  assert.match(compose, /\/etc\/kokal\/caddy-sites:\/etc\/caddy\/sites:ro/);
+  assert.match(compose, /networks: \[default, web\]/);
+  assert.match(compose, /name: kokal-web/);
+});

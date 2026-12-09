@@ -8,3 +8,7 @@
 # track.outreach.yourcompany.com {
 # 	reverse_proxy kokal:3000
 # }
+
+# Other Kokal apps on this server (e.g. Kokal TMS) put their site here, outside the CRM folder,
+# so CRM updates keep them. Nothing there is fine.
+import /etc/caddy/sites/*.caddy
