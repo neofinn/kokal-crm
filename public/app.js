@@ -950,6 +950,8 @@ async function renderCompany(id) {
           <button class="btn primary">Save</button>
         </form></div></div>
     </div>`;
+  const tmsOpen = $('#tms-open');
+  if (tmsOpen) GET(`/companies/${tmsOpen.dataset.id}/tms`).then((t) => { if (t.url) tmsOpen.innerHTML = `<a class="btn sm" target="_blank" rel="noopener" href="${esc(t.url)}">Open in TMS</a>`; }).catch(() => {});
   $('#co-am')?.addEventListener('change', (e) => run(async () => {
     const r = await api('POST', `/companies/${co.id}/assign`, { member_id: Number(e.target.value) || null });
     toast(r.member ? `Assigned to ${r.member.name}` : 'Unassigned');
@@ -1112,6 +1114,7 @@ function accountCard(co, team) {
     <div class="toolbar" style="margin:14px 0 0">
       ${stage === 'active' ? '<button class="btn sm" data-action="stage-co" data-stage="churned">Mark churned</button>' : ''}
       ${m ? `<button class="btn sm" data-action="handover" data-id="${co.id}">Handover note</button>` : ''}
+      ${stage === 'active' ? `<span id="tms-open" data-id="${co.id}"></span>` : ''}
     </div></div>`;
 }
 async function convertModal({ companyId, contactId, name: label }) {
@@ -1884,6 +1887,7 @@ async function renderSettings() {
         <div class="brand-preview">${brandMark()}<span>${esc(APP)}</span>${BRAND.logo ? '<button class="link small" type="button" id="br-nologo">Remove logo</button>' : ''}</div></div>
         <div><button class="btn">Save branding</button></div></form></div>` : ''}
     ${ME.is_admin && (!ME.multi_company || ME.platform_admin) ? '<div id="updates-card"></div>' : ''}
+    ${ME.is_admin || !ME.auth_required ? '<div id="tms-card"></div>' : ''}
     ${ME.user ? `<div class="card"><h2>Your account</h2><p class="small muted">${esc(ME.user.name)} · ${esc(ME.user.email)} · ${ME.is_admin ? 'admin' : 'member'} of ${esc(ME.workspace.name)}</p>
       <form class="form" id="pwf"><div class="row"><label>Current password<input type="password" name="current" autocomplete="current-password" required></label>
         <label>New password<input type="password" name="password" autocomplete="new-password" minlength="8" required></label></div>
@@ -1956,6 +1960,7 @@ ${a.warnings.length ? `<div class="sub err">${a.warnings.length} speed warning${
       <div style="max-height:260px;overflow:auto">${sup.map((x) => `<div class="small">${esc(x.email)} <span class="badge b-${esc(x.reason)}">${esc(LABEL_TEXT[x.reason] || x.reason)}</span> <button class="link small" data-action="unsup" data-email="${esc(x.email)}">remove</button></div>`).join('')}</div>
     </div>`;
   renderUpdates();
+  renderTmsLink();
   $('#add-acc').addEventListener('click', () => accountForm({}));
   $('#brf')?.addEventListener('submit', (e) => run(async () => {
     e.preventDefault();
@@ -1981,6 +1986,24 @@ ${a.warnings.length ? `<div class="sub err">${a.warnings.length} speed warning${
   $('#sup-btn').addEventListener('click', () => run(async () => { const r = await api('POST', '/suppressions', { emails: $('#sup-add').value }); toast(`Added ${r.added}`); route(); }));
   wireShift();
   if (location.hash.includes('hours')) $('#hours').scrollIntoView();
+}
+
+/** Settings → TMS link: active accounts become customers in Kokal TMS (src/tms.js). */
+async function renderTmsLink() {
+  const box = $('#tms-card');
+  if (!box) return;
+  const t = await GET('/tms');
+  box.innerHTML = `<div class="card"><div class="head"><h2 style="margin:0">TMS link</h2><div class="spacer"></div>${t.connected ? '<span class="badge b-replied">Linked</span>' : '<span class="badge">Not linked</span>'}</div>
+    <p class="small muted">When you convert a company to an active account, Kokal TMS gets it as a customer, with its contacts and account manager, ready for loads. Changes follow; churned accounts become inactive there.</p>
+    <ol class="small muted"><li>In the TMS, open <b>Settings → Kokal CRM link</b> and press <b>Make a link secret</b>.</li><li>Paste the TMS address and the secret here, then <b>Test</b>.</li><li>Press <b>Send all active accounts</b> once. New ones go on their own.</li></ol>
+    <form class="form" id="tmsf"><div class="row"><label>TMS address<input name="url" value="${esc(t.url || '')}" placeholder="https://tms.yourcompany.com"></label>
+      <label>Link secret<input name="secret" type="password" autocomplete="off" placeholder="${t.connected ? 'Saved. Paste a new one to change it.' : 'ktms_…'}"></label></div>
+      <div class="toolbar" style="margin:0"><button class="btn primary">Save</button>${t.connected ? '<button type="button" class="btn" id="tms-test">Test</button><button type="button" class="btn" id="tms-sync">Send all active accounts</button>' : ''}</div></form>
+    ${t.connected ? `<p class="small muted">${t.last_sent ? `Last sent ${fmtDate(t.last_sent)}.` : 'Nothing sent yet.'} ${t.waiting ? `${t.waiting} waiting.` : ''} ${t.failed ? `<span class="err">${t.failed} gave up after many tries: press Send all active accounts to try again.</span>` : ''}</p>
+      ${t.last_error ? `<p class="small err">${esc(t.last_error)}</p>` : ''}` : ''}</div>`;
+  $('#tmsf').addEventListener('submit', (e) => run(async () => { e.preventDefault(); await api('PUT', '/tms', Object.fromEntries(new FormData(e.target))); toast('TMS link saved'); renderTmsLink(); }));
+  $('#tms-test')?.addEventListener('click', () => run(async () => { await api('POST', '/tms/test'); toast('The TMS answered: the link works'); }));
+  $('#tms-sync')?.addEventListener('click', () => run(async () => { const r = await api('POST', '/tms/sync'); toast(`Sent ${r.sent} account${r.sent === 1 ? '' : 's'} to the TMS${r.failed ? `, ${r.failed} failed` : ''}`, !!r.failed); renderTmsLink(); }));
 }
 
 /** Settings → Sending hours: a live summary while editing, your office's time zone, and where your companies are. */

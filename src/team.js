@@ -6,6 +6,7 @@ import { brandName } from './brand.js';
 import { config } from './config.js';
 import { transportFor } from './mail/sender.js';
 import { escapeHtml } from './util.js';
+import { queueCompany } from './tms.js';
 
 export const ROLES = { account_manager: 'Account manager', sales: 'Sales', admin: 'Admin' };
 export const STAGES = ['lead', 'active', 'churned'];
@@ -41,6 +42,7 @@ export function assignCompany(companyId, memberId, { note = null, notify = true 
       cancelled = cancelCompanyQueue(companyId, `account managed by ${member.name}`);
     }
   });
+  if (co.stage === 'active') queueCompany(companyId, 'company.updated');   // the TMS shows the account manager
   const fc = firstContact(companyId);
   if (fc) logEvent('account_assigned', { contactId: fc.id, detail: member ? `${co.name} assigned to ${member.name}` : `${co.name}: account manager removed` });
   if (member && notify && getSettings().notify_account_manager === '1') {
@@ -59,6 +61,7 @@ export function convertCompany(companyId, { memberId = null, note = null } = {})
     cancelled = cancelCompanyQueue(companyId, 'company is now an active account');
     const fc = firstContact(companyId);
     if (fc) logEvent('account_converted', { contactId: fc.id, detail: `${co.name} converted to an active account` });
+    queueCompany(companyId, 'company.active');   // becomes a customer in Kokal TMS
   }
   let result = { company: get('SELECT * FROM companies WHERE id = ?', companyId), member: null };
   if (memberId) result = assignCompany(companyId, memberId, { note });
@@ -82,7 +85,9 @@ export function convertFromContact(contactId, opts = {}) {
 export function setStage(companyId, stage) {
   if (!STAGES.includes(stage)) throw new Error('Unknown stage');
   if (stage === 'active') return convertCompany(companyId);
+  const was = get('SELECT stage FROM companies WHERE id = ?', companyId)?.stage;
   run("UPDATE companies SET stage = ?, updated_at = datetime('now') WHERE id = ?", stage, companyId);
+  if (was === 'active') queueCompany(companyId, 'company.inactive');
   return { company: get('SELECT * FROM companies WHERE id = ?', companyId) };
 }
 
