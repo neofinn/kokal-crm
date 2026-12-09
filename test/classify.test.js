@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { simpleParser } from 'mailparser';
-import { classify, findReturnDate, stripQuoted } from '../src/mail/classify.js';
+import { classify, findReturnDate, stripQuoted, addressGone } from '../src/mail/classify.js';
 
 const load = async (name) => simpleParser(fs.readFileSync(new URL(`./fixtures/${name}`, import.meta.url)));
 const run = async (name) => classify(await load(name), { ourAddresses: ['me@kokal.io'] });
@@ -60,4 +60,14 @@ test('return date helpers', () => {
   assert.equal(findReturnDate('I am away through December 20.', ref), '2026-12-21');
   assert.equal(findReturnDate('Thanks for your message.', ref), null);
   assert.equal(stripQuoted('new text\n\n-----Original Message-----\nold'), 'new text');
+});
+
+test('"This email address will no longer be responded to" means the address is dead, and its alternate is found', async () => {
+  const raw = 'From: Terri <terri@asa.example>\r\nTo: hello@go.kokal.test\r\nSubject: New email address Re: Quick question, Terri\r\nAuto-Submitted: auto-replied\r\n\r\n'
+    + 'This email address will no longer be responded to. Please contact ASA at 817-514-2900 or email asainfo@asa.example [asainfo@asa.example] for more information. Thank you.\r\n';
+  const r = classify(await simpleParser(raw), { ourAddresses: ['hello@go.kokal.test'] });
+  assert.equal(r.type, 'left_company');
+  assert.deepEqual(r.alternates.map((a) => a.email), ['asainfo@asa.example']);
+  assert.ok(addressGone('', 'Our email address has changed'));
+  assert.ok(!addressGone('I am out of the office until Monday.', 'Automatic reply'));
 });

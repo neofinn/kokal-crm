@@ -85,12 +85,12 @@ export function classify(mail, { ourAddresses = [], originalRecipient = null } =
 
   const oooPhrase = /\b(out of (the )?office|on (annual |maternity |paternity |parental |sick |medical |study )?leave|on (vacation|holiday|holidays|sabbatical|a business trip)|away (from (my desk|the office|work))?(\s+until|\s+on|\s+from)|currently (away|travel+ing|out|unavailable)|limited (access to )?(e-?mail|internet)|(will|shall) (be )?(back|return)|(back|return(ing)?) (to the office )?(on|by)|back in (the )?office|i am (away|out)|i'?m (away|out)|annual leave|public holiday|bank holiday)\b/i;
   const automatedPhrase = /\b(this is an? (automated|automatic)|auto(matic|mated)? (reply|response|message)|do not reply to this (e-?mail|message)|your (e-?mail|message|request) has been received|we (have )?received your (e-?mail|message|request)|ticket (number|#|id)|thank you for (contacting|your (e-?mail|message|enquiry|inquiry))[^.]*\. ?(we|our team|a member))/i;
-  const leftPhrase = /\b(no longer (with|at|employed|working|part of|works? (at|for|with))|(has|have) (now )?left (the|our) (company|organi[sz]ation|firm|business|team)|(has|have) (now )?left [A-Z]|left the company|is no longer (with|at|part of|employed)|this (e-?mail )?(mailbox|address|account|inbox) (is|will) (no longer|not) (be )?(monitored|active|in use|checked)|(mailbox|address) is (no longer|not) (monitored|active)|retired from)\b/i;
+  const leftPhrase = LEFT_PHRASE;
 
   const shortBody = body.length < 2500;
   if (shortBody && oooPhrase.test(body)) autoScore += 2;
   if (shortBody && automatedPhrase.test(body)) autoScore += 2;
-  const left = leftPhrase.test(body);
+  const left = leftPhrase.test(body) || ADDRESS_CHANGED.test(subject);
   if (left) autoScore += 3; // decisive even when a colleague writes it by hand
 
   if (autoScore >= 3) {
@@ -198,6 +198,12 @@ function addDays(d, n) {
   x.setDate(x.getDate() + n);
   return x;
 }
+
+// The person left, or this address isn't read any more ("This email address will no longer be responded to").
+export const LEFT_PHRASE = /\b(no longer (with|at|employed|working|part of|works? (at|for|with))|(has|have) (now )?left (the|our) (company|organi[sz]ation|firm|business|team)|(has|have) (now )?left [A-Z]|left the company|is no longer (with|at|part of|employed)|this (e-?mail )?(mailbox|address|account|inbox) (is|will) (no longer|not) (be )?(monitored|active|in use|checked|read|responded to|answered|used)|(mailbox|address|account|inbox) (is|will be) (no longer|not) (monitored|active|in use|checked|read|responded to|answered|used)|(e-?mail|mailbox|address|account|inbox) will no longer be (monitored|read|checked|answered|responded to|used|active)|retired from)\b/i;
+export const ADDRESS_CHANGED = /\bnew (e-?mail )?address\b|\b(e-?mail )?address (has )?changed\b|\bchanged (my|our|their|his|her) (e-?mail )?address\b/i;
+/** Does an auto-reply say this address is dead (left, or no longer read)? */
+export const addressGone = (text, subject = '') => LEFT_PHRASE.test(text || '') || ADDRESS_CHANGED.test(subject || '');
 
 const IGNORE_LOCAL = /^(no-?reply|do-?not-?reply|mailer-daemon|postmaster|bounce|bounces|notifications?|alerts?|unsubscribe)\b/i;
 const CONTACT_CUE = /(contact|reach|e-?mail|write to|get in touch|urgent|assist|help|absence|instead|colleague|replacement|successor|responsib|taken over|covering|handl|direct|forward|please|questions)/i;

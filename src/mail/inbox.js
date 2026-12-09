@@ -2,7 +2,7 @@ import { ImapFlow } from 'imapflow';
 import { simpleParser } from 'mailparser';
 import { all, get, run, logEvent, getSettings, sqlTime } from '../db.js';
 import { decrypt } from '../crypto.js';
-import { classify } from './classify.js';
+import { classify, addressGone } from './classify.js';
 import { applyLabel } from './lifecycle.js';
 import { enqueue } from './queue.js';
 import { upsertContact } from '../import/importer.js';
@@ -89,9 +89,7 @@ export function handleInbound(parsed, raw, account) {
       if (contactId && cls.sentiment === 'negative') run("UPDATE contacts SET status='not_interested' WHERE id = ? AND status = 'replied'", contactId);
       break;
     case 'left_company':
-      applyLabel(msg.id, 'left_company', { detail: cls.snippet });
-      if (contactId) run("UPDATE contacts SET status='left_company', updated_at=datetime('now') WHERE id = ?", contactId);
-      if (settings.follow_alternates === '1') actions.push(...reachAlternates(msg, cls, settings, 'left the company'));
+      actions.push(...addressIsGone(msg, cls, contactId, settings));
       break;
     case 'out_of_office':
     case 'auto_reply': {
@@ -122,8 +120,43 @@ export function handleInbound(parsed, raw, account) {
     default:
       break;
   }
-  if (actions.length) logEvent('auto_action', { messageId: msg.id, contactId: msg.contact_id, detail: actions.join('; ') });
+  if (actions.length) {
+    logEvent('auto_action', { messageId: msg.id, contactId: msg.contact_id, detail: actions.join('; ') });
+    run('UPDATE inbound SET actions = ? WHERE id = ?', actions.join('; '), inboundId);
+  }
   return { id: inboundId, classification: cls, matched: true, message_id: msg.id, actions };
+}
+
+/** The person left, or the address isn't read any more: stop emailing it, and email the address they gave instead. */
+function addressIsGone(msg, cls, contactId, settings) {
+  applyLabel(msg.id, 'left_company', { detail: cls.snippet });
+  if (contactId) run("UPDATE contacts SET status='left_company', updated_at=datetime('now') WHERE id = ?", contactId);
+  const actions = [`stopped emailing ${msg.to_email}`];
+  if (settings.follow_alternates === '1') actions.push(...reachAlternates(msg, cls, settings, 'left the company'));
+  return actions;
+}
+
+/**
+ * Auto-replies filed as "nothing to do" that say the address is dead ("will no longer be responded to"):
+ * file them again as left the company, and email the address they give. For replies that came in before
+ * the classifier knew the wording. Returns how many.
+ */
+export function refileDeadAddresses(days = 14) {
+  const rows = all(`SELECT i.*, m.to_email FROM inbound i JOIN messages m ON m.id = i.message_id
+    WHERE i.classification IN ('auto_reply', 'out_of_office') AND i.received_at >= datetime('now', ?)`, `-${days} days`);
+  const settings = getSettings();
+  let n = 0;
+  for (const i of rows) {
+    if (!addressGone(i.snippet, i.subject)) continue;
+    const msg = get('SELECT * FROM messages WHERE id = ?', i.message_id);
+    const cls = { snippet: i.snippet, alternates: JSON.parse(i.alternate_emails || '[]') };
+    run("UPDATE inbound SET classification = 'left_company' WHERE id = ?", i.id);
+    const actions = addressIsGone(msg, cls, i.contact_id, settings);
+    run('UPDATE inbound SET actions = ? WHERE id = ?', actions.join('; '), i.id);
+    logEvent('auto_action', { messageId: msg.id, contactId: msg.contact_id, detail: actions.join('; ') });
+    n++;
+  }
+  return n;
 }
 
 /** Create contacts for alternates named in an auto-reply and queue the outreach to them. */

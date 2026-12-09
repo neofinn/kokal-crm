@@ -250,6 +250,7 @@ addColumn('inbound', 'handled_how', 'TEXT');   // kokal | outlook | done
 addColumn('inbound', 'forwarded_to', 'TEXT');  // the main mailbox a reply that needs a person was forwarded to, in its thread
 addColumn('inbound', 'forwarded_at', 'TEXT');
 addColumn('inbound', 'forward_tries', 'INTEGER NOT NULL DEFAULT 0');
+addColumn('inbound', 'actions', 'TEXT');          // what Kokal did about it, e.g. "queued email to alternate x@y"
 addColumn('messages', 'any_time', 'INTEGER NOT NULL DEFAULT 0');      // Send now: goes out outside sending hours too (warm-up limits still apply)   // failed forwards, retried by retryForwards
 // Sending hours: each email goes out inside the recipient company's office hours, in its own time zone.
 addColumn('companies', 'timezone', 'TEXT');           // IANA zone, e.g. Europe/Berlin

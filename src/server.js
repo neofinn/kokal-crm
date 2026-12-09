@@ -8,7 +8,7 @@ import { eachWorkspace, workspaceForToken } from './platform.js';
 import { api } from './routes/api.js';
 import { tracking } from './routes/tracking.js';
 import { processQueue } from './mail/queue.js';
-import { pollAll } from './mail/inbox.js';
+import { pollAll, refileDeadAddresses } from './mail/inbox.js';
 import { sweep } from './mail/lifecycle.js';
 import { startInboundServer } from './mail/inbound-server.js';
 import { retryForwards } from './mail/receive.js';
@@ -67,6 +67,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     };
     every(2000, () => processQueue(), 'queue');
     every(120000, () => pollAll(), 'inbox', 5000);
+    every(6 * 3600e3, () => { refileDeadAddresses(); }, 'refile', 20000);
     every(15 * 60e3, () => sweep(), 'sweep');
     every(10 * 60e3, () => retryForwards(), 'forward');
     every(2 * 60e3, async () => { await checkWaitingKeys(); requeueKeyFailures(); }, 'keys', 3000);
