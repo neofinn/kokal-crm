@@ -7,9 +7,17 @@ import { execFileSync } from 'node:child_process';
 const read = (f) => fs.readFileSync(new URL(`../${f}`, import.meta.url), 'utf8');
 
 test('the install scripts are valid bash', () => {
-  for (const f of ['get.sh', 'ai-install.sh', 'install.sh', 'deploy/install.sh', 'deploy/update.sh', 'deploy/backup.sh', 'deploy/ports.sh', 'deploy/updater.sh']) {
+  for (const f of ['get.sh', 'ai-install.sh', 'install.sh', 'deploy/install.sh', 'deploy/update.sh', 'deploy/backup.sh', 'deploy/ports.sh', 'deploy/updater.sh', 'deploy/find-secret.sh']) {
     execFileSync('bash', ['-n', new URL(`../${f}`, import.meta.url).pathname]);
   }
+});
+
+test('find-secret tries every key the server has, matches the app\'s key, and never prints one', () => {
+  const sh = fs.readFileSync(new URL('../deploy/find-secret.sh', import.meta.url), 'utf8');
+  for (const where of ['/var/backups/kokal/kokal-*', '/app/data/.secret', '.secret', 'kokal-crm.old']) assert.ok(sh.includes(where), where);
+  assert.ok(sh.includes('`kokal:${s}`'), 'same key derivation as src/crypto.js');
+  assert.ok(sh.includes('.env.before-find-secret'), 'keeps the old .env');
+  assert.doesNotMatch(sh, /echo[^\n]*\$best/);
 });
 
 test('the AI install prompt has every placeholder ai-install.sh fills in, and no others', () => {
