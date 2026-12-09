@@ -201,7 +201,10 @@ api.patch('/contacts/:id', (req, res) => {
     run('INSERT OR IGNORE INTO suppressions (email, reason) VALUES (?, ?)', c.email, 'do_not_contact');
   }
   if (b.status === 'auto') { run("UPDATE contacts SET status = 'new' WHERE id = ?", id); markContactStatus(id); }
-  res.json(get('SELECT * FROM contacts WHERE id = ?', id));
+  // A customer means their company is the client: the whole company becomes an active account.
+  let account = null;
+  if (b.status === 'customer') account = convertFromContact(id);
+  res.json({ ...get('SELECT * FROM contacts WHERE id = ?', id), account: account && { company: account.company?.name, converted: account.converted, cancelled: account.cancelled } });
 });
 
 api.post('/contacts/delete', (req, res) => {

@@ -56,6 +56,13 @@ export function convertCompany(companyId, { memberId = null, note = null } = {})
   const co = get('SELECT * FROM companies WHERE id = ?', companyId);
   if (!co) throw new Error('Company not found');
   let cancelled = 0;
+  // The company is the client, not one person: everyone with an address at its domain belongs to it,
+  // including people added later from auto-replies or another file without the company's name.
+  if (co.domain) {
+    run(`UPDATE contacts SET company_id = ?, updated_at = datetime('now')
+      WHERE lower(email) LIKE ? AND (company_id IS NULL OR company_id IN (SELECT id FROM companies WHERE domain IS NULL OR domain = ''))
+        AND (company_id IS NULL OR company_id <> ?)`, companyId, `%@${String(co.domain).toLowerCase()}`, companyId);
+  }
   if (co.stage !== 'active') {
     run("UPDATE companies SET stage = 'active', converted_at = COALESCE(converted_at, datetime('now')), updated_at = datetime('now') WHERE id = ?", companyId);
     cancelled = cancelCompanyQueue(companyId, 'company is now an active account');
