@@ -1,5 +1,5 @@
 import nodemailer from 'nodemailer';
-import { get, run, logEvent, getSettings, sqlTime, wsKey } from '../db.js';
+import { all, get, run, logEvent, getSettings, sqlTime, wsKey } from '../db.js';
 import { decrypt } from '../crypto.js';
 import { renderEmail } from './render.js';
 import { htmlToText } from '../util.js';
@@ -147,6 +147,12 @@ export async function sendQueued(msg) {
     logEvent('sent', { messageId: msg.id, contactId: msg.contact_id, detail: subject });
     return 'sent';
   } catch (err) {
+    // The DKIM key can't be opened (APP_SECRET changed): not the email's fault. It waits, without
+    // using up its tries, and goes out once the key is back.
+    if (err.code === 'KOKAL_KEY') {
+      run("UPDATE messages SET status='queued', attempts = MAX(0, attempts - 1), error=?, scheduled_at=datetime('now', '+15 minutes') WHERE id = ?", err.message, msg.id);
+      return 'retry';
+    }
     const code = Number(err.responseCode) || 0;
     const text = `${err.response || err.message}`;
     // "Slow down" / "your sender is blocked": not the recipient's fault. Put the email back in the
@@ -181,6 +187,19 @@ function fail(msg, error, permanent) {
   run("UPDATE messages SET status='queued', error=?, scheduled_at=datetime('now', ?) WHERE id = ?",
     String(error).slice(0, 500), `+${delayMin} minutes`, msg.id);
   return 'retry';
+}
+
+/**
+ * Emails that failed because the DKIM keys couldn't be opened go back in the queue once they can,
+ * with their tries reset. Returns how many.
+ */
+export function requeueKeyFailures() {
+  const stuck = all("SELECT id FROM messages WHERE status IN ('failed', 'queued') AND (error LIKE 'Unsupported state or unable to authenticate data%' OR error LIKE 'Can''t open the stored DKIM keys%')");
+  if (!stuck.length) return 0;
+  const d = get("SELECT dkim_private FROM sending_domains WHERE dkim_private IS NOT NULL LIMIT 1");
+  try { if (d) decrypt(d.dkim_private); } catch { return 0; }
+  for (const { id } of stuck) run("UPDATE messages SET status='queued', label='queued', attempts=0, error=NULL, scheduled_at=datetime('now') WHERE id = ?", id);
+  return stuck.length;
 }
 
 export function closeTransports() {

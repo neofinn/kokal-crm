@@ -20,8 +20,8 @@ for (const f of fs.readdirSync('/app/data', { recursive: true }).map(String).fil
 }
 for (const f of ['.secret', '.setup-code']) if (fs.existsSync(`/app/data/${f}`)) fs.copyFileSync(`/app/data/${f}`, `/app/data/.snapshot/${f}`);
 JS
-docker compose cp kokal:/app/data/.snapshot/. "$DEST/"
-docker compose exec -T kokal rm -rf /app/data/.snapshot
+docker compose cp kokal:/app/data/.snapshot/. "$DEST/" </dev/null
+docker compose exec -T kokal rm -rf /app/data/.snapshot </dev/null
 cp "$DIR/.env" "$DEST/env"
 chmod -R go-rwx "$DEST"
 find "$OUT" -maxdepth 1 -name 'kokal-*' -mtime +14 -exec rm -rf {} +

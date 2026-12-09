@@ -1,0 +1,77 @@
+// If deploy/.env is lost and made again with a new APP_SECRET, the stored DKIM keys can't be opened.
+// Emails then wait in the queue (they don't fail), the installer finds the old APP_SECRET in a backup,
+// and once it's back the emails go out.
+import { test, before, after } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import crypto from 'node:crypto';
+import { execFileSync } from 'node:child_process';
+
+const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'kokal-keys-'));
+const SECRET = 'a'.repeat(64);
+Object.assign(process.env, { DATA_DIR: dir, DB_PATH: path.join(dir, 'kokal.sqlite'), DISABLE_WORKERS: '1', KOKAL_NO_DNS: '1', KOKAL_NO_AUTH: '1', APP_SECRET: SECRET });
+let db, setup, sender;
+before(async () => {
+  db = await import('../src/db.js');
+  setup = await import('../src/setup.js');
+  sender = await import('../src/mail/sender.js');
+  await setup.setupDomain({ mainDomain: 'acmefreight.com', count: 1, serverIp: '203.0.113.24' });
+});
+after(() => fs.rmSync(dir, { recursive: true, force: true }));
+
+/** A value encrypted the way Kokal does it, with another APP_SECRET. */
+function encryptedWith(secret, plain) {
+  const key = crypto.createHash('sha256').update(`kokal:${secret}`).digest();
+  const iv = crypto.randomBytes(12);
+  const c = crypto.createCipheriv('aes-256-gcm', key, iv);
+  const enc = Buffer.concat([c.update(plain, 'utf8'), c.final()]);
+  return `v1:${iv.toString('base64')}:${c.getAuthTag().toString('base64')}:${enc.toString('base64')}`;
+}
+const checkSecret = (secret) => {
+  try { execFileSync(process.execPath, ['--disable-warning=ExperimentalWarning', 'src/check-secret.js'], { env: { ...process.env, APP_SECRET: secret }, stdio: 'pipe' }); return 0; }
+  catch (e) { return e.status; }
+};
+
+test('check-secret: the right APP_SECRET opens the stored keys, another one does not', () => {
+  assert.equal(checkSecret(SECRET), 0);
+  assert.equal(checkSecret('b'.repeat(64)), 3);
+});
+
+test('an email whose DKIM key can\'t be opened waits in the queue, then goes back once the key opens', async () => {
+  const acc = db.get("SELECT * FROM mail_accounts WHERE role = 'outreach'");
+  const dom = db.get('SELECT * FROM sending_domains WHERE domain = ?', acc.from_email.split('@')[1]);
+  const good = dom.dkim_private;
+  db.run('UPDATE sending_domains SET dkim_private = ? WHERE id = ?', encryptedWith('b'.repeat(64), 'not the key'), dom.id);
+  const id = Number(db.run("INSERT INTO messages (token, account_id, to_email, subject, body) VALUES ('t1', ?, 'buyer@example.org', 'Hi', 'Hello')", acc.id).lastInsertRowid);
+
+  assert.equal(await sender.sendQueued(db.get('SELECT * FROM messages WHERE id = ?', id)), 'retry');
+  let m = db.get('SELECT * FROM messages WHERE id = ?', id);
+  assert.equal(m.status, 'queued', 'not failed');
+  assert.equal(m.attempts, 0, 'its tries are not used up');
+  assert.match(m.error, /APP_SECRET changed/);
+  assert.equal(sender.requeueKeyFailures(), 0, 'nothing to do while the key still can\'t open');
+
+  // An email that failed for good with the old message before this fix is picked up too.
+  const old = Number(db.run("INSERT INTO messages (token, account_id, to_email, subject, body, status, label, attempts, error) VALUES ('t2', ?, 'ops@example.org', 'Hi', 'Hello', 'failed', 'failed', 3, 'Unsupported state or unable to authenticate data')", acc.id).lastInsertRowid);
+  db.run('UPDATE sending_domains SET dkim_private = ? WHERE id = ?', good, dom.id);
+  assert.equal(sender.requeueKeyFailures(), 2);
+  for (const x of [id, old]) {
+    m = db.get('SELECT * FROM messages WHERE id = ?', x);
+    assert.deepEqual([m.status, m.label, m.attempts, m.error], ['queued', 'queued', 0, null]);
+  }
+});
+
+test('the one-line update reads all of get.sh before running it, and keeps .env before anything else', () => {
+  const get = fs.readFileSync(new URL('../get.sh', import.meta.url), 'utf8');
+  const lines = get.trim().split('\n');
+  assert.equal(lines.at(-1), 'main "$@"');
+  assert.ok(lines.indexOf('main() {') > 0 && lines.indexOf('main() {') < lines.findIndex((l) => l.includes('curl -fsSL "https://codeload')), 'everything runs inside main()');
+  assert.ok(get.indexOf('.env.keep') < get.indexOf('kokal-backup </dev/null'), '.env is kept before the backup runs');
+  const backup = fs.readFileSync(new URL('../deploy/backup.sh', import.meta.url), 'utf8');
+  for (const l of backup.split('\n').filter((x) => /docker compose (exec|cp)/.test(x))) assert.match(l, /<<'JS'|<\/dev\/null/, `no input for: ${l}`);
+  const install = fs.readFileSync(new URL('../deploy/install.sh', import.meta.url), 'utf8');
+  assert.match(install, /check-secret\.js/);
+  assert.match(install, /\/var\/backups\/kokal\/kokal-\*\/env/);
+});
