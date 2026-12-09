@@ -818,8 +818,8 @@ async function renderContact(id) {
       <select id="status-sel"><option value="">Set status…</option>${MANUAL_STATUSES.map((s) => `<option value="${s}">${LABEL_TEXT[s]}</option>`).join('')}<option value="auto">Automatic (from emails)</option></select>
       ${managedCo ? outlookLinks(c.email) : '<button class="btn primary" id="send-one">Send email</button>'}</div>
     ${managedCo ? managedNotice(c.company, name(c)) : ''}
-    ${!managedCo && c.status === 'customer' ? `<div class="notice">${esc(name(c))} is a customer. Convert ${esc(c.company?.name || 'them')} to an active account to hand them to an account manager.
-      <button class="btn sm" data-action="convert-contact" data-id="${c.id}" data-name="${esc(c.company?.name || name(c))}" style="margin-left:8px">Convert to active account</button></div>` : ''}
+    ${!managedCo && c.status === 'customer' ? `<div class="notice">${esc(name(c))} is a customer, so ${esc(c.company?.name || 'their company')} is the client.
+      <button class="btn sm" data-action="convert-contact" data-id="${c.id}" data-name="${esc(c.company?.name || name(c))}" style="margin-left:8px">Make the company an active account</button></div>` : ''}
     ${c.suppressed ? `<div class="notice">This address is suppressed (${esc(c.suppressed.reason)}) and won't be emailed. <button class="link" id="unsuppress">Remove from suppression list</button></div>` : ''}
     ${c.returns_at ? `<div class="notice">Out of office — back on ${esc(c.returns_at)}.</div>` : ''}
     <div class="grid g3">
@@ -849,7 +849,8 @@ async function renderContact(id) {
       </div>
     </div>`;
   $('#send-one')?.addEventListener('click', () => openSendModal({ contact_ids: [c.id] }, 1, `${name(c)} <${c.email}>`));
-  $('#status-sel').addEventListener('change', (e) => run(async () => { if (!e.target.value) return; await api('PATCH', `/contacts/${c.id}`, { status: e.target.value }); toast('Status updated'); route(); }));
+  $('#status-sel').addEventListener('change', (e) => run(async () => { if (!e.target.value) return; const r = await api('PATCH', `/contacts/${c.id}`, { status: e.target.value });
+    toast(r.account?.converted ? `${r.account.company} is now an active account${r.account.cancelled ? `; ${r.account.cancelled} queued email${r.account.cancelled === 1 ? '' : 's'} cancelled` : ''}` : 'Status updated'); route(); }));
   $('#notes').addEventListener('change', (e) => run(async () => { await api('PATCH', `/contacts/${c.id}`, { notes: e.target.value }); toast('Notes saved'); }));
   $('#unsuppress')?.addEventListener('click', () => run(async () => { await api('DELETE', `/suppressions/${encodeURIComponent(c.email)}`); route(); }));
   $('#edit-contact').addEventListener('click', () => editContact(c));

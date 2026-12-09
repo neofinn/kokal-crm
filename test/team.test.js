@@ -63,8 +63,8 @@ test('manual conversion and assignment; active accounts get no email from Kokal'
   const q = await api('POST', '/send', { contact_ids: [olivia.id, marcus.id], template_id: tpl.id, account_id: acc.id, scheduled_at: later });
   assert.equal(q.queued, 2);
 
-  // Marking a contact Customer does NOT convert or assign anything by itself.
-  await api('PATCH', `/contacts/${olivia.id}`, { status: 'customer' });
+  // Marking a contact Interested converts or assigns nothing (Customer does: see the test below).
+  await api('PATCH', `/contacts/${olivia.id}`, { status: 'interested' });
   let co = await api('GET', `/companies/${(await api('GET', `/contacts/${olivia.id}`)).company_id}`);
   assert.equal(co.stage, 'lead');
   assert.equal(co.account_manager_id, null);
@@ -130,4 +130,27 @@ test('manual conversion and assignment; active accounts get no email from Kokal'
   assert.equal((await api('GET', '/companies?stage=active')).total, 2);
   const hist = await api('GET', `/companies/${co.id}`);
   assert.deepEqual(hist.assignments.map((a) => [a.member_name, !!a.ended_at]), [['Maya Chen', true]]);
+});
+
+test('marking one person Customer makes their whole company the active account, colleagues included', async () => {
+  const co = Number(db.run("INSERT INTO companies (name, name_key, domain) VALUES ('Cole Hardwood', 'cole hardwood', 'colehardwood.test')").lastInsertRowid);
+  const brian = Number(db.run("INSERT INTO contacts (email, full_name, company_id) VALUES ('brian@colehardwood.test', 'Brian', ?)", co).lastInsertRowid);
+  const amy = Number(db.run("INSERT INTO contacts (email, full_name, company_id) VALUES ('amy@colehardwood.test', 'Amy', ?)", co).lastInsertRowid);
+  // A colleague added without the company (e.g. from an auto-reply) still belongs to it by their address.
+  const ops = Number(db.run("INSERT INTO contacts (email, full_name) VALUES ('ops@colehardwood.test', 'Ops')").lastInsertRowid);
+  const other = Number(db.run("INSERT INTO contacts (email, full_name) VALUES ('sam@elsewhere.test', 'Sam')").lastInsertRowid);
+  const q = queue.enqueue({ contactIds: [amy], subject: 'Hi', body: 'Hello', scheduledAt: db.sqlTime(new Date(Date.now() + 864e5)) });
+  assert.equal(q.queued, 1);
+
+  const r = await api('PATCH', `/contacts/${brian}`, { status: 'customer' });
+  assert.equal(r.status, 'customer');
+  assert.deepEqual(r.account, { company: 'Cole Hardwood', converted: true, cancelled: 1 });
+  assert.equal(db.get('SELECT stage FROM companies WHERE id = ?', co).stage, 'active');
+  assert.equal(db.get('SELECT company_id FROM contacts WHERE id = ?', ops).company_id, co);
+  assert.equal(db.get('SELECT company_id FROM contacts WHERE id = ?', other).company_id, null);
+  for (const id of [amy, ops]) {
+    const again = queue.enqueue({ contactIds: [id], subject: 'Hi', body: 'Hello' });
+    assert.equal(again.queued, 0);
+    assert.match(again.skipped[0].reason, /active account/);
+  }
 });
