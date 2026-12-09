@@ -1612,6 +1612,20 @@ function lockCard(l) {
     <form id="unlock" class="lock-row"><input type="password" name="password" placeholder="${ME.auth_required ? 'Your password' : 'No password needed here'}" autocomplete="current-password" ${ME.auth_required ? 'required' : ''}><button class="btn">Unlock</button></form></div></div>`;
 }
 
+// The stored DKIM keys can't be opened (APP_SECRET changed), or new ones are waiting for their DNS records.
+function keysCard(k) {
+  if (!k) return '';
+  const bad = k.unreadable?.domains?.length || 0;
+  const pw = k.unreadable?.accounts || [];
+  const recs = (k.waiting || []).map((r) => `<tr><td>TXT</td><td><code>${esc(r.name)}</code></td><td class="small"><code style="overflow-wrap:anywhere">${esc(r.value)}</code></td><td><button class="btn sm" data-action="copy" data-v="${esc(r.value)}">Copy</button></td></tr>`).join('');
+  return `${bad || pw.length ? `<div class="card lock-card locked"><div class="lock-row"><div><h2>The DKIM keys can't be opened</h2>
+    <p class="small muted">This server's APP_SECRET changed and no backup has the old one, so ${bad ? `${bad} sending domain${bad === 1 ? '' : 's'} can't sign emails` : 'stored passwords can\'t be read'}. Emails wait in the queue. Make new keys, then add their DKIM records to your DNS: emails go out once the records are live.${pw.length ? ` Passwords to type again afterwards: ${pw.map((a) => esc(a.from_email)).join(', ')}.` : ''}</p></div>
+    <button class="btn primary" id="renew-keys">Make new DKIM keys</button></div></div>` : ''}
+    ${recs ? `<div class="card"><h2>Add these DKIM records to your DNS</h2>
+    <p class="small muted">New keys are waiting for their records. Emails from these subdomains go out by themselves once each record is live (checked every 2 minutes). Leave the old DKIM records; they do no harm.</p>
+    <div class="table-wrap"><table><thead><tr><th>Type</th><th>Host</th><th>Value</th><th></th></tr></thead><tbody>${recs}</tbody></table></div></div>` : ''}`;
+}
+
 async function renderSetup() {
   if (ME.auth_required && !ME.is_admin) {
     view.innerHTML = `<div class="head"><h1>Email setup</h1></div><div class="notice">Only your company admins can open Email setup. Ask one of them if something about sending needs to change.</div>`;
@@ -1638,6 +1652,7 @@ async function renderSetup() {
   const allRecs = ov.subdomains.reduce((n, d) => n + d.records.length, 0) + (srv.served?.length || 0) + srv.records.filter((r) => r.type !== 'NS').length;
 
   view.innerHTML = `<div class="head"><div><h1>Email setup</h1><p class="muted">Your main domain in, every setting out. ${APP} is the mail server: no mailboxes, no provider to pick, no passwords.</p></div></div>
+    ${keysCard(ov.keys)}
     ${lockCard(ov.lock)}
     <div class="notice lock">${APP} has its own mail server. It sends from ${hasDomains ? ov.subdomains.length : 'a few'} sending subdomains, spread evenly so none gets overheated, and never from <b>${esc(ov.main_domain || 'your main domain')}</b>. Your existing email on ${esc(ov.main_domain || 'the main domain')} and its DNS records stay as they are. Every email has the same reply address, <b>${esc(srv.reply_to || 'replies@reply.your-domain')}</b>, so all replies and bounces come back to one inbox, here in ${APP}.</div>
 
@@ -1740,6 +1755,10 @@ async function renderSetup() {
       </tbody></table></div><p class="small">Replies go to <b>${esc(srv.reply_to)}</b>${srv.forward_effective ? `; the ones that need you are forwarded right away to <b>${esc(srv.forward_effective)}</b>, in the same email chain` : ''}.${ov.main_mailbox ? ` Manual replies from ${APP} go out from <b>${esc(ov.main_mailbox.email)}</b>.` : ''}</p></div>` : ''}`;
 
   if (ov.lock && !ov.lock.open) $$('#s1 :is(input,select,textarea,button), #s-main :is(input,select,textarea,button), #dns-mode input').forEach((el) => { el.disabled = true; });
+  $('#renew-keys')?.addEventListener('click', () => run(async () => {
+    if (!confirm('Make new DKIM keys for the sending domains whose keys can\'t be opened? You then add their new DNS records.')) return;
+    const r = await api('POST', '/setup/renew-keys'); toast(`New keys for ${r.renewed.length} domain${r.renewed.length === 1 ? '' : 's'}`); renderSetup();
+  }));
   $('#lock-now')?.addEventListener('click', () => run(async () => { await api('POST', '/setup/lock'); toast('Email setup locked'); renderSetup(); }));
   $('#unlock')?.addEventListener('submit', (e) => run(async () => {
     e.preventDefault();

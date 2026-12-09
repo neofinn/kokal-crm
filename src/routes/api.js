@@ -22,6 +22,7 @@ import { renderEmail } from '../mail/render.js';
 import { pollAccount, pollAll } from '../mail/inbox.js';
 import { applyLabel, markContactStatus, sweep, LABELS } from '../mail/lifecycle.js';
 import { isEmail } from '../util.js';
+import { unreadableKeys, renewUnreadableKeys, waitingKeys, checkWaitingKeys } from '../domains/renew.js';
 import { ROLES, STAGES, assignCompany, convertCompany, convertFromContact, setStage, releaseMember, teamOverview, handoverEmail } from '../team.js';
 
 export const api = express.Router();
@@ -668,7 +669,7 @@ api.post('/inbound/:id/reopen', (req, res) => {
 });
 
 // ---------------------------------------------------------------- one-step email setup
-const setupView = () => { const ov = setupOverview(); return { ...ov, lock: lockState(), dns_text: dnsText(ov), main_providers: Object.fromEntries(Object.entries(MAIL_HOSTS).map(([k, v]) => [k, v.label])) }; };
+const setupView = () => { const ov = setupOverview(); return { ...ov, lock: lockState(), keys: { unreadable: unreadableKeys(), waiting: waitingKeys() }, dns_text: dnsText(ov), main_providers: Object.fromEntries(Object.entries(MAIL_HOSTS).map(([k, v]) => [k, v.label])) }; };
 api.get('/setup', (req, res) => res.json(setupView()));
 api.post('/setup/domains', wrap(async (req, res) => {
   const b = req.body || {};
@@ -692,7 +693,14 @@ api.post('/setup/unlock', (req, res) => {
   try { unlock(req.user, req.body?.password); } catch (e) { return res.status(e.status || 400).json({ error: e.message }); }
   res.json(setupView());
 });
-api.post('/setup/check', wrap(async (req, res) => { await checkServer({ port25: req.body?.port25 !== false }); res.json(setupView()); }));
+// Stored DKIM keys can't be opened (APP_SECRET changed, no backup has the old one): make new ones.
+api.post('/setup/renew-keys', wrap(async (req, res) => {
+  const r = renewUnreadableKeys();
+  refreshDns();
+  await checkWaitingKeys();
+  res.json({ ...r, ...setupView() });
+}));
+api.post('/setup/check', wrap(async (req, res) => { await checkWaitingKeys(); await checkServer({ port25: req.body?.port25 !== false }); res.json(setupView()); }));
 api.post('/setup/test', wrap(async (req, res) => {
   try { res.json(await sendTest({ to: req.body?.to, accountId: req.body?.account_id ? int(req.body.account_id) : null })); }
   catch (e) { res.status(400).json({ error: e.response || e.message }); }

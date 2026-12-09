@@ -26,7 +26,7 @@ export function decrypt(stored) {
     throw Object.assign(new Error(KEY_ERROR), { code: 'KOKAL_KEY' });
   }
 }
-export const KEY_ERROR = 'Can\'t open the stored DKIM keys and passwords: this server\'s APP_SECRET changed. Update the CRM (Settings, Updates, Update now): it puts the old key back from a backup. Emails wait in the queue until then.';
+export const KEY_ERROR = 'Can\'t open the stored DKIM keys and passwords: this server\'s APP_SECRET changed. Update the CRM to put the old key back from a backup, or make new keys in Email setup. Emails wait in the queue until then.';
 
 export function sign(value) {
   const mac = crypto.createHmac('sha256', key).update(value).digest('base64url');
