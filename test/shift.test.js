@@ -165,3 +165,31 @@ test('each email is scheduled inside its company\'s office hours, in the company
     assert.ok(shift.zones.some((z) => z.tz === 'Asia/Tokyo' && typeof z.open === 'boolean' && z.next));
   } finally { server.close(); }
 });
+
+test('Send now: an email goes out outside sending hours too, at the usual pace', async () => {
+  // Sending hours on one day only, two days from now: closed today.
+  const day = String((new Date().getUTCDay() + 2) % 7);
+  db.setSettings({ shift_timezone: 'UTC', shift_by_recipient: '0', shift_first_day: day, shift_last_day: day });
+  const tpl = Number(db.run("INSERT INTO templates (name, subject, body) VALUES ('now','s','b')").lastInsertRowid);
+  const person = (email) => Number(db.run('INSERT INTO contacts (email) VALUES (?)', email).lastInsertRowid);
+  const waits = person('waits@later.test'), now = person('now@asap.test'), moved = person('moved@asap.test');
+  const m = (email) => db.get('SELECT * FROM messages WHERE to_email = ?', email);
+
+  assert.equal(queue.enqueue({ contactIds: [waits, moved], templateId: tpl, accountId: 'rotate' }).later, 2);
+  const r = queue.enqueue({ contactIds: [now], templateId: tpl, accountId: 'rotate', anyTime: true });
+  assert.deepEqual([r.queued, r.later], [1, 0], 'not held for sending hours');
+  assert.equal(m('now@asap.test').any_time, 1);
+  assert.ok(new Date(`${m('now@asap.test').scheduled_at.replace(' ', 'T')}Z`) <= new Date());
+
+  // An email already waiting: Send now moves it up.
+  assert.equal(queue.sendNow({ messageId: m('moved@asap.test').id }), 1);
+  assert.equal(m('moved@asap.test').any_time, 1);
+  assert.equal(queue.sendNow({ messageId: m('moved@asap.test').id + 1000 }), 0);
+
+  // The worker tries the Send now emails (here the test mail server isn't there, so they're retried)
+  // and leaves the other one waiting for sending hours.
+  await queue.processQueue({ maxPerTick: 10 });
+  assert.equal(m('waits@later.test').attempts, 0);
+  assert.ok(new Date(`${m('waits@later.test').scheduled_at.replace(' ', 'T')}Z`) > new Date());
+  assert.ok(m('now@asap.test').attempts + m('moved@asap.test').attempts >= 1, 'a Send now email was tried');
+});

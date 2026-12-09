@@ -110,10 +110,32 @@ say "Starting…"
 cd "$HERE"
 docker compose up -d --build
 for _ in $(seq 1 60); do
-  if docker compose exec -T kokal wget -qO- http://127.0.0.1:3000/api/brand >/dev/null 2>&1; then READY=1; break; fi
+  if docker compose exec -T kokal wget -qO- http://127.0.0.1:3000/api/brand </dev/null >/dev/null 2>&1; then READY=1; break; fi
   sleep 2
 done
 [ "${READY:-}" = 1 ] && ok "The CRM is running" || warn "It is still starting. Check: cd $HERE && docker compose logs kokal"
+
+# ---- 8b. APP_SECRET must open the passwords and DKIM keys stored in the data. If deploy/.env was lost
+# and made again, its new APP_SECRET can't: put back the one from the newest backup that can.
+if [ "${READY:-}" = 1 ]; then
+  RC=0; docker compose exec -T kokal node src/check-secret.js </dev/null >/dev/null 2>&1 || RC=$?
+  if [ "$RC" = 3 ]; then
+    FIXED=""
+    for f in $(ls -1t /var/backups/kokal/kokal-*/env 2>/dev/null); do
+      S="$(grep -E '^APP_SECRET=' "$f" | head -1 | cut -d= -f2-)"
+      [[ "$S" =~ ^[A-Za-z0-9]+$ ]] || continue
+      if docker compose exec -T -e APP_SECRET="$S" kokal node src/check-secret.js </dev/null >/dev/null 2>&1; then
+        sed -i "s#^APP_SECRET=.*#APP_SECRET=$S#" "$ENV"; FIXED="$f"; break
+      fi
+    done
+    if [ -n "$FIXED" ]; then
+      docker compose up -d >/dev/null 2>&1
+      ok "Put back APP_SECRET from the backup in $(dirname "$FIXED"): stored passwords and DKIM keys open again"
+    else
+      warn "APP_SECRET in deploy/.env doesn't open the stored passwords and DKIM keys, and no backup has one that does."
+    fi
+  fi
+fi
 
 # ---- 9. Nightly backup at 02:30 (keeps 14 days in /var/backups/kokal)
 printf '#!/bin/sh\nKOKAL_DIR="%s" exec bash "%s/backup.sh" "$@"\n' "$HERE" "$HERE" > /usr/local/bin/kokal-backup

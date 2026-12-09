@@ -18,8 +18,15 @@ export function decrypt(stored) {
   if (v !== 'v1') return '';
   const d = crypto.createDecipheriv('aes-256-gcm', key, Buffer.from(iv, 'base64'));
   d.setAuthTag(Buffer.from(tag, 'base64'));
-  return Buffer.concat([d.update(Buffer.from(data, 'base64')), d.final()]).toString('utf8');
+  try {
+    return Buffer.concat([d.update(Buffer.from(data, 'base64')), d.final()]).toString('utf8');
+  } catch {
+    // The value was stored with another APP_SECRET: deploy/.env was replaced. The installer puts the
+    // old one back from a backup (src/check-secret.js).
+    throw Object.assign(new Error(KEY_ERROR), { code: 'KOKAL_KEY' });
+  }
 }
+export const KEY_ERROR = 'Can\'t open the stored DKIM keys and passwords: this server\'s APP_SECRET changed. Update the CRM (Settings, Updates, Update now): it puts the old key back from a backup. Emails wait in the queue until then.';
 
 export function sign(value) {
   const mac = crypto.createHmac('sha256', key).update(value).digest('base64url');

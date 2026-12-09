@@ -555,6 +555,7 @@ async function openSendModal(target, count, label) {
         <label>Send from<select name="account_id">${accs.length > 1 ? `<option value="rotate">All ${accs.length} sending subdomains, spread evenly (recommended)</option>` : ''}${accs.map((a) => `<option value="${a.id}">Only ${esc(a.from_email)}${a.paused ? ' (paused)' : ''}</option>`).join('')}</select></label>
       </div>
       <label>Campaign name (optional)<input name="campaign_name" placeholder="e.g. Q1 outreach — logistics"></label>
+      <label class="check"><input type="checkbox" name="any_time"> Send now, outside sending hours too <span class="muted small">(still at a safe pace, within each subdomain's daily warm-up limit)</span></label>
       <label class="check"><input type="checkbox" name="schedule"> Schedule for later</label>
       <label class="hidden" id="sched-at">Send at<input type="datetime-local" name="scheduled_at"></label>
       <div><h3>Preview</h3><div class="preview" id="send-preview">…</div></div>
@@ -590,6 +591,7 @@ async function openSendModal(target, count, label) {
       const r = await api('POST', '/send', {
         ...target, template_id: Number(sel.value), account_id: $('[name=account_id]', box).value === 'rotate' ? 'rotate' : Number($('[name=account_id]', box).value),
         campaign_name: $('[name=campaign_name]', box).value || undefined, scheduled_at: sched ? new Date(sched).toISOString() : undefined,
+        any_time: $('[name=any_time]', box).checked || undefined,
       });
       closeModal();
       const managedSkips = r.skipped.filter((x) => /^active account/.test(x.reason)).length;
@@ -801,7 +803,7 @@ async function renderContact(id) {
     ...c.messages.map((m) => ({ at: m.sent_at || m.scheduled_at, html: `${badge(m.label)} <b>${esc(m.subject || m.template_name || '(queued)')}</b>
       <div class="small muted">${esc(LABEL_TEXT[m.kind] || m.kind)} to ${esc(m.to_email)} · ${m.status === 'queued' ? `scheduled ${fmtDate(m.scheduled_at)}` : m.status}
       ${m.open_count ? ` · opened ${m.open_count}×` : ''}${m.click_count ? ` · ${m.click_count} click(s)` : ''}${m.error ? ` · <span class="err">${esc(m.error)}</span>` : ''}</div>
-      <button class="link small" data-action="view-message" data-id="${m.id}">View email</button>` })),
+      <button class="link small" data-action="view-message" data-id="${m.id}">View email</button>${m.status === 'queued' && !m.any_time ? ` · <button class="link small" data-action="send-now" data-id="${m.id}">Send now</button>` : ''}` })),
     ...c.inbound.map((i) => ({ at: i.received_at, html: `${badge(i.classification)} ${i.sentiment ? badge(i.sentiment) : ''} <b>${esc(i.subject || '')}</b>
       <div class="snippet small">${esc(i.snippet || '')}</div>
       ${i.return_date ? `<div class="small">Back on <b>${esc(i.return_date)}</b></div>` : ''}
@@ -868,6 +870,10 @@ function editContact(c) {
   });
 }
 
+actions['send-now'] = (el) => run(async () => {
+  await api('POST', `/messages/${el.dataset.id}/send-now`);
+  toast('Sending now, at a safe pace'); route();
+});
 actions['view-message'] = (el) => run(async () => {
   const m = await GET(`/messages/${el.dataset.id}`);
   modal(`<h2>${esc(m.subject || '(not sent yet)')}</h2>
@@ -1165,7 +1171,7 @@ const FIELD_LABELS = {
   'contact.mobile': 'Mobile', 'contact.linkedin': 'LinkedIn (person)', 'contact.twitter': 'Twitter / X', 'contact.city': 'City',
   'contact.state': 'State / region', 'contact.country': 'Country', 'contact.location': 'Location', 'contact.notes': 'Notes',
   'company.name': 'Company name', 'company.website': 'Company website / domain', 'company.industry': 'Industry', 'company.size': 'Company size',
-  'company.linkedin': 'Company LinkedIn', 'company.phone': 'Company phone', 'company.location': 'Company address', 'company.description': 'Company description',
+  'company.linkedin': 'Company LinkedIn', 'company.phone': 'Company phone', 'company.location': 'Company address', 'company.city': 'Company city', 'company.state': 'Company state / region', 'company.country': 'Company country', 'company.street': 'Company street', 'company.postcode': 'Company postcode', 'company.description': 'Company description',
 };
 
 const importSteps = (on) => `<div class="stepper card">${['Upload the file', 'Check the columns', 'Save and send'].map((t, i) =>
@@ -1367,7 +1373,7 @@ async function renderCampaign(id, query) {
   const tabs = ['', 'queued', 'sent', 'opened', 'clicked', 'replied', 'auto_reply', 'left_company', 'opened_no_reply', 'ignored', 'bounced', 'blocked', 'unsubscribed', 'failed'];
   view.innerHTML = `<div class="head"><a href="#/campaigns"><svg><use href="#i-back"/></svg>Campaigns</a></div>
     <div class="head"><h1>${esc(c.name)}</h1><div class="spacer"></div>
-      ${c.queued ? `<button class="btn danger" id="cancel">Cancel ${c.queued} queued</button>` : ''}<button class="btn" id="refresh">Refresh</button></div>
+      ${c.queued ? `<button class="btn primary" id="send-now">Send ${c.queued} now</button><button class="btn danger" id="cancel">Cancel ${c.queued} queued</button>` : ''}<button class="btn" id="refresh">Refresh</button></div>
     <div class="tiles">
       <div class="tile"><div class="l">Sent</div><div class="v">${c.sent || 0}/${c.total}</div></div>
       <div class="tile"><div class="l">Opened</div><div class="v">${pct(c.sent ? c.opened / c.sent : 0)}</div></div>
@@ -1382,6 +1388,11 @@ async function renderCampaign(id, query) {
       <td class="nowrap">${m.sent_at ? fmtDate(m.sent_at) : `<span class="muted">${m.status === 'queued' ? `scheduled ${fmtDate(m.scheduled_at)}` : esc(m.status)}</span>`}</td>
       <td>${m.open_count || ''}</td><td>${m.click_count || ''}</td><td><button class="link small" data-action="view-message" data-id="${m.id}">View</button></td></tr>`).join('')}</tbody></table>` : '<div class="empty">Nothing here.</div>'}</div>`;
   $('#refresh').addEventListener('click', route);
+  $('#send-now')?.addEventListener('click', () => run(async () => {
+    if (!confirm(`Send the ${c.queued} queued emails now, without waiting for sending hours? They still go out at a safe pace, within each subdomain's daily warm-up limit.`)) return;
+    const r = await api('POST', `/campaigns/${id}/send-now`);
+    toast(`Sending ${r.sending} now`); route();
+  }));
   $('#cancel')?.addEventListener('click', () => run(async () => { if (!confirm('Cancel all emails that have not been sent yet?')) return; const r = await api('POST', `/campaigns/${id}/cancel`); toast(`Cancelled ${r.cancelled}`); route(); }));
   if (c.queued) { clearTimeout(renderCampaign.t); renderCampaign.t = setTimeout(() => { if (location.hash.startsWith(`#/campaign/${id}`)) route(); }, 8000); }
 }

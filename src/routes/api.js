@@ -10,7 +10,7 @@ import { parseSpreadsheet } from '../import/parse.js';
 import { detectMapping, FIELDS } from '../import/columns.js';
 import { importRows, upsertContact, mapRow, summarizeImport } from '../import/importer.js';
 import nodemailer from 'nodemailer';
-import { enqueue, processQueue, resetPacing, estimate, outreachAccounts, isMainAccount, mainAccount, currentShift, officeZone, companyTimeZone } from '../mail/queue.js';
+import { enqueue, sendNow, processQueue, resetPacing, estimate, outreachAccounts, isMainAccount, mainAccount, currentShift, officeZone, companyTimeZone } from '../mail/queue.js';
 import { isTimeZone } from '../timezones.js';
 import { emailGuard, lockState, lock, unlock } from '../email-lock.js';
 import { overview as setupOverview, setupDomain, connectMainMailbox, checkServer, sendTest, dnsText, MAIL_HOSTS } from '../setup.js';
@@ -153,7 +153,7 @@ api.get('/contacts/:id', (req, res) => {
     company: c.company_id ? get(`SELECT co.*, m.name manager_name, m.email manager_email FROM companies co
       LEFT JOIN team_members m ON m.id = co.account_manager_id WHERE co.id = ?`, c.company_id) : null,
     messages: all(`SELECT m.id, m.subject, m.status, m.label, m.kind, m.to_email, m.scheduled_at, m.sent_at, m.first_opened_at, m.open_count,
-                   m.click_count, m.replied_at, m.error, t.name template_name FROM messages m LEFT JOIN templates t ON t.id = m.template_id
+                   m.click_count, m.replied_at, m.error, m.any_time, t.name template_name FROM messages m LEFT JOIN templates t ON t.id = m.template_id
                    WHERE m.contact_id = ? ORDER BY m.id DESC`, c.id),
     events: all('SELECT * FROM events WHERE contact_id = ? ORDER BY id DESC LIMIT 100', c.id),
     inbound: all('SELECT * FROM inbound WHERE contact_id = ? ORDER BY id DESC', c.id),
@@ -553,7 +553,7 @@ api.post('/send', wrap(async (req, res) => {
   try {
     const r = enqueue({
       contactIds: ids, templateId: int(b.template_id), accountId: b.account_id === 'rotate' ? 'rotate' : int(b.account_id), campaignName: b.campaign_name,
-      listId: int(b.filter?.list_id), allowRepeat: !!b.allow_repeat,
+      listId: int(b.filter?.list_id), allowRepeat: !!b.allow_repeat, anyTime: !!b.any_time,
       scheduledAt: b.scheduled_at ? new Date(b.scheduled_at).toISOString().replace('T', ' ').slice(0, 19) : null,
     });
     processQueue().catch(() => {});
@@ -592,6 +592,17 @@ api.get('/campaigns/:id/messages', (req, res) => {
       m.click_count, m.replied_at, m.error, c.id contact_id, c.full_name, co.name company_name
     FROM messages m LEFT JOIN contacts c ON c.id = m.contact_id LEFT JOIN companies co ON co.id = c.company_id
     WHERE ${where.join(' AND ')} ORDER BY m.id`, ...params));
+});
+api.post('/campaigns/:id/send-now', (req, res) => {
+  const n = sendNow({ campaignId: int(req.params.id) });
+  processQueue().catch(() => {});
+  res.json({ sending: n });
+});
+api.post('/messages/:id/send-now', (req, res) => {
+  const n = sendNow({ messageId: int(req.params.id) });
+  if (!n) return res.status(400).json({ error: 'This email is not waiting to be sent' });
+  processQueue().catch(() => {});
+  res.json({ sending: n });
 });
 api.post('/campaigns/:id/cancel', (req, res) => {
   const n = run("UPDATE messages SET status='cancelled', label='cancelled', error='Cancelled by user' WHERE campaign_id = ? AND status = 'queued'", int(req.params.id)).changes;

@@ -17,10 +17,10 @@ const ALIASES = {
   'contact.mobile': ['mobile', 'mobilephone', 'cell', 'cellphone', 'mobilenumber', 'mobileno', 'whatsapp', 'personalphone'],
   'contact.linkedin': ['linkedin', 'linkedinurl', 'personlinkedinurl', 'linkedinprofile', 'linkedinprofileurl', 'profileurl', 'li'],
   'contact.twitter': ['twitter', 'twitterurl', 'twitterhandle', 'x'],
-  'contact.city': ['city', 'personcity', 'contactcity'],
-  'contact.state': ['state', 'region', 'province', 'personstate', 'contactstate'],
-  'contact.country': ['country', 'personcountry', 'contactcountry'],
-  'contact.location': ['location', 'personlocation', 'address', 'contactaddress', 'geo'],
+  'contact.city': ['city', 'personcity', 'contactcity', 'town', 'mailingcity'],
+  'contact.state': ['state', 'region', 'province', 'personstate', 'contactstate', 'county', 'stateregion', 'stateprovince', 'mailingstate'],
+  'contact.country': ['country', 'personcountry', 'contactcountry', 'countryregion', 'nation', 'mailingcountry'],
+  'contact.location': ['location', 'personlocation', 'address', 'contactaddress', 'geo', 'contactlocation', 'personaddress', 'fulladdress'],
   'contact.notes': ['notes', 'note', 'comments', 'comment', 'remarks'],
 
   'company.name': ['company', 'companyname', 'organization', 'organisation', 'org', 'account', 'accountname',
@@ -32,7 +32,13 @@ const ALIASES = {
     'noofemployees', 'staff', 'employeesize'],
   'company.linkedin': ['companylinkedin', 'companylinkedinurl', 'organizationlinkedin'],
   'company.phone': ['companyphone', 'corporatephone', 'hqphone', 'mainphone', 'switchboard'],
-  'company.location': ['companyaddress', 'companylocation', 'hqlocation', 'headquarters', 'companycity', 'hq'],
+  'company.location': ['companyaddress', 'companylocation', 'hqlocation', 'headquarters', 'hq', 'companyfulladdress', 'accountaddress'],
+  // Parts of a company's address in their own columns: put together into its location.
+  'company.city': ['companycity', 'hqcity', 'accountcity', 'organizationcity'],
+  'company.state': ['companystate', 'hqstate', 'companyregion', 'companyprovince', 'accountstate', 'organizationstate', 'companystateregion'],
+  'company.country': ['companycountry', 'hqcountry', 'accountcountry', 'organizationcountry', 'companycountryregion'],
+  'company.street': ['companystreet', 'companystreetaddress', 'companyaddress1', 'hqstreet', 'companyaddressline1'],
+  'company.postcode': ['companypostalcode', 'companyzip', 'companyzipcode', 'companypostcode', 'hqzip', 'hqpostalcode'],
   'company.description': ['companydescription', 'seodescription', 'about', 'description', 'shortdescription'],
 };
 

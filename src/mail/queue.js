@@ -107,7 +107,7 @@ function mailboxLoad(pool) {
  */
 export function enqueue({
   contactIds, templateId, accountId = null, campaignName = null, listId = null, kind = 'initial',
-  parentId = null, scheduledAt = null, allowRepeat = false, subject = null, body = null,
+  parentId = null, scheduledAt = null, allowRepeat = false, subject = null, body = null, anyTime = false,
 }) {
   const template = templateId ? get('SELECT * FROM templates WHERE id = ?', templateId) : null;
   if (!template && !(subject && body)) throw new Error('Choose an email template');
@@ -167,10 +167,11 @@ export function enqueue({
       }
       // Inside the recipient's sending hours, in their own time zone.
       const tz = recipientTimeZone(contact, shift);
-      const when = scheduleInShift(shift, tz, notBefore);
-      run(`INSERT INTO messages (token, campaign_id, contact_id, account_id, template_id, parent_id, kind, to_email, subject, body, scheduled_at, recipient_tz)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      token(), campaignId, id, pick(contact.email).id, template?.id ?? null, parentId, kind, contact.email, subject, body, sqlTime(when), tz);
+      // Send now: as soon as the pace and warm-up limits allow, sending hours or not.
+      const when = anyTime ? notBefore : scheduleInShift(shift, tz, notBefore);
+      run(`INSERT INTO messages (token, campaign_id, contact_id, account_id, template_id, parent_id, kind, to_email, subject, body, scheduled_at, recipient_tz, any_time)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      token(), campaignId, id, pick(contact.email).id, template?.id ?? null, parentId, kind, contact.email, subject, body, sqlTime(when), tz, anyTime ? 1 : 0);
       if (when > notBefore) result.later++;
       if (contact.status === 'new') run("UPDATE contacts SET status='queued' WHERE id = ?", id);
       result.queued++;
@@ -258,7 +259,7 @@ export async function processQueue({ maxPerTick = 50 } = {}) {
         for (const c of candidates) {
           // Sending hours: an email whose recipient is outside their office hours waits for the next opening.
           const tz = !shift.byRecipient ? shift.tz : c.recipient_tz || recipientTz(c);
-          if (!inShift(shift, tz)) {
+          if (!c.any_time && !inShift(shift, tz)) {
             run('UPDATE messages SET scheduled_at = ? WHERE id = ?', sqlTime(scheduleInShift(shift, tz)), c.id);
             continue;
           }
@@ -280,6 +281,15 @@ export async function processQueue({ maxPerTick = 50 } = {}) {
     running.delete(ws);
   }
   return sent;
+}
+
+/**
+ * Send now: these queued emails go out as soon as the pace and each subdomain's warm-up limit allow,
+ * without waiting for sending hours. where: { campaignId } or { messageId }. Returns how many.
+ */
+export function sendNow({ campaignId = null, messageId = null } = {}) {
+  const [cond, arg] = messageId ? ['id = ?', messageId] : ['campaign_id = ?', campaignId];
+  return run(`UPDATE messages SET any_time = 1, scheduled_at = datetime('now') WHERE status = 'queued' AND ${cond}`, arg).changes;
 }
 
 /** Rough "when will this finish" for the send dialog. */
