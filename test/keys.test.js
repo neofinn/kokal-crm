@@ -75,3 +75,43 @@ test('the one-line update reads all of get.sh before running it, and keeps .env 
   assert.match(install, /check-secret\.js/);
   assert.match(install, /\/var\/backups\/kokal\/kokal-\*\/env/);
 });
+
+test('no backup has the old key: new DKIM keys with a new selector, and emails wait until DNS has the record', async () => {
+  const renew = await import('../src/domains/renew.js');
+  const acc = db.get("SELECT * FROM mail_accounts WHERE role = 'outreach'");
+  const dom = db.get('SELECT * FROM sending_domains WHERE domain = ?', acc.from_email.split('@')[1]);
+  db.run('UPDATE sending_domains SET dkim_private = ? WHERE id = ?', encryptedWith('b'.repeat(64), 'lost'), dom.id);
+  assert.ok(renew.unreadableKeys().domains.some((d) => d.id === dom.id));
+
+  const r = renew.renewUnreadableKeys(new Date('2026-12-09T01:00:00Z'));
+  const row = db.get('SELECT * FROM sending_domains WHERE id = ?', dom.id);
+  assert.equal(row.dkim_selector, 'kokal20261209');
+  assert.notEqual(row.dkim_public, dom.dkim_public);
+  assert.equal(row.dkim_waiting, 1);
+  assert.deepEqual(renew.unreadableKeys().domains, [], 'the new key opens');
+  assert.ok(r.renewed.some((x) => x.name === `kokal20261209._domainkey.${dom.domain}` && x.value.endsWith(row.dkim_public)));
+  assert.equal(renew.newSelector('kokal20261209', new Date('2026-12-09T05:00:00Z')), 'kokal20261209b', 'a second renewal the same day gets another selector');
+
+  // Not in DNS yet: the email waits, without using up its tries.
+  const id = Number(db.run("INSERT INTO messages (token, account_id, to_email, subject, body) VALUES ('t3', ?, 'buyer2@example.org', 'Hi', 'Hello')", acc.id).lastInsertRowid);
+  assert.equal(await sender.sendQueued(db.get('SELECT * FROM messages WHERE id = ?', id)), 'retry');
+  assert.match(db.get('SELECT error FROM messages WHERE id = ?', id).error, /Waiting for the new DKIM record/);
+  assert.equal(sender.requeueKeyFailures(), 0);
+  assert.deepEqual(await renew.checkWaitingKeys(async () => [['v=DKIM1; k=rsa; p=OLD']]), []);
+  assert.equal(renew.waitingKeys().length >= 1, true);
+
+  // The record is live (long TXT values come in parts): emails go again.
+  const ready = await renew.checkWaitingKeys(async (n) => { assert.equal(n, `kokal20261209._domainkey.${dom.domain}`); return [[`v=DKIM1; k=rsa; p=${row.dkim_public.slice(0, 200)}`, row.dkim_public.slice(200)]]; });
+  assert.deepEqual(ready, [dom.domain]);
+  assert.equal(db.get('SELECT dkim_waiting FROM sending_domains WHERE id = ?', dom.id).dkim_waiting, 0);
+  assert.ok(sender.requeueKeyFailures() >= 1);
+  assert.equal(db.get('SELECT error FROM messages WHERE id = ?', id).error, null);
+});
+
+test('a mailbox password that can\'t be opened is cleared, to be typed again', async () => {
+  const renew = await import('../src/domains/renew.js');
+  const id = Number(db.run("INSERT INTO mail_accounts (name, from_email, smtp_host, smtp_user, smtp_pass) VALUES ('Old', 'me@acmefreight.com', 'smtp.example.com', 'me', ?)", encryptedWith('b'.repeat(64), 'pw')).lastInsertRowid);
+  assert.deepEqual(renew.unreadableKeys().accounts.map((a) => a.id), [id]);
+  renew.renewUnreadableKeys();
+  assert.equal(db.get('SELECT smtp_pass FROM mail_accounts WHERE id = ?', id).smtp_pass, null);
+});

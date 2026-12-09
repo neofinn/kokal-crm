@@ -14,6 +14,7 @@ const transports = new Map();
 function dkimFor(account) {
   const domain = String(account.from_email).split('@')[1]?.toLowerCase();
   const d = domain && get("SELECT * FROM sending_domains WHERE domain = ? AND mail_provider IN ('custom', 'kokal') AND dkim_private IS NOT NULL", domain);
+  if (d?.dkim_waiting) throw Object.assign(new Error(`Waiting for the new DKIM record of ${d.domain} in DNS. Emails go out once it is there.`), { code: 'KOKAL_KEY' });
   return d ? { domainName: d.domain, keySelector: d.dkim_selector, privateKey: decrypt(d.dkim_private) } : undefined;
 }
 
@@ -194,10 +195,11 @@ function fail(msg, error, permanent) {
  * with their tries reset. Returns how many.
  */
 export function requeueKeyFailures() {
-  const stuck = all("SELECT id FROM messages WHERE status IN ('failed', 'queued') AND (error LIKE 'Unsupported state or unable to authenticate data%' OR error LIKE 'Can''t open the stored DKIM keys%')");
+  const stuck = all("SELECT id FROM messages WHERE status IN ('failed', 'queued') AND (error LIKE 'Unsupported state or unable to authenticate data%' OR error LIKE 'Can''t open the stored DKIM keys%' OR error LIKE 'Waiting for the new DKIM record%')");
   if (!stuck.length) return 0;
   const d = get("SELECT dkim_private FROM sending_domains WHERE dkim_private IS NOT NULL LIMIT 1");
   try { if (d) decrypt(d.dkim_private); } catch { return 0; }
+  if (get('SELECT 1 FROM sending_domains WHERE dkim_waiting = 1')) return 0;
   for (const { id } of stuck) run("UPDATE messages SET status='queued', label='queued', attempts=0, error=NULL, scheduled_at=datetime('now') WHERE id = ?", id);
   return stuck.length;
 }

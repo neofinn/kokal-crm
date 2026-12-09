@@ -5,9 +5,10 @@ import { config } from '../config.js';
 import { sign, unsign } from '../crypto.js';
 import { inWorkspace } from '../db.js';
 import { updateStatus, requestUpdate, setAutoUpdate } from '../updates.js';
+import { waitingKeys } from '../domains/renew.js';
 import {
   signup, verifyEmail, install, needsInstall, getBrand, setBrand, login, sessionUser, requestReset, resetPassword, changePassword,
-  listUsers, manageUser, listWorkspaces, setWorkspaceStatus, isPlatformAdmin, publicUser, workspaceById, userById,
+  listUsers, manageUser, listWorkspaces, setWorkspaceStatus, isPlatformAdmin, publicUser, workspaceById, userById, eachWorkspace,
 } from '../platform.js';
 
 const COOKIE = 'kokal_session';
@@ -47,6 +48,13 @@ export const authPublic = express.Router();
 authPublic.use('/api', placeRoutes(express.Router()));
 authPublic.use(express.json({ limit: '1mb' }));   // logos are sent as data URLs
 authPublic.get('/api/brand', (req, res) => res.json(config.noAuth ? { name: 'Kokal CRM', color: '#1240e0', logo: '' } : getBrand()));
+// New DKIM records that aren't in DNS yet. Public keys only (they are public in DNS anyway), so whoever
+// manages the DNS zone, or a script with the DNS host's API, can add them without signing in.
+authPublic.get('/api/dkim-waiting', wrap(async (req, res) => {
+  const out = [];
+  await eachWorkspace(() => { out.push(...waitingKeys()); });
+  res.json(out);
+}));
 authPublic.get('/api/me', (req, res) => {
   if (config.noAuth) return res.json({ authenticated: true, auth_required: false, public_url: config.publicUrl });
   const s = readSession(req);

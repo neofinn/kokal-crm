@@ -208,6 +208,7 @@ CREATE TABLE IF NOT EXISTS sending_domains (
 );
 `);
 addColumn('sending_domains', 'ms_tenant', 'TEXT');
+addColumn('sending_domains', 'dkim_waiting', 'INTEGER NOT NULL DEFAULT 0');   // new key, not in DNS yet
 
 // Team: account managers own converted (active) accounts.
 db.exec(`
