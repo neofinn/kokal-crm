@@ -1402,7 +1402,7 @@ const HOW_TEXT = { kokal: `Answered from ${APP}`, outlook: 'Answered in Outlook'
 const INBOX_WHY = {
   out_of_office: (i) => i.return_date ? `Back on ${i.return_date}. ${APP} follows up after that, in the same thread.` : 'An out-of-office reply. Nothing for you to do.',
   auto_reply: () => 'An automatic reply. Nothing for you to do.',
-  left_company: (i) => { const alts = JSON.parse(i.alternate_emails || '[]'); return alts.length ? `Left the company. ${APP} added ${alts.map((x) => x.email).join(', ')}.` : 'Left the company. They will not be emailed again.'; },
+  left_company: () => 'Left the company, or this address is no longer read. It will not be emailed again.',
   unsubscribe: () => 'Asked not to be emailed. They will not be emailed again.',
   bounce: () => 'The address does not work. It will not be emailed again.',
   blocked: () => 'Their server refused the email. That address is paused.',
@@ -1476,7 +1476,8 @@ async function loadInboxPane(id, qs) {
     <div><h2 class="pane-subject">${esc(i.subject || '(no subject)')}</h2>
       <span class="muted small">${esc(i.contact_name || i.from_name || '')}${i.contact_name || i.from_name ? ' · ' : ''}${esc(i.from_email)} · ${fmtDate(i.received_at || i.created_at)}</span></div>
     <div class="pane-body">${esc(i.body || i.snippet || '')}</div>
-    ${i.sent ? `<details class="pane-sent"><summary>Your email, sent ${fmtDate(i.sent.sent_at)}${i.via_email ? ` from ${esc(i.via_email)}` : ''}</summary><div class="mail-body small">${esc(htmlText(i.sent.body || ''))}</div></details>` : ''}
+    ${i.actions ? `<div class="notice small"><b>What ${APP} did:</b> ${esc(i.actions.replace(/^./, (x) => x.toUpperCase()))}.</div>` : ''}
+    ${i.sent ? `<details class="pane-sent"><summary>Your email to ${esc(i.sent.to_email)}, sent ${fmtDate(i.sent.sent_at)}</summary><div class="mail-body small">${esc(htmlText(i.sent.body || ''))}</div></details>` : ''}
     ${i.replies.map((r) => `<div class="thread you"><div class="small muted">${fmtDate(r.sent_at)} · you, from ${esc(r.from_email || '')}</div><div class="mail-body">${esc(r.body)}</div></div>`).join('')}
     ${open ? `<div class="pane-actions">
         <a class="btn primary" id="p-outlook" href="#">Answer in Outlook</a>
@@ -1489,7 +1490,7 @@ async function loadInboxPane(id, qs) {
       : i.handled_at ? '<div class="pane-actions"><button class="btn" data-action="reply-reopen" data-id="' + i.id + '">Move back to Needs reply</button></div>' : ''}
     <div class="pane-info">
       <div><span>Company</span><b>${i.company_id ? `<a href="#/company/${i.company_id}">${esc(i.company_name)}</a>` : '–'}</b></div>
-      <div><span>Contact</span><b>${i.contact_id ? `<a href="#/contact/${i.contact_id}">${esc(LABEL_TEXT[i.contact_status] || i.contact_status || 'Open')}</a>` : '–'}</b></div>
+      <div><span>Contact</span><b>${i.contact_id ? `<a href="#/contact/${i.contact_id}">${esc(i.contact_name || i.contact_email || 'Open')}</a>${i.contact_status ? ` <span class="muted small">· ${esc(LABEL_TEXT[i.contact_status] || i.contact_status)}</span>` : ''}` : '–'}</b></div>
       <div><span>Campaign</span><b>${esc(i.campaign_name || '–')}</b></div>
       ${i.forwarded_at ? `<div><span>Forwarded</span><b title="In the same email chain">${esc(i.forwarded_to)}, ${fmtDate(i.forwarded_at)}</b></div>`
         : i.forward_tries ? `<div><span>Forwarded</span><b>Not yet: trying again</b></div>` : ''}

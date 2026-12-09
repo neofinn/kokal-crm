@@ -202,4 +202,19 @@ test('import → group by company → one-click send → tracking → auto-reply
   for (const s of stats.senders) assert.ok(s.from_email && typeof s.allowance === 'number' && typeof s.sent_today === 'number');
   assert.ok(stats.campaigns.length >= 1 && 'sent' in stats.campaigns[0] && 'replied' in stats.campaigns[0]);
   assert.equal(typeof stats.handled_auto, 'number');
+
+  // --- an auto-reply filed as "nothing to do" that says the address is dead is filed again: stop, and email the address it gives
+  const dead = Number(db.run(`INSERT INTO inbound (account_id, message_id, contact_id, from_email, subject, classification, snippet, alternate_emails, received_at)
+    VALUES (?, ?, ?, 'john@acme.com', 'New email address Re: hi', 'auto_reply', ?, ?, datetime('now'))`, acc.id, jm.id, john.id,
+  'This email address will no longer be responded to. Please contact Acme at 555-0100 or email info@acme.com for more information.',
+  JSON.stringify([{ email: 'info@acme.com', name: '', score: 2 }])).lastInsertRowid);
+  assert.equal(inbox.refileDeadAddresses(), 1);
+  const refiled = db.get('SELECT * FROM inbound WHERE id = ?', dead);
+  assert.equal(refiled.classification, 'left_company');
+  assert.match(refiled.actions, /stopped emailing john@acme\.com; queued email to alternate info@acme\.com/);
+  assert.equal(db.get("SELECT status FROM contacts WHERE email = 'john@acme.com'").status, 'left_company');
+  const info = db.get("SELECT * FROM contacts WHERE email = 'info@acme.com'");
+  assert.equal(info.company_id, acme.id);
+  assert.ok(db.get("SELECT 1 FROM messages WHERE contact_id = ? AND kind = 'referral' AND status = 'queued'", info.id));
+  assert.equal(inbox.refileDeadAddresses(), 0, 'only once');
 });

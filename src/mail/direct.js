@@ -79,11 +79,20 @@ export function createDirectTransport({ heloName, dkim } = {}) {
       throw Object.assign(new Error(`Could not reach the mail server for ${domain} (${lastErr?.code || lastErr?.message}). If this happens for every domain, outgoing port 25 is blocked on the server.`),
         { code: lastErr?.code, temporary: true });
     },
-    /** Can this server talk SMTP to the outside world? Connects to a big provider's MX on port 25. */
-    async verify() {
-      const [mx] = await mxHosts('gmail.com');
-      const t = nodemailer.createTransport({ host: mx.host, port: mx.port, secure: false, name: heloName || undefined, connectionTimeout: 10000, greetingTimeout: 10000, tls: { rejectUnauthorized: false } });
-      try { await t.verify(); return true; } finally { t.close(); }
+    /**
+     * Can this server talk SMTP to the outside world? Tries the mail servers of a few big providers on
+     * port 25: one slow answer isn't a block, so it fails only when none of them answers.
+     */
+    async verify(domains = ['gmail.com', 'outlook.com', 'yahoo.com']) {
+      let lastErr;
+      for (const d of domains) {
+        try {
+          const [mx] = await mxHosts(d);
+          const t = nodemailer.createTransport({ host: mx.host, port: mx.port, secure: false, name: heloName || undefined, connectionTimeout: 15000, greetingTimeout: 15000, tls: { rejectUnauthorized: false } });
+          try { await t.verify(); return true; } finally { t.close(); }
+        } catch (e) { lastErr = e; }
+      }
+      throw lastErr;
     },
     close() {},
   };
