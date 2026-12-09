@@ -4,6 +4,7 @@ import {
   companyNameFromDomain, splitName, titleCase,
 } from '../util.js';
 import { guessTimeZone } from '../timezones.js';
+import { findCity, countryCode, countryName } from '../places.js';
 
 const CONTACT_COLS = ['first_name', 'last_name', 'full_name', 'title', 'department', 'seniority', 'phone', 'mobile',
   'linkedin', 'twitter', 'website', 'city', 'state', 'country', 'location', 'notes'];
@@ -45,7 +46,33 @@ export function mapRow(row, mapping) {
   if (contact.linkedin && !/^https?:/i.test(contact.linkedin) && /linkedin\./i.test(contact.linkedin)) {
     contact.linkedin = `https://${contact.linkedin.replace(/^\/+/, '')}`;
   }
+  // Places: "Houston, TX, United States" in one column fills in city, state and country; a company's
+  // address in separate columns (City, State, Country) becomes its location.
+  if (contact.location && !contact.city) Object.assign(contact, splitPlace(contact.location, contact));
+  const parts = [company.street, company.city, [company.state, company.postcode].filter(Boolean).join(' '), company.country].filter(Boolean);
+  if (!company.location && parts.length) company.location = parts.join(', ');
+  for (const k of ['street', 'city', 'state', 'postcode', 'country']) delete company[k];
   return { contact, company, extra, email: emails[0] || null };
+}
+
+/**
+ * City, state and country from one place string, when it names a real city:
+ * "Houston, TX, United States" → { city: 'Houston', state: 'Texas', country: 'United States' }.
+ * "United States" alone fills in only the country. Values already there are kept.
+ */
+export function splitPlace(location, have = {}) {
+  const bits = String(location).split(/[,;|]/).map((x) => x.trim()).filter(Boolean);
+  if (!bits.length) return {};
+  const cc = countryCode(bits.at(-1)) || countryCode(have.country);
+  const out = {};
+  if (!have.country && cc) out.country = countryName(cc);
+  const city = bits.length > 1 ? findCity(cc && countryCode(bits.at(-1)) ? bits.slice(0, -1) : bits, cc) : null;
+  if (city) {
+    out.city = city.name;
+    if (!have.state && city.region) out.state = city.region;
+    if (!have.country && !out.country) out.country = city.country;
+  }
+  return out;
 }
 
 function resolveCompany(company, email) {

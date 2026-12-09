@@ -61,3 +61,22 @@ test('a 5,000-row Excel file is read in seconds, not minutes', async () => {
   assert.equal(rows[4999].Email, 'p4999@co199.com');
   assert.ok(performance.now() - t < 4000, `took ${Math.round(performance.now() - t)} ms`);
 });
+
+test('places: one Location column fills in city, state and country; company address columns become its location', async () => {
+  const { mapRow, splitPlace } = await import('../src/import/importer.js');
+  const { detectMapping } = await import('../src/import/columns.js');
+  const headers = ['Email', 'Contact Location', 'Company Name', 'Company City', 'Company State', 'Company Country', 'Company Postal Code'];
+  const map = detectMapping(headers);
+  assert.equal(map['Contact Location'], 'contact.location');
+  assert.equal(map['Company City'], 'company.city');
+  assert.equal(map['Company State'], 'company.state');
+  const r = mapRow({ Email: 'h@semco.test', 'Contact Location': 'Houston, TX, United States', 'Company Name': 'Semco', 'Company City': 'Fremont', 'Company State': 'CA', 'Company Country': 'United States', 'Company Postal Code': '94538' }, map);
+  assert.deepEqual([r.contact.city, r.contact.state, r.contact.country], ['Houston', 'Texas', 'United States']);
+  assert.equal(r.company.location, 'Fremont, CA 94538, United States');
+  assert.equal(r.company.city, undefined, 'only location is stored on the company');
+  // Only a country: the country, and no made-up city.
+  assert.deepEqual(splitPlace('United States'), { country: 'United States' });
+  assert.deepEqual(splitPlace('Springfield'), {});
+  // Values from their own columns win.
+  assert.deepEqual(splitPlace('Mumbai, India', { state: 'MH' }), { country: 'India', city: 'Mumbai' });
+});

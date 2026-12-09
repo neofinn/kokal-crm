@@ -23,7 +23,8 @@ out of office, left the company, bounced, blocked, unsubscribed**.
   Friday, or Sunday to Thursday for the Gulf). They run in your office's time zone: type your city and pick it from
   34,000 real places worldwide, each with its real time zone, daylight saving included. Selling abroad? Switch to
   each client's own time zone: Kokal finds each company's from the city in its address, or its website's country
-  domain, and you can change it on the company's page.
+  domain, and you can change it on the company's page. **Send now** skips sending hours for one email, a campaign
+  or a new send; the safe pace and each subdomain's daily warm-up limit still apply.
 * **Its own DNS for the sending subdomains.** Add a few records at your DNS host once, and Kokal answers for SPF,
   DKIM, DMARC and MX on every sending subdomain itself.
 * **Big imports are quick.** An Excel or CSV file of 1,000 contacts imports in under a second, and 20,000 in a few
