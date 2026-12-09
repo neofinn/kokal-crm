@@ -266,6 +266,19 @@ CREATE TABLE IF NOT EXISTS manual_replies (
   sent_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
 `);
+// Kokal TMS link (src/tms.js): active accounts waiting to be sent to the TMS.
+db.exec(`
+CREATE TABLE IF NOT EXISTS tms_outbox (
+  id INTEGER PRIMARY KEY,
+  company_id INTEGER NOT NULL,
+  event TEXT NOT NULL,                        -- company.active | company.updated | company.inactive
+  tries INTEGER NOT NULL DEFAULT 0,
+  next_try_at TEXT, error TEXT, sent_at TEXT,
+  tms_customer_id INTEGER,
+  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS idx_tms_outbox_wait ON tms_outbox(sent_at, next_try_at);
+`);
 }
 
 const opened = new Map();
@@ -357,6 +370,9 @@ const DEFAULT_SETTINGS = {
   email_locked_at: '',
   email_unlocked_until: '',
   email_unlocked_by: '',
+  // Kokal TMS link (src/tms.js): active accounts become customers in the TMS.
+  tms_url: '',
+  tms_secret: '',                  // encrypted; made in the TMS
 };
 
 export function getSettings() {

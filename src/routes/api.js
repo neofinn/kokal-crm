@@ -23,6 +23,8 @@ import { pollAccount, pollAll } from '../mail/inbox.js';
 import { applyLabel, markContactStatus, sweep, LABELS } from '../mail/lifecycle.js';
 import { isEmail } from '../util.js';
 import { unreadableKeys, renewUnreadableKeys, waitingKeys, checkWaitingKeys } from '../domains/renew.js';
+import { tmsLink, setTmsLink, testTms, pushTms, queueAllActive, queueCompany, tmsCustomerId } from '../tms.js';
+import { config } from '../config.js';
 import { ROLES, STAGES, assignCompany, convertCompany, convertFromContact, setStage, releaseMember, teamOverview, handoverEmail } from '../team.js';
 
 export const api = express.Router();
@@ -258,6 +260,7 @@ api.patch('/companies/:id', (req, res) => {
   const b = req.body || {};
   const keys = cols.filter((k) => k in b);
   if (keys.length) run(`UPDATE companies SET ${keys.map((k) => `${k} = ?`).join(', ')}, updated_at = datetime('now') WHERE id = ?`, ...keys.map((k) => b[k]), int(req.params.id));
+  if (keys.length && queueCompany(int(req.params.id), 'company.updated')) sendToTms();
   // Time zone: pick one by hand, or send '' to have it worked out again from the location.
   if ('timezone' in b) {
     if (b.timezone && !isTimeZone(b.timezone)) return res.status(400).json({ error: `"${b.timezone}" is not a time zone. Use one like Europe/Berlin.` });
@@ -273,22 +276,44 @@ api.patch('/companies/:id', (req, res) => {
 });
 
 api.post('/companies/:id/convert', (req, res) => {
-  try { res.json(convertCompany(int(req.params.id), { memberId: int(req.body?.member_id) || null, note: req.body?.note || null })); } catch (e) { res.status(400).json({ error: e.message }); }
+  try { sendToTms(); res.json(convertCompany(int(req.params.id), { memberId: int(req.body?.member_id) || null, note: req.body?.note || null })); } catch (e) { res.status(400).json({ error: e.message }); }
 });
 api.post('/contacts/:id/convert', (req, res) => {
-  try { res.json(convertFromContact(int(req.params.id), { memberId: int(req.body?.member_id) || null, note: req.body?.note || null })); } catch (e) { res.status(400).json({ error: e.message }); }
+  try { sendToTms(); res.json(convertFromContact(int(req.params.id), { memberId: int(req.body?.member_id) || null, note: req.body?.note || null })); } catch (e) { res.status(400).json({ error: e.message }); }
 });
 api.post('/companies/:id/assign', (req, res) => {
-  try { res.json(assignCompany(int(req.params.id), int(req.body?.member_id) || null, { note: req.body?.note || null })); } catch (e) { res.status(400).json({ error: e.message }); }
+  try { sendToTms(); res.json(assignCompany(int(req.params.id), int(req.body?.member_id) || null, { note: req.body?.note || null })); } catch (e) { res.status(400).json({ error: e.message }); }
 });
 api.post('/companies/:id/stage', (req, res) => {
-  try { res.json(setStage(int(req.params.id), req.body?.stage)); } catch (e) { res.status(400).json({ error: e.message }); }
+  try { sendToTms(); res.json(setStage(int(req.params.id), req.body?.stage)); } catch (e) { res.status(400).json({ error: e.message }); }
 });
 api.get('/companies/:id/handover-preview', (req, res) => {
   const co = get('SELECT * FROM companies WHERE id = ?', int(req.params.id));
   const m = co?.account_manager_id && get('SELECT * FROM team_members WHERE id = ?', co.account_manager_id);
   if (!m) return res.status(400).json({ error: 'No account manager assigned' });
   res.json(handoverEmail(co.id, m));
+});
+
+// ---------------------------------------------------------------- Kokal TMS link (src/tms.js)
+/** Send waiting changes to the TMS now, without holding up the request. The worker retries what fails. */
+function sendToTms() { setImmediate(() => pushTms().catch((e) => console.error(`[tms] ${e.message}`))); }
+const tmsAdmin = (req, res, next) => (config.noAuth || req.user?.role === 'admin' ? next() : res.status(403).json({ error: 'Only your company admins can change the TMS link' }));
+api.get('/tms', (req, res) => res.json(tmsLink()));
+api.put('/tms', tmsAdmin, (req, res) => {
+  try { res.json(setTmsLink({ url: req.body?.url, secret: req.body?.secret })); } catch (e) { res.status(e.status || 400).json({ error: e.message }); }
+});
+api.post('/tms/test', tmsAdmin, wrap(async (req, res) => {
+  try { await testTms(); res.json({ ok: true }); } catch (e) { res.status(400).json({ error: e.message }); }
+}));
+api.post('/tms/sync', tmsAdmin, wrap(async (req, res) => {
+  const queued = queueAllActive();
+  const r = await pushTms({ limit: 500 });
+  res.json({ queued, ...r, ...tmsLink() });
+}));
+api.get('/companies/:id/tms', (req, res) => {
+  const id = tmsCustomerId(int(req.params.id));
+  const url = getSettings().tms_url;
+  res.json({ url: id && url ? `${url}/#/customers/${id}` : null });
 });
 
 // ---------------------------------------------------------------- team
@@ -724,11 +749,12 @@ api.delete('/suppressions/:email', (req, res) => {
   res.json({ ok: true });
 });
 
-const publicSettings = (st) => ({ ...st, cloudflare_api_token: st.cloudflare_api_token ? MASK : '' });
+const publicSettings = (st) => ({ ...st, cloudflare_api_token: st.cloudflare_api_token ? MASK : '', tms_secret: st.tms_secret ? MASK : '' });
 api.get('/settings', (req, res) => res.json(publicSettings(getSettings())));
 api.put('/settings', (req, res) => {
   const b = { ...(req.body || {}) };
   if (b.cloudflare_api_token === MASK) delete b.cloudflare_api_token;
+  delete b.tms_url; delete b.tms_secret;   // set under /tms
   if ('primary_domain' in b) b.primary_domain = normaliseDomain(b.primary_domain);
   const bad = shiftError(b);
   if (bad) return res.status(400).json({ error: bad });
