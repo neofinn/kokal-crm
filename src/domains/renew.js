@@ -48,12 +48,20 @@ export function renewUnreadableKeys(now = new Date()) {
 }
 
 /**
- * Once per company: sending subdomains that were never checked hold their emails until their DKIM
+ * Once per company: sending subdomains whose DKIM record wasn't found (or never checked) hold their emails until their DKIM
  * record is found, so a just-added subdomain doesn't send unsigned mail.
  */
 export function holdUncheckedKeys() {
   if (getSettings().dkim_hold_done === '1') return 0;
-  const n = run("UPDATE sending_domains SET dkim_waiting = 1 WHERE kind = 'subdomain' AND last_check IS NULL AND dkim_waiting = 0").changes;
+  let n = 0;
+  for (const d of all("SELECT id, domain, dkim_selector, last_check FROM sending_domains WHERE kind = 'subdomain' AND dkim_waiting = 0")) {
+    let checks = [];
+    try { checks = JSON.parse(d.last_check || '{}').checks || []; } catch { /* unreadable: check again */ }
+    const dkim = checks.find((c) => c.type === 'TXT' && c.name === `${d.dkim_selector}._domainkey.${d.domain}`);
+    if (dkim?.status === 'ok') continue;
+    run('UPDATE sending_domains SET dkim_waiting = 1 WHERE id = ?', d.id);
+    n++;
+  }
   setSettings({ dkim_hold_done: '1' });
   return n;
 }
