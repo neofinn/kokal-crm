@@ -11,6 +11,29 @@ const MX_TIMEOUT = 8000;
 // connection open far past nodemailer's idle timeouts, and one stuck email must not hold up the rest.
 export const LIMITS = { perHostMs: 90_000, totalMs: 150_000 };
 
+// Outgoing port 25 connections from this server per rolling minute, whatever sends them (outreach,
+// forwards, tests, checks). VPS providers cap this (Hostinger: 5 emails a minute) and silently drop
+// connections past it, which looks like the receiving server not answering.
+export const SERVER_LIMIT = { perMinute: Math.max(1, Number(process.env.KOKAL_SMTP_PER_MINUTE) || 4), skipWhenOverridden: true };
+const started = [];   // when each recent connection was opened
+const limited = () => !(SERVER_LIMIT.skipWhenOverridden && process.env.KOKAL_MX_OVERRIDE);
+function prune() { const cut = Date.now() - 60_000; while (started.length && started[0] <= cut) started.shift(); }
+/** Room for `extra` more connections this minute (the queue asks before starting a send). */
+export function connectionRoom(extra = 0) { if (!limited()) return true; prune(); return started.length + extra < SERVER_LIMIT.perMinute; }
+export function resetConnectionLimit() { started.length = 0; }
+/** Waits for a free connection slot, up to maxWaitMs; throws KOKAL_BUSY when there is none in time. */
+async function takeSlot(maxWaitMs) {
+  if (!limited()) return;
+  const until = Date.now() + maxWaitMs;
+  for (;;) {
+    prune();
+    if (started.length < SERVER_LIMIT.perMinute) { started.push(Date.now()); return; }
+    const wait = started[0] + 60_000 - Date.now() + 25;
+    if (Date.now() + wait > until) throw Object.assign(new Error(`This server already opened ${SERVER_LIMIT.perMinute} mail connections this minute (the most its provider allows). It is tried again shortly.`), { code: 'KOKAL_BUSY' });
+    await new Promise((r) => setTimeout(r, wait));
+  }
+}
+
 /** Rejects after ms with a connection-style timeout (so the next MX is tried). */
 function deadline(promise, ms, onTimeout) {
   let timer;
@@ -69,11 +92,13 @@ export function createDirectTransport({ heloName, dkim } = {}) {
       const domain = rcpt.split('@')[1]?.toLowerCase();
       const hosts = await mxHosts(domain);
       const envelope = { from: mail.envelope?.from || addr(mail.from), to: [rcpt] };
-      const started = Date.now();
+      const t0 = Date.now();
       let lastErr, lastHost;
       for (const { host, port } of hosts.slice(0, 3)) {
-        const left = LIMITS.totalMs - (Date.now() - started);
+        let left = LIMITS.totalMs - (Date.now() - t0);
         if (left < 5000) break;
+        try { await takeSlot(left - 5000); } catch (e) { if (lastErr) break; throw e; }
+        left = LIMITS.totalMs - (Date.now() - t0);
         const t = nodemailer.createTransport({
           host, port, secure: false, name: heloName || undefined, dkim,
           // Encrypt when the receiving server offers STARTTLS; their certificate is often for
@@ -106,6 +131,7 @@ export function createDirectTransport({ heloName, dkim } = {}) {
       for (const d of domains) {
         try {
           const [mx] = await mxHosts(d);
+          await takeSlot(65_000);
           const t = nodemailer.createTransport({ host: mx.host, port: mx.port, secure: false, name: heloName || undefined, connectionTimeout: 15000, greetingTimeout: 15000, tls: { rejectUnauthorized: false } });
           try { await t.verify(); return true; } finally { t.close(); }
         } catch (e) { lastErr = e; }
