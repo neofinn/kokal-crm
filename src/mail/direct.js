@@ -7,6 +7,18 @@ import dns from 'node:dns/promises';
 import nodemailer from 'nodemailer';
 
 const MX_TIMEOUT = 8000;
+// Hard limits, whatever the receiving server does: a server that answers a byte at a time can keep a
+// connection open far past nodemailer's idle timeouts, and one stuck email must not hold up the rest.
+export const LIMITS = { perHostMs: 90_000, totalMs: 150_000 };
+
+/** Rejects after ms with a connection-style timeout (so the next MX is tried). */
+function deadline(promise, ms, onTimeout) {
+  let timer;
+  return Promise.race([
+    promise,
+    new Promise((_, rej) => { timer = setTimeout(() => { onTimeout?.(); rej(Object.assign(new Error(`No answer within ${Math.round(ms / 1000)} seconds`), { code: 'ETIMEDOUT' })); }, ms); }),
+  ]).finally(() => clearTimeout(timer));
+}
 
 /** MX hosts for a domain, best first; the domain itself if it has no MX (RFC 5321 §5.1). */
 export async function mxHosts(domain) {
@@ -20,7 +32,8 @@ export async function mxHosts(domain) {
     mx = await Promise.race([dns.resolveMx(domain), new Promise((_, rej) => setTimeout(() => rej(Object.assign(new Error('DNS timeout'), { code: 'ETIMEOUT' })), MX_TIMEOUT))]);
   } catch (e) {
     if (e.code === 'ETIMEOUT' || e.code === 'ESERVFAIL' || e.code === 'ECONNREFUSED') {
-      throw Object.assign(new Error(`451 4.4.3 DNS lookup for ${domain} failed, will retry`), { responseCode: 451, response: `451 4.4.3 DNS lookup for ${domain} failed (${e.code})` });
+      // Our own lookup failed: not the receiver asking us to slow down. Only this email waits.
+      throw Object.assign(new Error(`Couldn't look up the mail server for ${domain} (${e.code}). It is tried again later.`), { code: e.code, dnsFailure: true, temporary: true });
     }
     mx = [];
   }
@@ -56,8 +69,11 @@ export function createDirectTransport({ heloName, dkim } = {}) {
       const domain = rcpt.split('@')[1]?.toLowerCase();
       const hosts = await mxHosts(domain);
       const envelope = { from: mail.envelope?.from || addr(mail.from), to: [rcpt] };
+      const started = Date.now();
       let lastErr;
       for (const { host, port } of hosts.slice(0, 3)) {
+        const left = LIMITS.totalMs - (Date.now() - started);
+        if (left < 5000) break;
         const t = nodemailer.createTransport({
           host, port, secure: false, name: heloName || undefined, dkim,
           // Encrypt when the receiving server offers STARTTLS; their certificate is often for
@@ -66,7 +82,7 @@ export function createDirectTransport({ heloName, dkim } = {}) {
           connectionTimeout: 20000, greetingTimeout: 20000, socketTimeout: 60000,
         });
         try {
-          const info = await t.sendMail({ ...mail, envelope });
+          const info = await deadline(t.sendMail({ ...mail, envelope }), Math.min(LIMITS.perHostMs, left), () => t.close());
           return { ...info, mx: host };
         } catch (e) {
           lastErr = e;

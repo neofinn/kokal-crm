@@ -225,3 +225,42 @@ test('after a bounce pause, only emails sent since then count toward the next on
   assert.match(db.get('SELECT pause_reason FROM mail_accounts WHERE id = ?', acc).pause_reason, /Bounce rate 100%/);
   db.run('UPDATE mail_accounts SET active = 0 WHERE id = ?', acc);
 });
+
+test('subdomains send side by side: a slow receiving server holds up only its own sender', async () => {
+  for (const a of db.all('SELECT id FROM mail_accounts')) db.run('UPDATE mail_accounts SET active = 0 WHERE id = ?', a.id);
+  let slowDone = 0;
+  const slow = new SMTPServer({
+    authOptional: true, disabledCommands: ['STARTTLS'],
+    onData(stream, s, cb) { stream.resume(); stream.on('end', () => setTimeout(() => { slowDone = Date.now(); cb(); }, 1500)); },
+  });
+  await new Promise((r) => slow.listen(0, '127.0.0.1', r));
+  const a = addAccount('s@go.kokal.test', { smtp_port: slow.server.address().port });
+  const b = addAccount('f@go2.kokal.test');
+  const tpl = Number(db.run("INSERT INTO templates (name, subject, body) VALUES ('t2','s','b')").lastInsertRowid);
+  queue.enqueue({ contactIds: [contact('one@slowcorp.test')], templateId: tpl, accountId: a });
+  queue.enqueue({ contactIds: [contact('two@fastcorp.test')], templateId: tpl, accountId: b });
+  const t0 = Date.now();
+  let fastAt = 0;
+  const watch = setInterval(() => { if (!fastAt && got.includes('two@fastcorp.test')) fastAt = Date.now(); }, 20);
+  await queue.processQueue();
+  clearInterval(watch);
+  slow.close();
+  assert.ok(fastAt && fastAt - t0 < 1000, 'the fast one went out without waiting');
+  assert.ok(slowDone >= fastAt, 'while the slow one was still being handed over');
+  assert.equal(db.get("SELECT COUNT(*) n FROM messages WHERE to_email IN ('one@slowcorp.test', 'two@fastcorp.test') AND status = 'sent'").n, 2);
+});
+
+test('a failed lookup of the recipient\'s mail server retries that email later and doesn\'t pause the sender', async () => {
+  const { mock } = await import('node:test');
+  const dnsp = (await import('node:dns/promises')).default;
+  for (const x of db.all('SELECT id FROM mail_accounts')) db.run('UPDATE mail_accounts SET active = 0 WHERE id = ?', x.id);
+  const acc = addAccount('d@go3.kokal.test', { transport: 'direct', smtp_host: 'kokal' });
+  const tpl = Number(db.run("INSERT INTO templates (name, subject, body) VALUES ('t3','s','b')").lastInsertRowid);
+  queue.enqueue({ contactIds: [contact('x@nodns.test')], templateId: tpl, accountId: acc });
+  const m = mock.method(dnsp, 'resolveMx', async () => { throw Object.assign(new Error('servfail'), { code: 'ESERVFAIL' }); });
+  try { await queue.processQueue(); } finally { m.mock.restore(); }
+  const msg = db.get("SELECT * FROM messages WHERE to_email = 'x@nodns.test'");
+  assert.equal(msg.status, 'queued');
+  assert.match(msg.error, /Couldn't look up the mail server for nodns\.test/);
+  assert.equal(db.get('SELECT paused_until FROM mail_accounts WHERE id = ?', acc).paused_until, null, 'sender not paused');
+});

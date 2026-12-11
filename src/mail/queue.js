@@ -276,8 +276,11 @@ export async function processQueue({ maxPerTick = 50 } = {}) {
     let progress = true;
     while (progress && sent < maxPerTick) {
       progress = false;
+      // Each subdomain hands over at most one email per pass, all at the same time: a slow receiving
+      // server holds up only the subdomain that is sending to it.
+      const batch = [];
       for (const acc of all("SELECT * FROM mail_accounts WHERE active = 1 AND (paused_until IS NULL OR paused_until <= datetime('now'))")) {
-        if (sent >= maxPerTick) break;
+        if (sent + batch.length >= maxPerTick) break;
         if ((nextAt.get(`${ws}:${acc.id}`) || 0) > Date.now()) continue;
         const today = get("SELECT COUNT(*) n FROM messages WHERE account_id = ? AND sent_at >= datetime('now', '-1 day')", acc.id).n;
         if (today >= dailyAllowance(acc)) continue;
@@ -302,11 +305,10 @@ export async function processQueue({ maxPerTick = 50 } = {}) {
 
         if (!acc.warmup_started_at) run("UPDATE mail_accounts SET warmup_started_at = datetime('now') WHERE id = ?", acc.id);
         nextAt.set(`${ws}:${acc.id}`, Date.now() + nextDelayMs(acc));
-        const r = await sendQueued(msg);
-        if (msg.contact_id) markContactStatus(msg.contact_id);
-        if (r === 'sent') sent++;
+        batch.push(sendQueued(msg).then((r) => { if (msg.contact_id) markContactStatus(msg.contact_id); return r; }, (e) => { console.error('[send]', e); return 'error'; }));
         progress = true;
       }
+      for (const r of await Promise.all(batch)) if (r === 'sent') sent++;
     }
   } finally {
     running.delete(ws);

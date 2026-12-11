@@ -21,3 +21,26 @@ test('port 25 check: tries each provider, and fails only when none answers', asy
     server.close();
   }
 });
+
+test('a receiving server that drips its answers is given up on after the hard time limit', async () => {
+  const { LIMITS } = await import('../src/mail/direct.js');
+  const saved = { ...LIMITS };
+  Object.assign(LIMITS, { perHostMs: 800, totalMs: 1500 });
+  // Says hello, then sends one byte of "250" every 200 ms forever: idle timeouts never fire.
+  const drip = net.createServer((sock) => {
+    sock.write('220 slow.test ESMTP\r\n');
+    sock.on('data', () => { const iv = setInterval(() => sock.write('2'), 200); sock.on('close', () => clearInterval(iv)); sock.on('error', () => clearInterval(iv)); });
+    sock.on('error', () => {});
+  });
+  await new Promise((r) => drip.listen(0, '127.0.0.1', r));
+  process.env.KOKAL_MX_OVERRIDE = `127.0.0.1:${drip.address().port}`;
+  const t0 = Date.now();
+  try {
+    await assert.rejects(createDirectTransport().sendMail({ from: 'a@go.acme.test', to: 'b@slow.test', subject: 's', text: 't' }), /Could not reach the mail server for slow\.test/);
+    assert.ok(Date.now() - t0 < 4000, `gave up in ${Date.now() - t0} ms`);
+  } finally {
+    delete process.env.KOKAL_MX_OVERRIDE;
+    Object.assign(LIMITS, saved);
+    drip.close();
+  }
+});

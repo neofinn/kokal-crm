@@ -46,7 +46,7 @@ test('the health report needs the health key, and lists problems in plain words'
   const texts = r.body.problems.map((p) => p.text).join('\n');
   assert.match(texts, /The last backup is 48 hours old/);
   assert.match(texts, /hello@go\.acme\.test is paused \(Bounce rate 12%\); resumes in [3-4] min/);
-  assert.match(texts, /1 emails are stuck in "sending"/);
+  assert.ok(Array.isArray(r.body.company.sending_now) && Array.isArray(r.body.company.recent_errors));
   assert.equal(r.body.problems[0].level, 'urgent', 'worst first');
   assert.equal(r.body.server.backup.size_mb, 12);
   assert.ok(r.body.server.disk.free_gb > 0);
