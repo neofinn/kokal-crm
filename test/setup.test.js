@@ -314,4 +314,16 @@ test('more than 8 sending subdomains, and one sending pace for all of them', asy
   await api('POST', `/accounts/${id}/resume`);
   ov = await api('GET', '/setup');
   assert.equal(ov.subdomains[0].account.paused, false);
+
+  // Warm-up, one subdomain at a time: off sends the full daily limit; on starts low again.
+  let w = (await api('POST', `/accounts/${id}/warmup`, { on: false })).warmup;
+  assert.deepEqual([w.on, w.today, w.days_left], [false, w.full, 0]);
+  w = (await api('POST', `/accounts/${id}/warmup`, { on: true })).warmup;
+  assert.equal(w.on, true);
+  assert.ok(w.today < w.full && w.days_left > 0);
+  assert.equal(db.get('SELECT warmup_started_at FROM mail_accounts WHERE id = ?', id).warmup_started_at, null);
+  ov = await api('GET', '/setup');
+  assert.equal(ov.subdomains[0].account.warmup.on, true);
+  assert.equal(ov.subdomains[1].account.warmup.on, true);
+  await assert.rejects(api('POST', '/accounts/99999/warmup', { on: true }), /No such sender/);
 });

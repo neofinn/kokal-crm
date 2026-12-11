@@ -13,7 +13,7 @@ import nodemailer from 'nodemailer';
 import { enqueue, sendNow, processQueue, resetPacing, pauseByHand, resumeAccount, estimate, outreachAccounts, isMainAccount, mainAccount, currentShift, officeZone, companyTimeZone } from '../mail/queue.js';
 import { isTimeZone } from '../timezones.js';
 import { emailGuard, lockState, lock, unlock } from '../email-lock.js';
-import { overview as setupOverview, setupDomain, connectMainMailbox, checkServer, sendTest, dnsText, MAIL_HOSTS, setPace, testInbox } from '../setup.js';
+import { overview as setupOverview, setupDomain, connectMainMailbox, checkServer, sendTest, dnsText, MAIL_HOSTS, setPace, testInbox, setWarmup } from '../setup.js';
 import { SPEED_PRESETS, simulate, speedWarnings, dailyAllowance, inShift, nextShiftOpening } from '../mail/pacing.js';
 import { createDomain, getDomain, listDomains, checkDomain, availability, pushToCloudflare } from '../domains/domains.js';
 import { suggestSubdomains, suggestLookalikes, normaliseDomain } from '../domains/plan.js';
@@ -543,6 +543,9 @@ api.post('/accounts/test', wrap(async (req, res) => {
 api.post('/accounts/:id/resume', (req, res) => {
   resumeAccount(int(req.params.id));
   res.json({ ok: true });
+});
+api.post('/accounts/:id/warmup', (req, res) => {
+  try { res.json({ warmup: setWarmup(int(req.params.id), !!req.body?.on) }); } catch (e) { res.status(e.status || 400).json({ error: e.message }); }
 });
 api.post('/accounts/:id/pause', (req, res) => {
   const id = int(req.params.id);

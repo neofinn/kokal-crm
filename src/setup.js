@@ -49,6 +49,23 @@ const replyDomainRow = () => {
 const isPaused = (acc) => !!(acc.paused_until && new Date(`${acc.paused_until.replace(' ', 'T')}Z`) > new Date());
 const json = (v, d) => { try { return v ? JSON.parse(v) : d; } catch { return d; } };
 
+/** One sender's warm-up: on or off, today's allowance, its full daily limit and the days until it gets there. */
+export function warmupView(acc) {
+  const on = !!Number(acc.warmup_enabled);
+  const today = dailyAllowance(acc);
+  const full = Number(acc.daily_limit) || 0;
+  return { on, today, full, days_left: on && full > today ? Math.ceil((full - today) / (Number(acc.warmup_increment) || 1)) : 0 };
+}
+
+/** Warm one sender up again from the start (low, then a few more each day), or let it send its full daily limit. */
+export function setWarmup(id, on) {
+  const acc = get('SELECT * FROM mail_accounts WHERE id = ?', id);
+  if (!acc) { const e = new Error('No such sender'); e.status = 404; throw e; }
+  if (on) run('UPDATE mail_accounts SET warmup_enabled = 1, warmup_started_at = NULL WHERE id = ?', id);
+  else run('UPDATE mail_accounts SET warmup_enabled = 0 WHERE id = ?', id);
+  return warmupView(get('SELECT * FROM mail_accounts WHERE id = ?', id));
+}
+
 /** Everything the setup page shows. */
 export function overview() {
   const s = getSettings();
@@ -63,6 +80,7 @@ export function overview() {
       mailbox: acc?.from_email || `${s.setup_mailbox || 'hello'}@${d.domain}`,
       account: acc ? {
         id: acc.id, active: !!acc.active, paused_until: acc.paused_until, pause_reason: acc.pause_reason, paused: isPaused(acc), pause_manual: !!acc.pause_manual,
+        warmup: warmupView(acc),
         allowance: dailyAllowance(acc), sent_today: get("SELECT COUNT(*) n FROM messages WHERE account_id = ? AND sent_at >= date('now')", acc.id).n,
         queued: get("SELECT COUNT(*) n FROM messages WHERE account_id = ? AND status = 'queued'", acc.id).n,
       } : null,

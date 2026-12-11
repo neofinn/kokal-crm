@@ -1659,6 +1659,10 @@ function sendState(d) {
   return '<span class="badge b-replied">ready</span>';
 }
 
+const warmupText = (w) => !w ? '' : w.on
+  ? `<div class="sub">${w.days_left ? `warming up: ${w.full} a day in ${w.days_left} day${w.days_left === 1 ? '' : 's'}` : 'warmed up'}</div>`
+  : '<div class="sub">warm-up off</div>';
+
 const RESUME_TEXT = { 5: '5 minutes', 15: '15 minutes', 60: '1 hour', 360: '6 hours', 1440: '24 hours' };
 
 function paceCard(p) {
@@ -1804,10 +1808,11 @@ async function renderSetup() {
 
     ${sending.length ? `<div class="card"><h2>Sending today</h2><div class="table-wrap"><table><thead><tr><th>Sender</th><th>DNS</th><th>Sent today</th><th>Queued</th><th>Status</th><th></th></tr></thead><tbody>
       ${sending.map((d) => `<tr><td><b>${esc(d.mailbox)}</b></td><td>${healthBadge(d.health)}</td>
-        <td>${d.account.sent_today} of ${d.account.allowance}<div class="load"><span style="width:${Math.min(100, (d.account.sent_today / Math.max(1, d.account.allowance)) * 100)}%;background:var(--accent)"></span></div></td>
+        <td>${d.account.sent_today} of ${d.account.allowance}${warmupText(d.account.warmup)}<div class="load"><span style="width:${Math.min(100, (d.account.sent_today / Math.max(1, d.account.allowance)) * 100)}%;background:var(--accent)"></span></div></td>
         <td>${d.account.queued}</td>
         <td class="small">${sendState(d)}</td>
-        <td>${d.account.paused ? `<button class="btn sm" data-action="resume-acc" data-id="${d.account.id}">Resume</button>` : `<button class="btn sm" data-action="pause-acc" data-id="${d.account.id}">Pause</button>`}</td></tr>`).join('')}
+        <td><div class="row-actions">${d.account.paused ? `<button class="btn sm" data-action="resume-acc" data-id="${d.account.id}">Resume</button>` : `<button class="btn sm" data-action="pause-acc" data-id="${d.account.id}">Pause</button>`}
+          ${d.account.warmup?.on ? `<button class="btn sm" data-action="warmup-acc" data-on="0" data-id="${d.account.id}">Stop warm-up</button>` : `<button class="btn sm" data-action="warmup-acc" data-on="1" data-id="${d.account.id}">Warm up</button>`}</div></td></tr>`).join('')}
       </tbody></table></div><p class="small">Replies go to <b>${esc(srv.reply_to)}</b>${srv.forward_effective ? `; the ones that need you are forwarded right away to <b>${esc(srv.forward_effective)}</b>, in the same email chain` : ''}.${ov.main_mailbox ? ` Manual replies from ${APP} go out from <b>${esc(ov.main_mailbox.email)}</b>.` : ''}</p></div>` : ''}
     ${ov.pace ? paceCard(ov.pace) : ''}`;
 
@@ -2311,6 +2316,13 @@ function healthBadge(h) {
 
 actions.copy = (el) => run(async () => { await navigator.clipboard.writeText(el.dataset.v); toast('Copied'); });
 actions['resume-acc'] = (el) => run(async () => { await api('POST', `/accounts/${el.dataset.id}/resume`); toast('Sending again'); route(); });
+actions['warmup-acc'] = (el) => run(async () => {
+  const on = el.dataset.on === '1';
+  if (on && !confirm('Warm this subdomain up again? It starts low again and sends a few more each day until it reaches its daily limit.')) return;
+  if (!on && !confirm('Stop warm-up for this subdomain? It sends its full daily limit from today. New subdomains that send at full speed too soon often land in spam.')) return;
+  await api('POST', `/accounts/${el.dataset.id}/warmup`, { on });
+  toast(on ? 'Warming up again from a low start' : 'Warm-up stopped: it sends its full daily limit'); cache.accounts = null; route();
+});
 actions['pause-acc'] = (el) => run(async () => { await api('POST', `/accounts/${el.dataset.id}/pause`); toast('Paused. It sends nothing until you press Resume.'); route(); });
 
 boot();
