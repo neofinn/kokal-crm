@@ -181,6 +181,8 @@ addColumn('mail_accounts', 'provider_caps', `TEXT NOT NULL DEFAULT '{"microsoft"
 addColumn('mail_accounts', 'speed_preset', "TEXT NOT NULL DEFAULT 'outlook-safe'");
 addColumn('mail_accounts', 'paused_until', 'TEXT');
 addColumn('mail_accounts', 'pause_reason', 'TEXT');
+addColumn('mail_accounts', 'paused_at', 'TEXT');                         // when the last pause started
+addColumn('mail_accounts', 'pause_manual', 'INTEGER NOT NULL DEFAULT 0');  // paused by a person: stays paused until resumed
 addColumn('messages', 'provider', 'TEXT');
 db.exec(`
 CREATE INDEX IF NOT EXISTS idx_messages_account_sent ON messages(account_id, sent_at);
@@ -354,7 +356,9 @@ const DEFAULT_SETTINGS = {
   reply_to_address: '',            // the one Reply-To on every outreach email, e.g. replies@reply.acme.com
   forward_replies_to: '',          // optional: forward replies that need a person to this mailbox (e.g. sales@acme.com)          // mailbox name on each sending subdomain (hello@go.acme.com)      // who hosts the mailboxes (quick setup fills in SMTP/IMAP from this)
   cloudflare_api_token: '',        // optional: lets the domain wizard create DNS records for you
-  bounce_pause_rate: '0.08',       // auto-pause an account when >8% of its last 50 emails bounced
+  bounce_pause_rate: '0.08',
+  dkim_hold_done: '',              // once: unchecked subdomains wait for their DKIM record
+  resume_after_minutes: '5',       // an automatic pause (bounces, "slow down") ends after this many minutes       // auto-pause an account when >8% of its last 50 emails bounced
   notify_account_manager: '1',     // email the account manager a handover when an account is assigned to them
   // Sending hours (the "shift"): outreach goes out only between these times on these days.
   shift_start: '09:00',

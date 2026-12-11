@@ -1649,6 +1649,18 @@ function inboxTestText(t, live = false) {
 }
 
 /** One sending pace for every sending subdomain. */
+const clock = (s) => new Date(`${String(s).replace(' ', 'T')}Z`).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+/** One sender's state in Sending today: paused (by hand, or until when), waiting for its DKIM record, or ready. */
+function sendState(d) {
+  const a = d.account;
+  if (a.paused && a.pause_manual) return `<span class="badge b-bounced">paused</span> ${esc(a.pause_reason || 'Paused by hand')}. Sends again when you press Resume.`;
+  if (a.paused) return `<span class="badge b-bounced">paused</span> until ${esc(clock(a.paused_until))}: ${esc(a.pause_reason || '')}`;
+  if (d.dkim_waiting) return '<span class="badge b-out_of_office">waiting</span> for its DKIM record in DNS';
+  return '<span class="badge b-replied">ready</span>';
+}
+
+const RESUME_TEXT = { 5: '5 minutes', 15: '15 minutes', 60: '1 hour', 360: '6 hours', 1440: '24 hours' };
+
 function paceCard(p) {
   const opt = (k, label) => `<option value="${k}" ${p.preset === k ? 'selected' : ''}>${esc(label)}</option>`;
   return `<div class="card"><h2>Sending pace</h2>
@@ -1660,6 +1672,8 @@ function paceCard(p) {
       <label>Longest gap (seconds)<input name="max_delay_sec" type="number" min="10" max="7200" value="${p.max_delay_sec}"></label>
     </div>
     <label class="check"><input type="checkbox" name="warmup_enabled" ${p.warmup_enabled ? 'checked' : ''}> Warm up: start low and add a few more each day</label>
+    <div class="row"><label>When a subdomain is paused for bounces or a “slow down” answer, send again after<select name="resume_after_minutes">${(p.resume_choices || [5]).map((m) => `<option value="${m}" ${m === p.resume_after_minutes ? 'selected' : ''}>${RESUME_TEXT[m] || `${m} minutes`}</option>`).join('')}</select></label></div>
+    <p class="small muted">Short pauses keep emails moving. Longer ones protect a subdomain better when Outlook or Gmail starts refusing it. A subdomain you pause yourself stays paused until you press Resume.</p>
     ${p.warnings.length ? `<ul class="small err">${p.warnings.map((w) => `<li>${esc(w)}</li>`).join('')}</ul>` : ''}
     <div><button class="btn primary">Save pace</button></div></form></div>`;
 }
@@ -1788,11 +1802,12 @@ async function renderSetup() {
         <div id="s-main-out" class="small"></div></details>
     </div>` : ''}
 
-    ${sending.length ? `<div class="card"><h2>Sending today</h2><div class="table-wrap"><table><thead><tr><th>Sender</th><th>DNS</th><th>Sent today</th><th>Queued</th><th>Status</th></tr></thead><tbody>
+    ${sending.length ? `<div class="card"><h2>Sending today</h2><div class="table-wrap"><table><thead><tr><th>Sender</th><th>DNS</th><th>Sent today</th><th>Queued</th><th>Status</th><th></th></tr></thead><tbody>
       ${sending.map((d) => `<tr><td><b>${esc(d.mailbox)}</b></td><td>${healthBadge(d.health)}</td>
         <td>${d.account.sent_today} of ${d.account.allowance}<div class="load"><span style="width:${Math.min(100, (d.account.sent_today / Math.max(1, d.account.allowance)) * 100)}%;background:var(--accent)"></span></div></td>
         <td>${d.account.queued}</td>
-        <td class="small">${d.account.paused ? `<span class="badge b-bounced">paused</span> ${esc(d.account.pause_reason || '')}` : '<span class="badge b-replied">ready</span>'}</td></tr>`).join('')}
+        <td class="small">${sendState(d)}</td>
+        <td>${d.account.paused ? `<button class="btn sm" data-action="resume-acc" data-id="${d.account.id}">Resume</button>` : `<button class="btn sm" data-action="pause-acc" data-id="${d.account.id}">Pause</button>`}</td></tr>`).join('')}
       </tbody></table></div><p class="small">Replies go to <b>${esc(srv.reply_to)}</b>${srv.forward_effective ? `; the ones that need you are forwarded right away to <b>${esc(srv.forward_effective)}</b>, in the same email chain` : ''}.${ov.main_mailbox ? ` Manual replies from ${APP} go out from <b>${esc(ov.main_mailbox.email)}</b>.` : ''}</p></div>` : ''}
     ${ov.pace ? paceCard(ov.pace) : ''}`;
 
@@ -1875,7 +1890,7 @@ async function renderSetup() {
     pf.addEventListener('submit', (e) => run(async () => {
       e.preventDefault();
       const f = pf.elements;
-      const body = { preset: f.preset.value };
+      const body = { preset: f.preset.value, resume_after_minutes: Number(f.resume_after_minutes.value) };
       if (body.preset === 'custom') Object.assign(body, { daily_limit: f.daily_limit.value, min_delay_sec: f.min_delay_sec.value, max_delay_sec: f.max_delay_sec.value, warmup_enabled: f.warmup_enabled.checked });
       if (body.preset === 'custom' && !f.warmup_enabled.checked && !confirm('Turn off warm-up? New subdomains that send at full speed from day one often land in spam.')) return;
       await api('POST', '/setup/pace', body);
@@ -1989,7 +2004,7 @@ async function renderSettings() {
     </div>
     <div class="card"><div class="head"><h2 style="margin:0">Mailboxes</h2><div class="spacer"></div><a class="btn primary" href="#/setup">Email setup</a><button class="btn" id="add-acc">Add one by hand</button></div>
       <p class="small muted">Senders are created in <a href="#/setup">Email setup</a> from your main domain: no passwords, no server names. Edit one here only to change its speed, hours or signature.</p>
-      ${accs.filter((a) => a.paused).map((a) => `<div class="notice"><b>${esc(a.from_email)} is paused</b> until ${fmtDate(a.paused_until)}: ${esc(a.pause_reason || '')}
+      ${accs.filter((a) => a.paused).map((a) => `<div class="notice"><b>${esc(a.from_email)} is paused</b> ${a.pause_manual ? 'until you resume it' : `until ${fmtDate(a.paused_until)}`}: ${esc(a.pause_reason || '')}
         <button class="link" data-action="resume-acc" data-id="${a.id}">Resume now</button></div>`).join('')}
       ${accs.length ? `<div class="table-wrap"><table><thead><tr><th>Account</th><th>SMTP</th><th>Inbox (IMAP)</th><th>Speed</th><th></th></tr></thead><tbody>
       ${accs.map((a) => `<tr><td><b>${esc(a.from_name || a.name)}</b><div class="sub">${esc(a.from_email)}</div>${a.main ? '<span class="badge b-lead">Main domain · your replies only</span>' : a.inbox ? '<span class="badge b-replied">Reply inbox</span>' : '<span class="badge b-active">Outreach</span>'}${a.active ? '' : ' <span class="badge">inactive</span>'}${a.paused ? ' <span class="badge b-bounced">paused</span>' : ''}</td>
@@ -2295,6 +2310,7 @@ function healthBadge(h) {
 }
 
 actions.copy = (el) => run(async () => { await navigator.clipboard.writeText(el.dataset.v); toast('Copied'); });
-actions['resume-acc'] = (el) => run(async () => { await api('POST', `/accounts/${el.dataset.id}/resume`); toast('Account resumed'); route(); });
+actions['resume-acc'] = (el) => run(async () => { await api('POST', `/accounts/${el.dataset.id}/resume`); toast('Sending again'); route(); });
+actions['pause-acc'] = (el) => run(async () => { await api('POST', `/accounts/${el.dataset.id}/pause`); toast('Paused. It sends nothing until you press Resume.'); route(); });
 
 boot();

@@ -10,7 +10,7 @@ import { parseSpreadsheet } from '../import/parse.js';
 import { detectMapping, FIELDS } from '../import/columns.js';
 import { importRows, upsertContact, mapRow, summarizeImport } from '../import/importer.js';
 import nodemailer from 'nodemailer';
-import { enqueue, sendNow, processQueue, resetPacing, estimate, outreachAccounts, isMainAccount, mainAccount, currentShift, officeZone, companyTimeZone } from '../mail/queue.js';
+import { enqueue, sendNow, processQueue, resetPacing, pauseByHand, resumeAccount, estimate, outreachAccounts, isMainAccount, mainAccount, currentShift, officeZone, companyTimeZone } from '../mail/queue.js';
 import { isTimeZone } from '../timezones.js';
 import { emailGuard, lockState, lock, unlock } from '../email-lock.js';
 import { overview as setupOverview, setupDomain, connectMainMailbox, checkServer, sendTest, dnsText, MAIL_HOSTS, setPace, testInbox } from '../setup.js';
@@ -541,8 +541,13 @@ api.post('/accounts/test', wrap(async (req, res) => {
   res.json(await testConnection(a));
 }));
 api.post('/accounts/:id/resume', (req, res) => {
-  run('UPDATE mail_accounts SET paused_until = NULL, pause_reason = NULL WHERE id = ?', int(req.params.id));
-  resetPacing();
+  resumeAccount(int(req.params.id));
+  res.json({ ok: true });
+});
+api.post('/accounts/:id/pause', (req, res) => {
+  const id = int(req.params.id);
+  if (!get('SELECT 1 FROM mail_accounts WHERE id = ?', id)) return res.status(404).json({ error: 'No such sender' });
+  pauseByHand(id, req.user?.name || req.user?.email || '');
   res.json({ ok: true });
 });
 

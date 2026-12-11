@@ -18,6 +18,7 @@ before(async () => {
   setup = await import('../src/setup.js');
   sender = await import('../src/mail/sender.js');
   await setup.setupDomain({ mainDomain: 'acmefreight.com', count: 1, serverIp: '203.0.113.24' });
+  db.run('UPDATE sending_domains SET dkim_waiting = 0');   // its DKIM record is in DNS
 });
 after(() => fs.rmSync(dir, { recursive: true, force: true }));
 

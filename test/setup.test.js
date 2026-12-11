@@ -99,6 +99,13 @@ test('main domain in: subdomains, senders, one reply inbox and every DNS record 
   assert.equal(box.length, 1);
   assert.equal(box[0].from_email, 'replies@reply.acmefreight.com');
 
+  // New subdomains hold their emails until their DKIM record is in DNS.
+  const keys = await import('../src/domains/renew.js');
+  assert.equal(keys.waitingKeys().length, 3);
+  const live = Object.fromEntries(keys.waitingKeys().map((k) => [k.name, [[k.value]]]));
+  assert.equal((await keys.checkWaitingKeys(async (n) => { if (live[n]) return live[n]; throw new Error('NXDOMAIN'); })).length, 3);
+  assert.equal(keys.waitingKeys().length, 0);
+
   // Running it again changes nothing; asking for 4 adds one.
   assert.equal((await api('POST', '/setup/domains', { main_domain: 'acmefreight.com', count: 3 })).subdomains.length, 3);
   assert.equal(db.get("SELECT COUNT(*) n FROM mail_accounts WHERE role = 'inbox'").n, 1);
@@ -291,4 +298,20 @@ test('more than 8 sending subdomains, and one sending pace for all of them', asy
   await assert.rejects(api('POST', '/setup/pace', { preset: 'custom', min_delay_sec: 300, max_delay_sec: 100 }), /at least the shortest/);
   ov = await api('POST', '/setup/pace', { preset: 'custom', daily_limit: 60, min_delay_sec: 120, max_delay_sec: 300, warmup_enabled: false });
   assert.ok(ov.pace.warnings.some((w) => /Warm-up is off/.test(w)));
+
+  // Automatic pauses end after 5 minutes by default; it can be set longer.
+  assert.equal(ov.pace.resume_after_minutes, 5);
+  ov = await api('POST', '/setup/pace', { preset: 'balanced', resume_after_minutes: 60 });
+  assert.equal(ov.pace.resume_after_minutes, 60);
+  await assert.rejects(api('POST', '/setup/pace', { preset: 'balanced', resume_after_minutes: 7 }), /Resume after/);
+
+  // Pause and resume one subdomain by hand.
+  const id = ov.subdomains[0].account.id;
+  await api('POST', `/accounts/${id}/pause`);
+  ov = await api('GET', '/setup');
+  assert.deepEqual([ov.subdomains[0].account.paused, ov.subdomains[0].account.pause_manual], [true, true]);
+  assert.equal(ov.subdomains[1].account.paused, false);
+  await api('POST', `/accounts/${id}/resume`);
+  ov = await api('GET', '/setup');
+  assert.equal(ov.subdomains[0].account.paused, false);
 });

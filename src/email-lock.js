@@ -46,8 +46,8 @@ function classify(method, path, body) {
     return { admin: true, change: ['/setup/domains', '/setup/main-mailbox', '/setup/pace'].includes(path) };
   }
   if (write && (path === '/accounts' || path.startsWith('/accounts/'))) {
-    // Tests and resuming a paused sender change nothing about the setup.
-    return { admin: true, change: !/\/(test|send-test|poll|resume)$/.test(path) };
+    // Tests, pausing and resuming a sender change nothing about the setup.
+    return { admin: true, change: !/\/(test|send-test|poll|resume|pause)$/.test(path) };
   }
   if (write && (path === '/domains' || path.startsWith('/domains/'))) {
     return { admin: true, change: !/\/check$/.test(path) };
