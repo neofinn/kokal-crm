@@ -211,6 +211,8 @@ export function install({ code, company, domain, name, email, password, brandNam
 }
 
 // ---------------------------------------------------------------- people
+/** Emails of a company's active admins (the technician's alerts go to them). */
+export const adminEmails = (wsId) => pall("SELECT email FROM users WHERE workspace_id = ? AND role = 'admin' AND status = 'active'", wsId).map((u) => u.email);
 export const userById = (id) => pget('SELECT * FROM users WHERE id = ?', id) || null;
 export const isPlatformAdmin = (u) => !!u && config.multiCompany && config.platformAdmins.includes(String(u.email).toLowerCase());
 export const publicUser = (u) => u && ({

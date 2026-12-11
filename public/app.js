@@ -1967,29 +1967,49 @@ function renderUpdatesSoon() {
   }, 4000);
 }
 
-/** Settings → Health checks: a key that lets a technician or a scheduled agent read the health report. */
-async function renderHealthCard(newKey = '') {
+/** Settings → Technician: lives on the server, checks every 5 minutes, fixes what is safe, emails admins the rest. */
+async function renderHealthCard(newKey = '', rep = null) {
   const box = $('#health-card');
   if (!box) return;
-  let h, rep = null;
-  try { [h, rep] = await Promise.all([GET('/health-key'), GET('/health-report').catch(() => null)]); } catch { box.innerHTML = ''; return; }
+  let h;
+  try { [h, rep] = await Promise.all([GET('/health-key'), rep ? Promise.resolve(rep) : GET('/health-report').catch(() => null)]); } catch { box.innerHTML = ''; return; }
   const when = (t) => (t ? new Date(t).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' }) : 'never');
+  const t = rep?.technician || { actions: [], problems: [] };
   const list = rep?.problems || [];
-  box.innerHTML = `<div class="card"><h2>Health checks</h2>
-    <p class="small muted">What a technician checks: the server's disk, memory and backups, the send queue, paused senders, bounces, DKIM records and the reply inbox.</p>
-    ${rep ? (list.length ? `<ul class="small">${list.map((p) => `<li class="${p.level === 'urgent' ? 'err' : ''}">${esc(p.text)}</li>`).join('')}</ul>` : '<p class="small"><span class="badge b-replied">all well</span></p>') : ''}
-    <p class="small">${h.on ? `Health key made ${when(h.made_at)}. Last read ${when(h.last_read_at)}.` : 'No health key yet. Make one to let a technician or a scheduled agent read this report without signing in.'}</p>
-    ${newKey ? `<div class="notice small">Copy this key now. It isn't shown again:<br><code style="overflow-wrap:anywhere">${esc(newKey)}</code>
-      <div><button class="btn sm" data-action="copy" data-v="${esc(newKey)}">Copy</button></div>
-      It reads the report at <code>${esc(location.origin)}/api/health</code>, sent as <code>Authorization: Bearer &lt;key&gt;</code>. It can only read; it can't change anything.</div>` : ''}
-    <div class="toolbar"><button class="btn" id="hk-make">${h.on ? 'Make a new key' : 'Make a health key'}</button>${h.on ? '<button class="btn" id="hk-drop">Turn off</button>' : ''}</div></div>`;
+  const wd = rep?.server?.watchdog;
+  box.innerHTML = `<div class="card"><h2>Technician</h2>
+    <p class="small muted">It runs on your server every 5 minutes. It checks the app, disk, memory, backups, the send queue, paused senders, bounces, DNS records and the reply inbox. It fixes what is safe to fix and emails your admins about the rest. It never changes your sending speed, warm-up or settings.</p>
+    <p class="small">Last check: <b>${when(t.last_round)}</b>. Server watchdog: ${wd ? `last ran ${when(wd.at)}` : '<span class="err">not seen yet. It is installed with the next update.</span>'}</p>
+    ${list.length ? `<ul class="small">${list.map((p) => `<li class="${p.level === 'urgent' ? 'err' : ''}">${esc(p.text)}</li>`).join('')}</ul>` : rep ? '<p class="small"><span class="badge b-replied">all well</span></p>' : ''}
+    ${t.actions.length ? `<details class="sd"><summary class="small muted">What it did (${t.actions.length})</summary><ul class="small">${t.actions.map((a) => `<li>${esc(when(a.at))}: ${a.fixed ? '<span class="badge b-replied">fixed</span> ' : ''}${esc(a.text)}</li>`).join('')}</ul></details>` : ''}
+    <div class="toolbar"><button class="btn" id="tech-now">Check now</button></div>
+    <h3 class="small">Fix DNS records by itself</h3>
+    ${t.dns_fix ? `<p class="small">It adds missing DNS records at Hostinger for your sending subdomains. It never edits or deletes a record. <button class="link" id="tech-dns-off">Stop</button></p>`
+    : `<p class="small muted">Give it a Hostinger API token (hPanel → Account → API) and it adds missing records at Hostinger by itself. Without one, it tells you which records are missing.</p>
+      <form class="form" id="tech-dns" autocomplete="off"><div class="row"><label>Hostinger API token<input name="token" type="password" autocomplete="off"></label></div><div><button class="btn">Save token</button></div></form>`}
+    <details class="sd"><summary class="small muted">Read the report from outside (optional)</summary>
+      <p class="small">${h.on ? `Health key made ${when(h.made_at)}. Last read ${when(h.last_read_at)}.` : 'A health key lets another tool read this report at /api/health without signing in. It can only read.'}</p>
+      ${newKey ? `<div class="notice small">Copy this key now. It isn't shown again:<br><code style="overflow-wrap:anywhere">${esc(newKey)}</code>
+        <div><button class="btn sm" data-action="copy" data-v="${esc(newKey)}">Copy</button></div>
+        Send it as <code>Authorization: Bearer &lt;key&gt;</code> to <code>${esc(location.origin)}/api/health</code>.</div>` : ''}
+      <div class="toolbar"><button class="btn sm" id="hk-make">${h.on ? 'Make a new key' : 'Make a health key'}</button>${h.on ? '<button class="btn sm" id="hk-drop">Turn off</button>' : ''}</div></details></div>`;
+  $('#tech-now').addEventListener('click', (e) => run(async () => {
+    e.target.disabled = true; e.target.textContent = 'Checking…';
+    renderHealthCard('', await api('POST', '/technician/round'));
+  }));
+  $('#tech-dns')?.addEventListener('submit', (e) => run(async () => {
+    e.preventDefault();
+    await api('POST', '/technician/dns-token', { token: e.target.elements.token.value });
+    toast('Saved. The technician adds missing DNS records at Hostinger from now on.'); renderHealthCard();
+  }));
+  $('#tech-dns-off')?.addEventListener('click', () => run(async () => { await api('DELETE', '/technician/dns-token'); renderHealthCard(); }));
   $('#hk-make').addEventListener('click', () => run(async () => {
     if (h.on && !confirm('Make a new key? The old one stops working.')) return;
     const r = await api('POST', '/health-key');
     renderHealthCard(r.key);
   }));
   $('#hk-drop')?.addEventListener('click', () => run(async () => {
-    if (!confirm('Turn off health checks? The key stops working.')) return;
+    if (!confirm('Turn off the health key? It stops working.')) return;
     await api('DELETE', '/health-key'); renderHealthCard();
   }));
 }

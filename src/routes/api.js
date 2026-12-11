@@ -14,6 +14,7 @@ import { enqueue, sendNow, processQueue, resetPacing, pauseByHand, resumeAccount
 import { isTimeZone } from '../timezones.js';
 import { emailGuard, lockState, lock, unlock } from '../email-lock.js';
 import { makeHealthKey, dropHealthKey, healthKeyView, healthReport } from '../health.js';
+import { technicianRound, technicianView } from '../technician.js';
 import { overview as setupOverview, setupDomain, connectMainMailbox, checkServer, sendTest, dnsText, MAIL_HOSTS, setPace, testInbox, setWarmup } from '../setup.js';
 import { SPEED_PRESETS, simulate, speedWarnings, dailyAllowance, inShift, nextShiftOpening } from '../mail/pacing.js';
 import { createDomain, getDomain, listDomains, checkDomain, availability, pushToCloudflare } from '../domains/domains.js';
@@ -550,7 +551,20 @@ const adminOnly = (req, res, next) => (config.noAuth || req.user?.role === 'admi
 api.get('/health-key', adminOnly, (req, res) => res.json(healthKeyView()));
 api.post('/health-key', adminOnly, (req, res) => res.json({ key: makeHealthKey(), ...healthKeyView() }));
 api.delete('/health-key', adminOnly, (req, res) => { dropHealthKey(); res.json(healthKeyView()); });
-api.get('/health-report', adminOnly, (req, res) => res.json(healthReport()));
+api.get('/health-report', adminOnly, (req, res) => res.json({ ...healthReport(), technician: technicianView() }));
+api.post('/technician/round', adminOnly, wrap(async (req, res) => { await technicianRound(); res.json({ ...healthReport(), technician: technicianView() }); }));
+// A Hostinger API token lets the technician add missing DNS records. Tested before it is kept.
+api.post('/technician/dns-token', adminOnly, wrap(async (req, res) => {
+  const token = String(req.body?.token || '').trim();
+  const zone = String(getSettings().primary_domain || '').trim();
+  if (!token) return res.status(400).json({ error: 'Paste the Hostinger API token' });
+  if (!zone) return res.status(400).json({ error: 'Set up your main domain in Email setup first' });
+  const r = await fetch(`https://developers.hostinger.com/api/dns/v1/zones/${zone}`, { headers: { Authorization: `Bearer ${token}`, Accept: 'application/json' } }).catch(() => null);
+  if (!r?.ok) return res.status(400).json({ error: `Hostinger didn't accept that token for ${zone}${r ? ` (${r.status})` : ''}. Make one in hPanel → Account → API, with access to DNS.` });
+  setSettings({ hostinger_api_token: token });
+  res.json(technicianView());
+}));
+api.delete('/technician/dns-token', adminOnly, (req, res) => { setSettings({ hostinger_api_token: '' }); res.json(technicianView()); });
 
 api.post('/accounts/:id/warmup', (req, res) => {
   try { res.json({ warmup: setWarmup(int(req.params.id), !!req.body?.on) }); } catch (e) { res.status(e.status || 400).json({ error: e.message }); }
@@ -745,7 +759,7 @@ api.post('/setup/renew-keys', wrap(async (req, res) => {
   res.json({ ...r, ...setupView() });
 }));
 api.post('/setup/pace', (req, res) => {
-  try { res.json({ pace: setPace(req.body || {}), ...setupView() }); } catch (e) { res.status(400).json({ error: e.message }); }
+  try { const pace = setPace(req.body || {}); resetPacing(); res.json({ pace, ...setupView() }); } catch (e) { res.status(400).json({ error: e.message }); }
 });
 api.post('/setup/test-inbox', wrap(async (req, res) => { await testInbox(); res.json(setupView()); }));
 api.post('/setup/check', wrap(async (req, res) => { await checkWaitingKeys(); await checkServer({ port25: req.body?.port25 !== false }); res.json(setupView()); }));
@@ -769,11 +783,12 @@ api.delete('/suppressions/:email', (req, res) => {
   res.json({ ok: true });
 });
 
-const publicSettings = (st) => ({ ...st, cloudflare_api_token: st.cloudflare_api_token ? MASK : '', tms_secret: st.tms_secret ? MASK : '' });
+const publicSettings = (st) => ({ ...st, hostinger_api_token: st.hostinger_api_token ? MASK : '', tech_state: undefined, health_key_hash: undefined, cloudflare_api_token: st.cloudflare_api_token ? MASK : '', tms_secret: st.tms_secret ? MASK : '' });
 api.get('/settings', (req, res) => res.json(publicSettings(getSettings())));
 api.put('/settings', (req, res) => {
   const b = { ...(req.body || {}) };
   if (b.cloudflare_api_token === MASK) delete b.cloudflare_api_token;
+  for (const k of ['hostinger_api_token', 'tech_state', 'health_key_hash']) delete b[k];   // set only through their own routes
   delete b.tms_url; delete b.tms_secret;   // set under /tms
   if ('primary_domain' in b) b.primary_domain = normaliseDomain(b.primary_domain);
   const bad = shiftError(b);

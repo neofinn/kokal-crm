@@ -15,7 +15,7 @@ import { updateStatus } from './updates.js';
 const beats = new Map();
 const started = Date.now();
 export function beat(label) { beats.set(label, Date.now()); }
-const EXPECTED = { queue: 2e3, inbox: 120e3, sweep: 15 * 60e3, forward: 10 * 60e3, keys: 120e3, tms: 60e3 };
+const EXPECTED = { technician: 5 * 60e3, queue: 2e3, inbox: 120e3, sweep: 15 * 60e3, forward: 10 * 60e3, keys: 120e3, tms: 60e3 };
 
 // ---- the health key: made by an admin in Settings, shown once, stored as a hash
 const hash = (k) => crypto.createHash('sha256').update(`kokal-health:${k}`).digest('hex');
@@ -50,6 +50,7 @@ export function serverReport() {
     disk = { free_gb: +(st.bavail * st.bsize / 1e9).toFixed(1), total_gb: +(st.blocks * st.bsize / 1e9).toFixed(1) };
   } catch { /* not available */ }
   const backup = process.env.UPDATE_DIR ? readJson(path.join(process.env.UPDATE_DIR, 'backup.json')) : null;
+  const watchdog = process.env.UPDATE_DIR ? readJson(path.join(process.env.UPDATE_DIR, 'watchdog.json')) : null;
   const workers = config.workers === false ? null : Object.fromEntries(Object.keys(EXPECTED).map((k) => [k, beats.has(k) ? Math.round((Date.now() - beats.get(k)) / 1000) : null]));
   return {
     time: new Date().toISOString(), node: process.version, app_uptime_min: Math.round((Date.now() - started) / 60e3),
@@ -58,6 +59,9 @@ export function serverReport() {
     workers_seconds_since_last_round: workers,
     backup: backup ? { at: backup.at, age_hours: backup.at ? Math.round((Date.now() - new Date(backup.at)) / 36e5) : null, size_mb: backup.size_mb ?? null } : null,
     update: updateStatus(),
+    // What the server's watchdog (deploy/watchdog.sh, every 5 minutes) saw and did.
+    watchdog: watchdog ? { at: watchdog.at, age_min: watchdog.at ? Math.round((Date.now() - new Date(watchdog.at)) / 60e3) : null,
+      checks: watchdog.checks || {}, actions: Array.isArray(watchdog.actions) ? watchdog.actions.slice(-20) : [] } : null,
   };
 }
 
@@ -130,6 +134,11 @@ export function problems(server, co) {
   }
   if (!server.backup) add('warn', 'No backup record found yet.');
   else if (server.backup.age_hours > 36) add('urgent', `The last backup is ${server.backup.age_hours} hours old.`);
+  const wd = server.watchdog;
+  if (wd && wd.age_min > 20) add('warn', `The server's watchdog last ran ${wd.age_min} minutes ago.`);
+  if (wd?.checks?.firewall === 'inactive') add('warn', 'The firewall (ufw) is off. On the server run: sudo ufw allow 22/tcp && sudo ufw allow 80/tcp && sudo ufw allow 443/tcp && sudo ufw allow 25/tcp && sudo ufw --force enable');
+  if (wd?.checks?.port25_out === 'blocked') add('urgent', 'The server can\'t reach other mail servers on port 25: emails can\'t go out.');
+  if (wd?.checks?.https === 'down') add('urgent', 'The CRM doesn\'t answer over HTTPS, even after a restart.');
   if (server.update?.state === 'failed') add('warn', `The last update failed: ${server.update.message}`);
   if (co) {
     const q = co.queue;

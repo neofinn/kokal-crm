@@ -72,6 +72,11 @@ npm run package              # the zip given to companies, in dist/ (packs the l
 * `src/setup.js`: Email setup (domain in, DNS records out, checks).
 * `src/health.js`: the health report (server, queue, senders, replies, backups) at `GET /api/health`, read with the
   health key an admin makes in Settings → Health checks (`Authorization: Bearer <key>`). It only reads.
+* `src/technician.js`: runs in the app every 5 minutes. Reads the health report, checks DNS every 30 minutes and adds
+  missing records at Hostinger when an admin gave it a token (never edits or deletes one), and emails admins new urgent
+  problems. `deploy/watchdog.sh` (systemd `kokal-watchdog.timer`, every 5 minutes) is its server side: starts or
+  restarts the app, frees disk (old images and logs only), takes missed backups, and reports the firewall and port 25.
+  Neither changes sending speed, warm-up, pauses or settings.
 * `src/email-lock.js`: Email setup is for admins only; "Lock now" freezes it until an admin unlocks it with their password.
 * `src/mail/*`: direct sending (`direct.js`), the reply inbox (`inbound-server.js`, `receive.js`), reply
   classification and pacing.
