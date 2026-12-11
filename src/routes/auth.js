@@ -1,6 +1,7 @@
 // Sign-up, sign-in, the company admin page (people) and the platform page (companies).
 import express from 'express';
 import { keyMatches, healthReport } from '../health.js';
+import { lockState } from '../email-lock.js';
 import { placeRoutes } from './places.js';
 import { config } from '../config.js';
 import { sign, unsign } from '../crypto.js';
@@ -53,7 +54,8 @@ authPublic.get('/api/brand', (req, res) => res.json(config.noAuth ? { name: 'Kok
 // manages the DNS zone, or a script with the DNS host's API, can add them without signing in.
 authPublic.get('/api/dkim-waiting', wrap(async (req, res) => {
   const out = [];
-  await eachWorkspace(() => { out.push(...waitingKeys()); });
+  // While a company's Email setup is locked, only the names are listed, not the values.
+  await eachWorkspace(() => { const open = lockState().open; out.push(...waitingKeys().map((k) => (open ? k : { ...k, value: '' }))); });
   res.json(out);
 }));
 // The health report, for a technician or a scheduled agent: needs the company's health key

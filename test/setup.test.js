@@ -327,3 +327,24 @@ test('more than 8 sending subdomains, and one sending pace for all of them', asy
   assert.equal(ov.subdomains[1].account.warmup.on, true);
   await assert.rejects(api('POST', '/accounts/99999/warmup', { on: true }), /No such sender/);
 });
+
+test('while Email setup is locked, record values are hidden: no DKIM keys, no copy-all text, nothing to download', async () => {
+  const open = await api('GET', '/setup');
+  assert.ok(open.subdomains[0].records.some((r) => /^v=DKIM1/.test(r.value)));
+  db.setSettings({ email_locked: '1', email_unlocked_until: '' });
+  try {
+    const ov = await api('GET', '/setup');
+    assert.equal(ov.records_hidden, true);
+    assert.equal(ov.dns_text, '');
+    const all = [...ov.server.records, ...ov.subdomains.flatMap((d) => d.records)];
+    assert.ok(all.length && all.every((r) => r.value === '' && r.hidden));
+    assert.ok(all.some((r) => /_domainkey/.test(r.name)), 'names stay, so you can see what exists');
+    const body = JSON.stringify(ov) + JSON.stringify(await api('GET', '/domains'));
+    assert.doesNotMatch(body, /v=DKIM1|v=spf1|p=MIIB/);
+    const waiting = await (await fetch(`${base}/api/dkim-waiting`)).json();
+    assert.ok(waiting.every((k) => k.value === ''));
+  } finally {
+    db.setSettings({ email_locked: '0' });
+  }
+  assert.equal((await api('GET', '/setup')).records_hidden, undefined);
+});

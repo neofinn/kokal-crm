@@ -12,7 +12,7 @@ import { importRows, upsertContact, mapRow, summarizeImport } from '../import/im
 import nodemailer from 'nodemailer';
 import { enqueue, sendNow, processQueue, resetPacing, pauseByHand, resumeAccount, estimate, outreachAccounts, isMainAccount, mainAccount, currentShift, officeZone, companyTimeZone } from '../mail/queue.js';
 import { isTimeZone } from '../timezones.js';
-import { emailGuard, lockState, lock, unlock } from '../email-lock.js';
+import { emailGuard, lockState, lock, unlock, hideRecordValues } from '../email-lock.js';
 import { makeHealthKey, dropHealthKey, healthKeyView, healthReport } from '../health.js';
 import { technicianRound, technicianView } from '../technician.js';
 import { overview as setupOverview, setupDomain, connectMainMailbox, checkServer, sendTest, dnsText, MAIL_HOSTS, setPace, testInbox, setWarmup } from '../setup.js';
@@ -727,7 +727,18 @@ api.post('/inbound/:id/reopen', (req, res) => {
 });
 
 // ---------------------------------------------------------------- one-step email setup
-const setupView = () => { const ov = setupOverview(); return { ...ov, lock: lockState(), keys: { unreadable: unreadableKeys(), waiting: waitingKeys() }, dns_text: dnsText(ov), main_providers: Object.fromEntries(Object.entries(MAIL_HOSTS).map(([k, v]) => [k, v.label])) }; };
+const setupView = () => {
+  const ov = setupOverview();
+  const lock = lockState();
+  const view = { ...ov, lock, keys: { unreadable: unreadableKeys(), waiting: waitingKeys() }, dns_text: dnsText(ov), main_providers: Object.fromEntries(Object.entries(MAIL_HOSTS).map(([k, v]) => [k, v.label])) };
+  // Locked: the records' values stay hidden until an admin unlocks Email setup.
+  if (lock.open) return view;
+  const hidden = hideRecordValues(view);
+  hidden.keys.waiting = view.keys.waiting.map((k) => ({ ...k, value: '', hidden: true }));
+  return { ...hidden, dns_text: '', records_hidden: true };
+};
+/** Sending domains with their records; values hidden while Email setup is locked. */
+const lockedView = (x) => (lockState().open ? x : hideRecordValues(x));
 api.get('/setup', (req, res) => res.json(setupView()));
 api.post('/setup/domains', wrap(async (req, res) => {
   const b = req.body || {};
@@ -827,7 +838,7 @@ api.get('/shift', (req, res) => {
 });
 
 // ---------------------------------------------------------------- sending domains
-api.get('/domains', (req, res) => res.json(listDomains()));
+api.get('/domains', (req, res) => res.json(lockedView(listDomains())));
 api.get('/domains/suggest', wrap(async (req, res) => {
   const main = normaliseDomain(req.query.domain || getSettings().primary_domain);
   if (!main) return res.status(400).json({ error: 'Enter your main domain first' });
@@ -849,7 +860,7 @@ api.patch('/domains/:id', (req, res) => {
   res.json(getDomain(int(req.params.id)));
 });
 api.delete('/domains/:id', (req, res) => { run('DELETE FROM sending_domains WHERE id = ?', int(req.params.id)); res.json({ ok: true }); });
-api.post('/domains/:id/check', wrap(async (req, res) => res.json(await checkDomain(int(req.params.id)))));
+api.post('/domains/:id/check', wrap(async (req, res) => res.json(lockedView(await checkDomain(int(req.params.id))))));
 api.post('/domains/:id/cloudflare', wrap(async (req, res) => {
   try { res.json(await pushToCloudflare(int(req.params.id), getSettings().cloudflare_api_token)); } catch (e) { res.status(400).json({ error: e.message }); }
 }));

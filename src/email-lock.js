@@ -65,3 +65,18 @@ export function emailGuard(req, res, next) {
   if (c.change && !lockState().open) return res.status(423).json({ error: 'Email settings are locked. Unlock them with your password to make a change.', locked: true });
   return next();
 }
+
+const DNS_TYPES = new Set(['A', 'AAAA', 'MX', 'TXT', 'CNAME', 'NS', 'PTR', 'SRV', 'CAA']);
+/**
+ * While Email setup is locked, DNS record values (DKIM keys, SPF, DMARC, MX…) aren't shown, copied or downloaded:
+ * every { type, name, value } record keeps its type and name, and its value becomes ''. Returns a copy.
+ */
+export function hideRecordValues(x) {
+  if (Array.isArray(x)) return x.map(hideRecordValues);
+  if (!x || typeof x !== 'object') return x;
+  const out = {};
+  for (const [k, v] of Object.entries(x)) out[k] = hideRecordValues(v);
+  if (typeof x.type === 'string' && DNS_TYPES.has(x.type) && typeof x.name === 'string' && 'value' in x) { out.value = ''; out.hidden = true; }
+  if ('found' in x && Array.isArray(x.found) && /_domainkey/.test(x.name || '')) out.found = [];
+  return out;
+}

@@ -1619,11 +1619,13 @@ function lockCard(l) {
 }
 
 // The stored DKIM keys can't be opened (APP_SECRET changed), or new ones are waiting for their DNS records.
+const HIDDEN_VALUE = '<span class="muted">hidden while Email setup is locked</span>';
+
 function keysCard(k) {
   if (!k) return '';
   const bad = k.unreadable?.domains?.length || 0;
   const pw = k.unreadable?.accounts || [];
-  const recs = (k.waiting || []).map((r) => `<tr><td>TXT</td><td><code>${esc(r.name)}</code></td><td class="small"><code style="overflow-wrap:anywhere">${esc(r.value)}</code></td><td><button class="btn sm" data-action="copy" data-v="${esc(r.value)}">Copy</button></td></tr>`).join('');
+  const recs = (k.waiting || []).map((r) => `<tr><td>TXT</td><td><code>${esc(r.name)}</code></td><td class="small">${r.hidden ? HIDDEN_VALUE : `<code style="overflow-wrap:anywhere">${esc(r.value)}</code>`}</td><td>${r.hidden ? '' : `<button class="btn sm" data-action="copy" data-v="${esc(r.value)}">Copy</button>`}</td></tr>`).join('');
   return `${bad || pw.length ? `<div class="card lock-card locked"><div class="lock-row"><div><h2>The DKIM keys can't be opened</h2>
     <p class="small muted">This server's APP_SECRET changed and no backup has the old one, so ${bad ? `${bad} sending domain${bad === 1 ? '' : 's'} can't sign emails` : 'stored passwords can\'t be read'}. Emails wait in the queue. Make new keys, then add their DKIM records to your DNS: emails go out once the records are live.${pw.length ? ` Passwords to type again afterwards: ${pw.map((a) => esc(a.from_email)).join(', ')}.` : ''}</p></div>
     <button class="btn primary" id="renew-keys">Make new DKIM keys</button></div></div>` : ''}
@@ -1697,9 +1699,9 @@ async function renderSetup() {
   const srvChk = checkOf({ last_check: srv.last_check });
   if (ck?.ptr) srvChk[`PTR:${srv.ip}`] = { status: ck.ptr.ok ? 'ok' : ck.ptr.found.length ? 'different' : 'missing' };
   const recRow = (r, c, copy = true) => `<tr><td>${r.type}</td><td><code>${esc(r.host)}</code><div class="sub">${esc(r.name)}</div></td>
-    <td class="small" style="max-width:420px"><code style="overflow-wrap:anywhere">${r.priority != null ? `${r.priority} ` : ''}${esc(r.value)}</code><div class="sub">${esc(r.purpose)}</div></td>
+    <td class="small" style="max-width:420px">${r.hidden ? HIDDEN_VALUE : `<code style="overflow-wrap:anywhere">${r.priority != null ? `${r.priority} ` : ''}${esc(r.value)}</code>`}<div class="sub">${esc(r.purpose)}</div></td>
     <td>${c ? `<span class="badge ${c.status === 'ok' ? 'b-replied' : 'b-bounced'}">${STATUS_TEXT[c.status]}</span>` : '<span class="muted small">not checked</span>'}</td>
-    <td>${r.panel || !copy ? '' : `<button class="btn sm" data-action="copy" data-v="${esc(r.value)}">Copy</button>`}</td></tr>`;
+    <td>${r.panel || !copy || r.hidden ? '' : `<button class="btn sm" data-action="copy" data-v="${esc(r.value)}">Copy</button>`}</td></tr>`;
   const recTable = (recs, chk, copy = true) => `<div class="table-wrap"><table><thead><tr><th>Type</th><th>Host</th><th>Value</th><th>Status</th><th></th></tr></thead><tbody>
     ${recs.map((r) => recRow(r, chk[`${r.type}:${r.name}`], copy)).join('')}</tbody></table></div>`;
   const allOk = (recs, chk) => recs.length && recs.every((r) => chk[`${r.type}:${r.name}`]?.status === 'ok');
@@ -1758,7 +1760,8 @@ async function renderSetup() {
     return `<span class="badge ${paused ? 'b-out_of_office' : n === d.records.length ? 'b-replied' : d.last_check ? 'b-bounced' : ''}">${esc(d.domain.split('.')[0])} · ${paused ? 'paused' : d.last_check ? `${n} of ${d.records.length} found` : 'not checked'}</span>`;
   }).join('')}
       </div>
-      <div class="toolbar"><button class="btn primary" id="s-pdf">Download PDF</button><button class="btn" data-action="copy" data-v="${esc(ov.dns_text)}">Copy all records</button><button class="btn" id="s-check">Check everything</button><span class="small muted" id="s-check-out"></span></div>
+      ${ov.records_hidden ? `<p class="small muted">The records' values are hidden while Email setup is locked. Unlock it to see, copy or download them.</p>` : ''}
+      <div class="toolbar">${ov.records_hidden ? '' : `<button class="btn primary" id="s-pdf">Download PDF</button><button class="btn" data-action="copy" data-v="${esc(ov.dns_text)}">Copy all records</button>`}<button class="btn" id="s-check">Check everything</button><span class="small muted" id="s-check-out"></span></div>
       <details class="sd" ${allOk(srv.records, srvChk) ? '' : 'open'}><summary class="sd-head"><b>${dnsK ? 'Add these once at your DNS host' : srv.shared ? 'Reply inbox' : 'Mail server and reply inbox'}</b> ${allOk(srv.records, srvChk) ? '<span class="badge b-replied">all records found</span>' : ''}<span class="muted small">${esc(srv.mail_host)} · ${esc(srv.ip || 'IP not known yet')}</span></summary>
         ${srv.ip ? '' : '<p class="err small">' + APP + ' couldn\'t find this server\'s IP. Enter it under “More options” in step 1 (Hostinger hPanel → VPS → Overview).</p>'}
         ${recTable(srv.records, srvChk)}</details>
