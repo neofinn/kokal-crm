@@ -350,6 +350,7 @@ const DEFAULT_SETTINGS = {
   dns_mode: '',                    // 'kokal': Kokal's DNS answers for the sending subdomains (once handed to it); 'host': add every record at your DNS host
   dns_check: '',                   // last NS (delegation) check, JSON
   server_check: '',               // last result of Email setup → Check (JSON)
+  inbox_test: '',                 // last reply inbox test from Email setup (JSON)
   reply_to_address: '',            // the one Reply-To on every outreach email, e.g. replies@reply.acme.com
   forward_replies_to: '',          // optional: forward replies that need a person to this mailbox (e.g. sales@acme.com)          // mailbox name on each sending subdomain (hello@go.acme.com)      // who hosts the mailboxes (quick setup fills in SMTP/IMAP from this)
   cloudflare_api_token: '',        // optional: lets the domain wizard create DNS records for you

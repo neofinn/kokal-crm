@@ -5,11 +5,12 @@
 //    replies and all bounces itself, so there is one inbox for everything,
 //  - lists every DNS record. Your main domain, its Outlook / Microsoft 365 mail and its
 //    DNS records stay exactly as they are: Kokal only adds records for new subdomains.
+import crypto from 'node:crypto';
 import { all, get, run, tx, getSettings, setSettings } from './db.js';
 import { encrypt, decrypt } from './crypto.js';
 import { createDomain, getDomain, checkDomain, detectServerIp, ipBlocklists, reverseName } from './domains/domains.js';
 import { suggestSubdomains, normaliseDomain, isValidDomain } from './domains/plan.js';
-import { SPEED_PRESETS, dailyAllowance } from './mail/pacing.js';
+import { SPEED_PRESETS, dailyAllowance, speedWarnings } from './mail/pacing.js';
 import { isMainAccount } from './mail/queue.js';
 import { inboxAccount } from './mail/receive.js';
 import { createDirectTransport } from './mail/direct.js';
@@ -26,7 +27,7 @@ export const MAIL_HOSTS = {
 };
 
 const SPEED = 'outlook-safe';   // every new sender warms up slowly and stays under Outlook's limits
-const MAX_SUBDOMAINS = 8;
+export const MAX_SUBDOMAINS = 20;
 const IPV4 = /^(25[0-5]|2[0-4]\d|1?\d?\d)(\.(25[0-5]|2[0-4]\d|1?\d?\d)){3}$/;
 const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
@@ -101,7 +102,10 @@ export function overview() {
     },
     subdomains: rows,
     dns: { available: dnsAvailable(), mode, ns: nameServer(s), zones, self: dnsCheck?.self || null, checked_at: dnsCheck?.checked_at || null },
-    main_mailbox: mainAcc ? { id: mainAcc.id, email: mainAcc.from_email, name: mainAcc.from_name } : null,
+    main_mailbox: mainAcc ? { id: mainAcc.id, email: mainAcc.from_email, name: mainAcc.from_name, needs_password: mainAcc.transport === 'smtp' && !mainAcc.smtp_pass } : null,
+    max_subdomains: MAX_SUBDOMAINS,
+    pace: paceView(),
+    inbox_test: inboxTestView(),
     ready: rows.length > 0 && rows.every((r) => r.account) && !!s.server_ip,
   };
 }
@@ -245,6 +249,80 @@ export async function sendTest({ to, accountId } = {}) {
   });
   return { from: acc.from_email, to: addr, response: info.response, mx: info.mx };
 }
+
+// ---- Sending pace: one setting for every sending subdomain (Settings, Mailboxes edits them one by one).
+export const PACE_PRESETS = ['new-domain', 'outlook-safe', 'balanced'];
+const PACE_FIELDS = ['min_delay_sec', 'max_delay_sec', 'per_minute', 'daily_limit', 'warmup_enabled', 'warmup_start', 'warmup_increment', 'provider_caps'];
+
+/** The pace of the sending subdomains, as the first of them has it, and what it allows today in all. */
+export function paceView() {
+  const accs = all("SELECT * FROM mail_accounts WHERE role = 'outreach' AND transport = 'direct' ORDER BY id");
+  if (!accs.length) return null;
+  const a = accs[0];
+  const same = accs.every((x) => PACE_FIELDS.every((k) => String(x[k] ?? '') === String(a[k] ?? '')));
+  return {
+    preset: same && PACE_PRESETS.includes(a.speed_preset) ? a.speed_preset : 'custom', mixed: !same,
+    daily_limit: a.daily_limit, min_delay_sec: a.min_delay_sec, max_delay_sec: a.max_delay_sec, warmup_enabled: !!a.warmup_enabled,
+    senders: accs.length, today: accs.filter((x) => x.active).reduce((n, x) => n + dailyAllowance(x), 0),
+    full: accs.filter((x) => x.active).reduce((n, x) => n + (Number(x.daily_limit) || 0), 0),
+    warnings: speedWarnings(a),
+    presets: Object.fromEntries(PACE_PRESETS.map((k) => [k, { label: SPEED_PRESETS[k].label, daily_limit: SPEED_PRESETS[k].daily_limit, min_delay_sec: SPEED_PRESETS[k].min_delay_sec, max_delay_sec: SPEED_PRESETS[k].max_delay_sec }])),
+  };
+}
+
+/**
+ * Set the pace of every sending subdomain: a preset, or your own numbers on top of one. Sending hours and
+ * days stay as they are (they are the company's office hours). Warm-up keeps its start date.
+ */
+export function setPace({ preset = 'outlook-safe', daily_limit, min_delay_sec, max_delay_sec, warmup_enabled } = {}) {
+  const base = SPEED_PRESETS[PACE_PRESETS.includes(preset) ? preset : 'outlook-safe'];
+  const custom = preset === 'custom';
+  const v = {
+    min_delay_sec: base.min_delay_sec, max_delay_sec: base.max_delay_sec, per_minute: base.per_minute, daily_limit: base.daily_limit,
+    warmup_enabled: base.warmup_enabled, warmup_start: base.warmup_start, warmup_increment: base.warmup_increment,
+    provider_caps: JSON.stringify(base.provider_caps), speed_preset: custom ? 'custom' : preset,
+  };
+  const num = (x, lo, hi, name) => {
+    const n = Math.round(Number(x));
+    if (!Number.isFinite(n) || n < lo || n > hi) throw new Error(`${name} must be between ${lo} and ${hi}`);
+    return n;
+  };
+  if (custom) {
+    if (daily_limit !== undefined) v.daily_limit = num(daily_limit, 1, 500, 'Emails a day per subdomain');
+    if (min_delay_sec !== undefined) v.min_delay_sec = num(min_delay_sec, 10, 3600, 'Shortest gap');
+    if (max_delay_sec !== undefined) v.max_delay_sec = num(max_delay_sec, 10, 7200, 'Longest gap');
+    if (v.max_delay_sec < v.min_delay_sec) throw new Error('The longest gap must be at least the shortest gap');
+    if (warmup_enabled !== undefined) v.warmup_enabled = warmup_enabled ? 1 : 0;
+    v.per_minute = Math.max(1, Math.floor(60 / v.min_delay_sec));
+  }
+  const keys = Object.keys(v);
+  const ids = all("SELECT id FROM mail_accounts WHERE role = 'outreach' AND transport = 'direct'").map((r) => r.id);
+  tx(() => { for (const id of ids) run(`UPDATE mail_accounts SET ${keys.map((k) => `${k} = ?`).join(', ')} WHERE id = ?`, ...keys.map((k) => v[k]), id); });
+  return paceView();
+}
+
+// ---- Reply inbox test: an email from this server to the reply address, through DNS and port 25 like any reply,
+// then a test forward to the mailbox replies are forwarded to. receive.js spots it by its header.
+export async function testInbox() {
+  const s = getSettings();
+  if (!s.reply_domain) throw new Error('Set up your domain first');
+  const token = crypto.randomBytes(8).toString('hex');
+  const state = { token, sent_at: new Date().toISOString(), state: 'sent', to: s.reply_to_address || `replies@${s.reply_domain}` };
+  setSettings({ inbox_test: JSON.stringify(state) });
+  const d = get('SELECT * FROM sending_domains WHERE domain = ? AND dkim_private IS NOT NULL', s.reply_domain);
+  const dkim = d ? { domainName: d.domain, keySelector: d.dkim_selector, privateKey: decrypt(d.dkim_private) } : undefined;
+  try {
+    await createDirectTransport({ heloName: s.mail_host || undefined, dkim }).sendMail({
+      from: { name: 'Kokal inbox test', address: `inbox-test@${s.reply_domain}` }, to: state.to,
+      subject: `Kokal inbox test ${token}`, text: 'A test of the reply inbox. Kokal files it away by itself.',
+      headers: { 'X-Kokal-Inbox-Test': token }, envelope: { from: `bounce@${s.reply_domain}`, to: [state.to] },
+    });
+  } catch (e) {
+    setSettings({ inbox_test: JSON.stringify({ ...state, state: 'failed', error: `Couldn't deliver to ${state.to}: ${e.response || e.message}` }) });
+  }
+  return inboxTestView();
+}
+export const inboxTestView = () => json(getSettings().inbox_test, null);
 
 /** All DNS records as text, ready to paste into a ticket or a DNS import box. */
 export function dnsText(ov = overview()) {
