@@ -1,5 +1,6 @@
 // Sign-up, sign-in, the company admin page (people) and the platform page (companies).
 import express from 'express';
+import { keyMatches, healthReport } from '../health.js';
 import { placeRoutes } from './places.js';
 import { config } from '../config.js';
 import { sign, unsign } from '../crypto.js';
@@ -54,6 +55,15 @@ authPublic.get('/api/dkim-waiting', wrap(async (req, res) => {
   const out = [];
   await eachWorkspace(() => { out.push(...waitingKeys()); });
   res.json(out);
+}));
+// The health report, for a technician or a scheduled agent: needs the company's health key
+// (Settings → Health checks) as "Authorization: Bearer <key>". No key, or a wrong one: 401.
+authPublic.get('/api/health', wrap(async (req, res) => {
+  const key = String(req.headers.authorization || '').replace(/^Bearer\s+/i, '').trim();
+  let report = null;
+  if (key) await eachWorkspace(() => { if (!report && keyMatches(key)) report = healthReport({ mark: true }); });
+  if (!report) return res.status(401).json({ error: 'Send the health key from Settings → Health checks as Authorization: Bearer <key>' });
+  res.set('Cache-Control', 'no-store').json(report);
 }));
 authPublic.get('/api/me', (req, res) => {
   if (config.noAuth) return res.json({ authenticated: true, auth_required: false, public_url: config.publicUrl });

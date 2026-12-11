@@ -13,6 +13,7 @@ import nodemailer from 'nodemailer';
 import { enqueue, sendNow, processQueue, resetPacing, pauseByHand, resumeAccount, estimate, outreachAccounts, isMainAccount, mainAccount, currentShift, officeZone, companyTimeZone } from '../mail/queue.js';
 import { isTimeZone } from '../timezones.js';
 import { emailGuard, lockState, lock, unlock } from '../email-lock.js';
+import { makeHealthKey, dropHealthKey, healthKeyView, healthReport } from '../health.js';
 import { overview as setupOverview, setupDomain, connectMainMailbox, checkServer, sendTest, dnsText, MAIL_HOSTS, setPace, testInbox, setWarmup } from '../setup.js';
 import { SPEED_PRESETS, simulate, speedWarnings, dailyAllowance, inShift, nextShiftOpening } from '../mail/pacing.js';
 import { createDomain, getDomain, listDomains, checkDomain, availability, pushToCloudflare } from '../domains/domains.js';
@@ -544,6 +545,13 @@ api.post('/accounts/:id/resume', (req, res) => {
   resumeAccount(int(req.params.id));
   res.json({ ok: true });
 });
+// ---------------------------------------------------------------- health checks (admins)
+const adminOnly = (req, res, next) => (config.noAuth || req.user?.role === 'admin' ? next() : res.status(403).json({ error: 'Only your company admins can change health checks' }));
+api.get('/health-key', adminOnly, (req, res) => res.json(healthKeyView()));
+api.post('/health-key', adminOnly, (req, res) => res.json({ key: makeHealthKey(), ...healthKeyView() }));
+api.delete('/health-key', adminOnly, (req, res) => { dropHealthKey(); res.json(healthKeyView()); });
+api.get('/health-report', adminOnly, (req, res) => res.json(healthReport()));
+
 api.post('/accounts/:id/warmup', (req, res) => {
   try { res.json({ warmup: setWarmup(int(req.params.id), !!req.body?.on) }); } catch (e) { res.status(e.status || 400).json({ error: e.message }); }
 });

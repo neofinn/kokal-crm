@@ -22,7 +22,7 @@ const ALIAS = {
   exceljs: path.join(root, 'node_modules/exceljs/dist/exceljs.min.js'),
   'csv-parse/sync': path.join(root, 'node_modules/csv-parse/dist/esm/sync.js'),
 };
-const REPLACE = { [path.join(root, 'src/config.js')]: shim('config.js'), [path.join(root, 'src/crypto.js')]: shim('crypto-app.js') };
+const REPLACE = { [path.join(root, 'src/config.js')]: shim('config.js'), [path.join(root, 'src/health.js')]: shim('health.js'), [path.join(root, 'src/crypto.js')]: shim('crypto-app.js') };
 
 const demoPlugin = {
   name: 'kokal-demo',

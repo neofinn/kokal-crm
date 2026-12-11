@@ -70,6 +70,8 @@ npm run package              # the zip given to companies, in dist/ (packs the l
 * `src/server.js`: the app and its background workers (send queue, inbox, sweeps).
 * `src/platform.js` and `src/routes/auth.js`: first-run setup, branding, sign-up, sign-in and users.
 * `src/setup.js`: Email setup (domain in, DNS records out, checks).
+* `src/health.js`: the health report (server, queue, senders, replies, backups) at `GET /api/health`, read with the
+  health key an admin makes in Settings → Health checks (`Authorization: Bearer <key>`). It only reads.
 * `src/email-lock.js`: Email setup is for admins only; "Lock now" freezes it until an admin unlocks it with their password.
 * `src/mail/*`: direct sending (`direct.js`), the reply inbox (`inbound-server.js`, `receive.js`), reply
   classification and pacing.

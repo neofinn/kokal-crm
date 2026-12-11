@@ -14,6 +14,7 @@ import { startInboundServer } from './mail/inbound-server.js';
 import { retryForwards } from './mail/receive.js';
 import { requeueKeyFailures } from './mail/sender.js';
 import { checkWaitingKeys, holdUncheckedKeys } from './domains/renew.js';
+import { beat } from './health.js';
 import { startDnsServer } from './dns/server.js';
 import { pushTms } from './tms.js';
 
@@ -62,7 +63,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
       const tick = async () => {
         if (busy) return;
         busy = true;
-        try { await eachWorkspace(fn); } catch (e) { console.error(`[${label}]`, e); } finally { busy = false; }
+        try { await eachWorkspace(fn); beat(label); } catch (e) { console.error(`[${label}]`, e); } finally { busy = false; }
       };
       setTimeout(() => { tick(); setInterval(tick, ms).unref(); }, first).unref();
     };

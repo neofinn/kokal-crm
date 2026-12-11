@@ -358,7 +358,10 @@ const DEFAULT_SETTINGS = {
   cloudflare_api_token: '',        // optional: lets the domain wizard create DNS records for you
   bounce_pause_rate: '0.08',
   dkim_hold_done: '',              // once: unchecked subdomains wait for their DKIM record
-  resume_after_minutes: '5',       // an automatic pause (bounces, "slow down") ends after this many minutes       // auto-pause an account when >8% of its last 50 emails bounced
+  resume_after_minutes: '5',
+  health_key_hash: '',             // GET /api/health with this key (Settings → Health checks); stored hashed
+  health_key_made_at: '',
+  health_last_read_at: '',       // an automatic pause (bounces, "slow down") ends after this many minutes       // auto-pause an account when >8% of its last 50 emails bounced
   notify_account_manager: '1',     // email the account manager a handover when an account is assigned to them
   // Sending hours (the "shift"): outreach goes out only between these times on these days.
   shift_start: '09:00',

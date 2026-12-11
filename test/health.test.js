@@ -1,0 +1,68 @@
+import { test, before, after } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+
+const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'kokal-health-'));
+process.env.DATA_DIR = dir;
+process.env.DB_PATH = path.join(dir, 't.sqlite');
+process.env.DISABLE_WORKERS = '1';
+process.env.KOKAL_NO_AUTH = '1';
+process.env.KOKAL_NO_DNS = '1';
+process.env.UPDATE_DIR = path.join(dir, 'update');
+fs.mkdirSync(process.env.UPDATE_DIR);
+
+let server, base, db, health;
+before(async () => {
+  const { createApp } = await import('../src/server.js');
+  db = await import('../src/db.js');
+  health = await import('../src/health.js');
+  server = createApp().listen(0, '127.0.0.1');
+  await new Promise((r) => server.once('listening', r));
+  base = `http://127.0.0.1:${server.address().port}`;
+});
+after(() => { server?.close(); fs.rmSync(dir, { recursive: true, force: true }); });
+
+const call = (url, opts = {}) => fetch(`${base}/api${url}`, opts).then(async (r) => ({ status: r.status, body: await r.json() }));
+
+test('the health report needs the health key, and lists problems in plain words', async () => {
+  assert.equal((await call('/health')).status, 401);
+  assert.equal((await call('/health', { headers: { Authorization: 'Bearer nope' } })).status, 401, 'no key made yet');
+
+  const made = await call('/health-key', { method: 'POST' });
+  assert.match(made.body.key, /^kh_/);
+  assert.equal(made.body.on, true);
+  assert.equal(db.getSettings().health_key_hash.includes(made.body.key), false, 'stored hashed');
+  assert.equal((await call('/health', { headers: { Authorization: 'Bearer kh_wrong' } })).status, 401);
+
+  // A paused sender, a backup two days old and emails stuck in "sending" show up as problems.
+  db.run("INSERT INTO mail_accounts (name, from_email, smtp_host, role, transport, paused_until, paused_at, pause_reason) VALUES ('s', 'hello@go.acme.test', 'kokal', 'outreach', 'direct', datetime('now', '+4 minutes'), datetime('now'), 'Bounce rate 12%')");
+  db.run("INSERT INTO messages (token, to_email, subject, status) VALUES ('h1', 'a@b.test', 's', 'sending')");
+  fs.writeFileSync(path.join(process.env.UPDATE_DIR, 'backup.json'), JSON.stringify({ at: new Date(Date.now() - 48 * 36e5).toISOString(), size_mb: 12 }));
+  const r = await call('/health', { headers: { Authorization: `Bearer ${made.body.key}` } });
+  assert.equal(r.status, 200);
+  assert.equal(r.body.ok, false);
+  const texts = r.body.problems.map((p) => p.text).join('\n');
+  assert.match(texts, /The last backup is 48 hours old/);
+  assert.match(texts, /hello@go\.acme\.test is paused \(Bounce rate 12%\); resumes in [3-4] min/);
+  assert.match(texts, /1 emails are stuck in "sending"/);
+  assert.equal(r.body.problems[0].level, 'urgent', 'worst first');
+  assert.equal(r.body.server.backup.size_mb, 12);
+  assert.ok(r.body.server.disk.free_gb > 0);
+  assert.equal(r.body.company.senders[0].email, 'hello@go.acme.test');
+  assert.ok(health.healthKeyView().last_read_at);
+
+  // A new key replaces the old one; turning off stops it.
+  const again = await call('/health-key', { method: 'POST' });
+  assert.equal((await call('/health', { headers: { Authorization: `Bearer ${made.body.key}` } })).status, 401);
+  assert.equal((await call('/health', { headers: { Authorization: `Bearer ${again.body.key}` } })).status, 200);
+  await call('/health-key', { method: 'DELETE' });
+  assert.equal((await call('/health', { headers: { Authorization: `Bearer ${again.body.key}` } })).status, 401);
+});
+
+test('a worker that stopped is reported', () => {
+  const p = health.problems({ memory: { free_mb: 500 }, disk: { free_gb: 1.5 }, workers_seconds_since_last_round: { queue: 900, inbox: 30 }, backup: { age_hours: 2 } }, null);
+  assert.deepEqual(p.map((x) => x.level), ['urgent', 'urgent']);
+  assert.match(p.map((x) => x.text).join(' '), /1\.5 GB of disk left.*queue worker hasn't finished a round in 15 minutes/s);
+});

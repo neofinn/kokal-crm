@@ -1967,6 +1967,33 @@ function renderUpdatesSoon() {
   }, 4000);
 }
 
+/** Settings → Health checks: a key that lets a technician or a scheduled agent read the health report. */
+async function renderHealthCard(newKey = '') {
+  const box = $('#health-card');
+  if (!box) return;
+  let h, rep = null;
+  try { [h, rep] = await Promise.all([GET('/health-key'), GET('/health-report').catch(() => null)]); } catch { box.innerHTML = ''; return; }
+  const when = (t) => (t ? new Date(t).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' }) : 'never');
+  const list = rep?.problems || [];
+  box.innerHTML = `<div class="card"><h2>Health checks</h2>
+    <p class="small muted">What a technician checks: the server's disk, memory and backups, the send queue, paused senders, bounces, DKIM records and the reply inbox.</p>
+    ${rep ? (list.length ? `<ul class="small">${list.map((p) => `<li class="${p.level === 'urgent' ? 'err' : ''}">${esc(p.text)}</li>`).join('')}</ul>` : '<p class="small"><span class="badge b-replied">all well</span></p>') : ''}
+    <p class="small">${h.on ? `Health key made ${when(h.made_at)}. Last read ${when(h.last_read_at)}.` : 'No health key yet. Make one to let a technician or a scheduled agent read this report without signing in.'}</p>
+    ${newKey ? `<div class="notice small">Copy this key now. It isn't shown again:<br><code style="overflow-wrap:anywhere">${esc(newKey)}</code>
+      <div><button class="btn sm" data-action="copy" data-v="${esc(newKey)}">Copy</button></div>
+      It reads the report at <code>${esc(location.origin)}/api/health</code>, sent as <code>Authorization: Bearer &lt;key&gt;</code>. It can only read; it can't change anything.</div>` : ''}
+    <div class="toolbar"><button class="btn" id="hk-make">${h.on ? 'Make a new key' : 'Make a health key'}</button>${h.on ? '<button class="btn" id="hk-drop">Turn off</button>' : ''}</div></div>`;
+  $('#hk-make').addEventListener('click', () => run(async () => {
+    if (h.on && !confirm('Make a new key? The old one stops working.')) return;
+    const r = await api('POST', '/health-key');
+    renderHealthCard(r.key);
+  }));
+  $('#hk-drop')?.addEventListener('click', () => run(async () => {
+    if (!confirm('Turn off health checks? The key stops working.')) return;
+    await api('DELETE', '/health-key'); renderHealthCard();
+  }));
+}
+
 async function renderSettings() {
   const [accs, s, sup, tpls] = await Promise.all([accounts(true), GET('/settings'), GET('/suppressions'), templates(true)]);
   view.innerHTML = `<div class="head"><h1>Settings</h1></div>
@@ -1979,6 +2006,7 @@ async function renderSettings() {
         <div><button class="btn">Save branding</button></div></form></div>` : ''}
     ${ME.is_admin && (!ME.multi_company || ME.platform_admin) ? '<div id="updates-card"></div>' : ''}
     ${ME.is_admin || !ME.auth_required ? '<div id="tms-card"></div>' : ''}
+    ${ME.is_admin || !ME.auth_required ? '<div id="health-card"></div>' : ''}
     ${ME.user ? `<div class="card"><h2>Your account</h2><p class="small muted">${esc(ME.user.name)} · ${esc(ME.user.email)} · ${ME.is_admin ? 'admin' : 'member'} of ${esc(ME.workspace.name)}</p>
       <form class="form" id="pwf"><div class="row"><label>Current password<input type="password" name="current" autocomplete="current-password" required></label>
         <label>New password<input type="password" name="password" autocomplete="new-password" minlength="8" required></label></div>
@@ -2051,6 +2079,7 @@ ${a.warnings.length ? `<div class="sub err">${a.warnings.length} speed warning${
       <div style="max-height:260px;overflow:auto">${sup.map((x) => `<div class="small">${esc(x.email)} <span class="badge b-${esc(x.reason)}">${esc(LABEL_TEXT[x.reason] || x.reason)}</span> <button class="link small" data-action="unsup" data-email="${esc(x.email)}">remove</button></div>`).join('')}</div>
     </div>`;
   renderUpdates();
+  renderHealthCard();
   renderTmsLink();
   $('#add-acc').addEventListener('click', () => accountForm({}));
   $('#brf')?.addEventListener('submit', (e) => run(async () => {
