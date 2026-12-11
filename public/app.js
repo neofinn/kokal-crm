@@ -1587,11 +1587,12 @@ function htmlText(html) { const d = document.createElement('div'); d.innerHTML =
 // Each sending subdomain warms up on its own: 10 emails a day, +5 a day, up to 120, on weekdays.
 const WARM = { start: 10, step: 5, cap: 120 };
 /** Working days to send `total` emails from `n` brand-new subdomains, and the daily total once warmed up. */
-function sendingPlan(n, total = 1000) {
+function sendingPlan(n, total = 1000, pace = null) {
+  const w = pace ? { start: pace.warmup_enabled ? Math.min(WARM.start, pace.daily_limit) : pace.daily_limit, step: WARM.step, cap: pace.daily_limit } : WARM;
   let days = 0, sent = 0;
-  while (sent < total && days < 400) { sent += n * Math.min(WARM.cap, WARM.start + days * WARM.step); days++; }
-  const perDay = n * WARM.cap;
-  return { firstDays: days, perDay, warmDays: Math.ceil(total / perDay), weeks: Math.ceil((WARM.cap - WARM.start) / WARM.step / 5) };
+  while (sent < total && days < 400) { sent += n * Math.min(w.cap, w.start + days * w.step); days++; }
+  const perDay = n * w.cap;
+  return { firstDays: days, perDay, warmDays: Math.ceil(total / perDay), weeks: Math.ceil((w.cap - w.start) / w.step / 5) };
 }
 /** Offer a generated file. The demo preview blocks plain downloads, so it can supply its own saver. */
 async function saveFile(name, bytes, type) {
@@ -1631,6 +1632,38 @@ function keysCard(k) {
     <div class="table-wrap"><table><thead><tr><th>Type</th><th>Host</th><th>Value</th><th></th></tr></thead><tbody>${recs}</tbody></table></div></div>` : ''}`;
 }
 
+/** What the reply inbox test found, in a line. */
+function inboxTestText(t, live = false) {
+  if (!t) return '';
+  const secs = t.arrived_at ? Math.max(0, Math.round((new Date(t.arrived_at) - new Date(t.sent_at)) / 1000)) : null;
+  if (t.state === 'failed') return `<span class="err">${esc(t.error)}</span>`;
+  if (t.state === 'sent') {
+    const late = !live && Date.now() - new Date(t.sent_at) > 120e3;
+    return late ? `<span class="err">The test email to ${esc(t.to)} never arrived. Check the MX record of the reply domain and that port 25 is open to the internet.</span>` : `<span class="muted">Sent to ${esc(t.to)}, waiting for it to arrive…</span>`;
+  }
+  const arrived = `<span class="ok">Arrived in ${secs} s.</span>`;
+  if (t.state === 'arrived') return `${arrived} <span class="muted">Forwarding a test…</span>`;
+  if (!t.forward) return `${arrived} Replies that need you aren't forwarded anywhere: set an address in step 1.`;
+  return t.forward.ok ? `${arrived} <span class="ok">A test was forwarded to ${esc(t.forward.to)}.</span> Check that mailbox, and its junk folder.`
+    : `${arrived} <span class="err">Forwarding to ${esc(t.forward.to)} failed: ${esc(t.forward.error)}</span>`;
+}
+
+/** One sending pace for every sending subdomain. */
+function paceCard(p) {
+  const opt = (k, label) => `<option value="${k}" ${p.preset === k ? 'selected' : ''}>${esc(label)}</option>`;
+  return `<div class="card"><h2>Sending pace</h2>
+    <p class="small muted">For all ${p.senders} sending subdomains. Today they can send <b>${p.today.toLocaleString()}</b> in all${p.today < p.full ? `, rising to ${p.full.toLocaleString()} a day as warm-up ends` : ''}. Emails go out only in your sending hours. Faster isn't better for new subdomains: too much too soon lands in spam.${p.mixed ? ' The subdomains have different settings now; saving makes them the same.' : ''}</p>
+    <form class="form" id="s-pace"><div class="row">
+      <label>Pace<select name="preset">${Object.entries(p.presets).map(([k, v]) => opt(k, v.label)).join('')}${opt('custom', 'Custom')}</select></label>
+      <label>Emails a day, per subdomain<input name="daily_limit" type="number" min="1" max="500" value="${p.daily_limit}"></label>
+      <label>Shortest gap (seconds)<input name="min_delay_sec" type="number" min="10" max="3600" value="${p.min_delay_sec}"></label>
+      <label>Longest gap (seconds)<input name="max_delay_sec" type="number" min="10" max="7200" value="${p.max_delay_sec}"></label>
+    </div>
+    <label class="check"><input type="checkbox" name="warmup_enabled" ${p.warmup_enabled ? 'checked' : ''}> Warm up: start low and add a few more each day</label>
+    ${p.warnings.length ? `<ul class="small err">${p.warnings.map((w) => `<li>${esc(w)}</li>`).join('')}</ul>` : ''}
+    <div><button class="btn primary">Save pace</button></div></form></div>`;
+}
+
 async function renderSetup() {
   if (ME.auth_required && !ME.is_admin) {
     view.innerHTML = `<div class="head"><h1>Email setup</h1></div><div class="notice">Only your company admins can open Email setup. Ask one of them if something about sending needs to change.</div>`;
@@ -1639,6 +1672,7 @@ async function renderSetup() {
   const [ov, st] = await Promise.all([GET('/setup'), GET('/settings')]);
   const tz = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
   const hasDomains = ov.subdomains.length > 0;
+  const counts = [...new Set([1, 2, 3, 4, 5, 6, 7, 8, 10, 12, 15, 20, ov.subdomains.length].filter((n) => n >= 1 && n <= (ov.max_subdomains || 8)))].sort((a, b) => a - b);
   const srv = ov.server;
   const ck = srv.check;
   const checkOf = (d) => Object.fromEntries((d?.last_check?.checks || []).map((c) => [`${c.type}:${c.name}`, c]));
@@ -1665,9 +1699,9 @@ async function renderSetup() {
       <form class="form" id="s1"><div class="row">
         <label>Main domain<input name="main_domain" required value="${esc(ov.main_domain)}" placeholder="yourcompany.com" autocapitalize="off" spellcheck="false" ${ov.locked_domain ? 'readonly title="The domain you signed up with"' : ''}></label>
       </div>
-      <div class="lbl-group"><span class="lbl-t">How many sending subdomains <span class="muted small">(5 is a good start; you can add more later)</span></span>
+      <div class="lbl-group"><span class="lbl-t">How many sending subdomains <span class="muted small">(5 is a good start; you can add more later, up to ${ov.max_subdomains || 8})</span></span>
         <input type="hidden" name="count" id="s-count" value="${ov.subdomains.length || 5}">
-        <div class="seg" role="radiogroup" aria-label="Sending subdomains">${[1, 2, 3, 4, 5, 6, 7, 8].map((n) => `<button type="button" role="radio" data-n="${n}" aria-checked="${(ov.subdomains.length || 5) === n}" ${n < ov.subdomains.length ? 'disabled title="You can add subdomains, not remove them"' : ''}>${n}</button>`).join('')}</div>
+        <div class="seg" role="radiogroup" aria-label="Sending subdomains">${counts.map((n) => `<button type="button" role="radio" data-n="${n}" aria-checked="${(ov.subdomains.length || 5) === n}" ${n < ov.subdomains.length ? 'disabled title="You can add subdomains, not remove them"' : ''}>${n}</button>`).join('')}</div>
         <div class="plan-box" id="s-plan"></div></div>
       <div class="row">
         <label>Sender name (what people see)<input name="sender_name" value="${esc(ov.sender_name)}" placeholder="Your company name"></label>
@@ -1680,7 +1714,7 @@ async function renderSetup() {
         ${srv.ip_fixed ? '' : `<label>Server IP <span class="muted small">(found automatically)</span><input name="server_ip" value="${esc(srv.ip)}" placeholder="72.61.10.20" inputmode="decimal"></label>`}
       </div></details>
       <div><button class="btn primary">${hasDomains ? 'Update' : 'Show my DNS settings'}</button></div></form>
-      <p class="small muted">No mailboxes, no email provider and no passwords: ${APP} is the mail server. It creates the sending addresses on the subdomains itself. Each subdomain warms up on its own, 10 emails a day at first rising to 120 a day, on weekdays in office hours. More subdomains send more each day without pushing any one of them harder. You can add more later, up to 8.</p>
+      <p class="small muted">No mailboxes, no email provider and no passwords: ${APP} is the mail server. It creates the sending addresses on the subdomains itself. Each subdomain warms up on its own at the pace set under Sending pace, on weekdays in your sending hours. More subdomains send more each day without pushing any one of them harder. You can add more later, up to ${ov.max_subdomains || 8}.</p>
     </div>
 
     ${hasDomains ? `<div class="card setup-step"><h2><span class="step-n">2</span>${dnsK ? 'Hand your subdomains to ' + APP : 'Add these DNS records'}</h2>
@@ -1735,14 +1769,16 @@ async function renderSetup() {
         ${dnsK ? `<tr><td>DNS server</td><td>${ov.dns.self === 'answering' ? state(true, false, 'answering') : ov.dns.self ? state(false, true, 'no answer') : state(false, false, 'not checked')}</td>
           <td class="small muted">${ov.dns.self && ov.dns.self !== 'answering' ? 'Not answering on port 53. Run the installer again: it opens port 53 and starts it.' : `Answers for ${ov.dns.zones.length} ${ov.dns.zones.length === 1 ? 'zone' : 'zones'} as <code>${esc(ov.dns.ns)}</code>, on port 53.`}</td></tr>` : ''}
         <tr><td>Reply inbox</td><td>${srv.inbound_port ? state(true, false, 'listening') : state(false, true, 'off')}</td>
-          <td class="small muted">${srv.inbound_port ? `Receives mail for ${esc(srv.reply_domain)} on port 25.` : 'Start ' + APP + ' with the deploy kit (it maps port 25) so replies and bounces can arrive.'}</td></tr>
+          <td class="small muted">${srv.inbound_port ? `Receives mail for ${esc(srv.reply_domain)} on port 25.` : 'Start ' + APP + ' with the deploy kit (it maps port 25) so replies and bounces can arrive.'}
+            ${srv.inbound_port ? `<div style="margin-top:6px"><button class="btn sm" id="s-inbox-test" type="button">Test the reply inbox</button> <span id="s-inbox-out">${inboxTestText(ov.inbox_test)}</span></div>` : ''}</td></tr>
       </tbody></table></div>
       <form class="form" id="s-test" style="margin-top:14px"><div class="row">
         <label>Send a test to<input name="to" type="email" required placeholder="you@gmail.com"></label>
         <label>From<select name="account_id">${sending.map((d) => `<option value="${d.account.id}">${esc(d.mailbox)}</option>`).join('')}</select></label>
       </div><div><button class="btn primary" ${sending.length ? '' : 'disabled'}>Send test email</button></div></form>
       <div id="s-test-out" class="small"></div>
-      <details class="sd"><summary class="small muted">Answer replies from inside ${APP} (optional)</summary>
+      ${ov.main_mailbox?.needs_password ? `<div class="notice small">The password of your main mailbox, <b>${esc(ov.main_mailbox.email)}</b>, is missing, so <b>Send reply</b> in the Inbox can't send. Type it again below, under “Answer replies from inside ${APP}”.</div>` : ''}
+      <details class="sd" ${ov.main_mailbox?.needs_password ? 'open' : ''}><summary class="small muted">Answer replies from inside ${APP} (optional)</summary>
         <p class="small muted">Without this, the Inbox opens each reply in Outlook for you. To press <b>Send reply</b> in ${APP} instead, connect your main mailbox. It's used only for those replies and never read. Microsoft 365 turns off password sign-in for SMTP by default from the end of December 2026; your admin can turn it back on for this mailbox.</p>
         <form class="form" id="s-main" autocomplete="off"><div class="row">
           <label>Email on ${esc(ov.main_domain)}<input name="email" type="email" value="${esc(ov.main_mailbox?.email || '')}" placeholder="you@${esc(ov.main_domain)}"></label>
@@ -1757,9 +1793,10 @@ async function renderSetup() {
         <td>${d.account.sent_today} of ${d.account.allowance}<div class="load"><span style="width:${Math.min(100, (d.account.sent_today / Math.max(1, d.account.allowance)) * 100)}%;background:var(--accent)"></span></div></td>
         <td>${d.account.queued}</td>
         <td class="small">${d.account.paused ? `<span class="badge b-bounced">paused</span> ${esc(d.account.pause_reason || '')}` : '<span class="badge b-replied">ready</span>'}</td></tr>`).join('')}
-      </tbody></table></div><p class="small">Replies go to <b>${esc(srv.reply_to)}</b>${srv.forward_effective ? `; the ones that need you are forwarded right away to <b>${esc(srv.forward_effective)}</b>, in the same email chain` : ''}.${ov.main_mailbox ? ` Manual replies from ${APP} go out from <b>${esc(ov.main_mailbox.email)}</b>.` : ''}</p></div>` : ''}`;
+      </tbody></table></div><p class="small">Replies go to <b>${esc(srv.reply_to)}</b>${srv.forward_effective ? `; the ones that need you are forwarded right away to <b>${esc(srv.forward_effective)}</b>, in the same email chain` : ''}.${ov.main_mailbox ? ` Manual replies from ${APP} go out from <b>${esc(ov.main_mailbox.email)}</b>.` : ''}</p></div>` : ''}
+    ${ov.pace ? paceCard(ov.pace) : ''}`;
 
-  if (ov.lock && !ov.lock.open) $$('#s1 :is(input,select,textarea,button), #s-main :is(input,select,textarea,button), #dns-mode input').forEach((el) => { el.disabled = true; });
+  if (ov.lock && !ov.lock.open) $$('#s1 :is(input,select,textarea,button), #s-main :is(input,select,textarea,button), #s-pace :is(input,select,button), #dns-mode input').forEach((el) => { el.disabled = true; });
   $('#renew-keys')?.addEventListener('click', () => run(async () => {
     if (!confirm('Make new DKIM keys for the sending domains whose keys can\'t be opened? You then add their new DNS records.')) return;
     const r = await api('POST', '/setup/renew-keys'); toast(`New keys for ${r.renewed.length} domain${r.renewed.length === 1 ? '' : 's'}`); renderSetup();
@@ -1776,7 +1813,7 @@ async function renderSetup() {
     renderSetup();
   })));
   const showPlan = () => {
-    const n = Number($('#s-count').value), p = sendingPlan(n);
+    const n = Number($('#s-count').value), p = sendingPlan(n, 1000, ov.pace);
     $$('.seg button').forEach((b) => b.setAttribute('aria-checked', String(Number(b.dataset.n) === n)));
     const fig = (l, v, h) => `<div><span>${l}</span><b>${v}</b><span>${h}</span></div>`;
     $('#s-plan').innerHTML = fig('First 1,000 emails', `${p.firstDays} working days`, 'while the subdomains warm up')
@@ -1812,6 +1849,39 @@ async function renderSetup() {
       $('#s-test-out').innerHTML = `<span class="ok">Delivered to ${esc(r.mx || 'their mail server')}</span> from ${esc(r.from)}. Check the inbox (and junk folder) of ${esc(r.to)}, then reply to it: the reply shows up in ${APP}'s Inbox.`;
     } catch (err) { $('#s-test-out').innerHTML = `<span class="err">${esc(err.message)}</span>`; } finally { btn.disabled = false; }
   }));
+  $('#s-inbox-test')?.addEventListener('click', () => run(async () => {
+    const btn = $('#s-inbox-test'); btn.disabled = true;
+    let r = await api('POST', '/setup/test-inbox');
+    $('#s-inbox-out').innerHTML = inboxTestText(r.inbox_test);
+    for (let i = 0; i < 20 && r.inbox_test && r.inbox_test.state !== 'done' && r.inbox_test.state !== 'failed'; i++) {
+      await new Promise((ok) => setTimeout(ok, 3000));
+      r = await GET('/setup');
+      if (!$('#s-inbox-out')) return;
+      $('#s-inbox-out').innerHTML = inboxTestText(r.inbox_test, true);
+    }
+    btn.disabled = false;
+  }));
+  const pf = $('#s-pace');
+  if (pf) {
+    const sync = () => {
+      const p = ov.pace.presets[pf.elements.preset.value];
+      const custom = pf.elements.preset.value === 'custom';
+      for (const k of ['daily_limit', 'min_delay_sec', 'max_delay_sec']) { pf.elements[k].disabled = !custom || (ov.lock && !ov.lock.open); if (p) pf.elements[k].value = p[k]; }
+      pf.elements.warmup_enabled.disabled = !custom || (ov.lock && !ov.lock.open);
+      if (p) pf.elements.warmup_enabled.checked = true;
+    };
+    pf.elements.preset.addEventListener('change', sync);
+    sync();
+    pf.addEventListener('submit', (e) => run(async () => {
+      e.preventDefault();
+      const f = pf.elements;
+      const body = { preset: f.preset.value };
+      if (body.preset === 'custom') Object.assign(body, { daily_limit: f.daily_limit.value, min_delay_sec: f.min_delay_sec.value, max_delay_sec: f.max_delay_sec.value, warmup_enabled: f.warmup_enabled.checked });
+      if (body.preset === 'custom' && !f.warmup_enabled.checked && !confirm('Turn off warm-up? New subdomains that send at full speed from day one often land in spam.')) return;
+      await api('POST', '/setup/pace', body);
+      toast('Sending pace saved for every sending subdomain'); cache.accounts = null; renderSetup();
+    }));
+  }
   $('#s-main')?.addEventListener('submit', (e) => run(async () => {
     e.preventDefault();
     const b = Object.fromEntries(new FormData(e.target));

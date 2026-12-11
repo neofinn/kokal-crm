@@ -2,7 +2,7 @@
 // and bounces go to bounce+<token>@reply.<your domain>; that domain's MX points at Kokal, so all
 // of it arrives here (see inbound-server.js) and goes through the same classifier as IMAP mail.
 import { simpleParser } from 'mailparser';
-import { all, get, run, getSettings, wsKey } from '../db.js';
+import { all, get, run, getSettings, setSettings, wsKey } from '../db.js';
 import { handleInbound } from './inbox.js';
 import { createDirectTransport } from './direct.js';
 import { decrypt } from '../crypto.js';
@@ -99,6 +99,33 @@ export async function retryForwards() {
   return due.length;
 }
 
+/** The reply inbox test email arrived (see testInbox in setup.js): note it, then try a forward. Never filed as a reply. */
+async function inboxTestArrived(token) {
+  const s = getSettings();
+  let t;
+  try { t = JSON.parse(s.inbox_test || 'null'); } catch { t = null; }
+  if (!t || t.token !== token) return { ignored: 'old inbox test' };
+  const save = (x) => { t = { ...t, ...x }; setSettings({ inbox_test: JSON.stringify(t) }); };
+  save({ state: 'arrived', arrived_at: new Date().toISOString() });
+  const to = forwardAddress(s);
+  if (!to) { save({ state: 'done', forward: null }); return { ignored: 'inbox test' }; }
+  try {
+    const reply = s.reply_domain;
+    const dom = reply && get('SELECT * FROM sending_domains WHERE domain = ? AND dkim_private IS NOT NULL', reply);
+    const dkim = dom ? { domainName: dom.domain, keySelector: dom.dkim_selector, privateKey: decrypt(dom.dkim_private) } : undefined;
+    const info = await createDirectTransport({ heloName: s.mail_host || undefined, dkim }).sendMail({
+      from: { name: `${brandName()} inbox test`, address: s.reply_to_address || `replies@${reply}` }, to,
+      subject: `${brandName()} inbox test: replies that need you arrive here`,
+      text: `Your reply inbox works. Replies that need you are forwarded to ${to} like this one, in the same email chain as the prospect's reply.`,
+      envelope: { from: `bounce@${reply}`, to: [to] },
+    });
+    save({ state: 'done', forward: { to, ok: true, response: String(info.response || '').slice(0, 200) } });
+  } catch (e) {
+    save({ state: 'done', forward: { to, ok: false, error: String(e.response || e.message).slice(0, 300) } });
+  }
+  return { ignored: 'inbox test' };
+}
+
 /**
  * Take one raw message delivered to Kokal. rcpt: the envelope recipients.
  * Returns what handleInbound returned (or { ignored }).
@@ -113,6 +140,8 @@ export async function receiveMessage(raw, { rcpt = [] } = {}) {
   const account = inboxAccount();
   if (!account) return { ignored: 'reply inbox not set up' };
   const parsed = await simpleParser(text);
+  const test = parsed.headers.get('x-kokal-inbox-test');
+  if (test) return inboxTestArrived(String(test).trim());
   const r = handleInbound(parsed, text, account);
   if (r?.id && r.classification?.type === 'reply' && r.classification.needsResponse) {
     forwardOrRetryLater(r.id);

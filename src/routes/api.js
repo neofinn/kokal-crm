@@ -13,7 +13,7 @@ import nodemailer from 'nodemailer';
 import { enqueue, sendNow, processQueue, resetPacing, estimate, outreachAccounts, isMainAccount, mainAccount, currentShift, officeZone, companyTimeZone } from '../mail/queue.js';
 import { isTimeZone } from '../timezones.js';
 import { emailGuard, lockState, lock, unlock } from '../email-lock.js';
-import { overview as setupOverview, setupDomain, connectMainMailbox, checkServer, sendTest, dnsText, MAIL_HOSTS } from '../setup.js';
+import { overview as setupOverview, setupDomain, connectMainMailbox, checkServer, sendTest, dnsText, MAIL_HOSTS, setPace, testInbox } from '../setup.js';
 import { SPEED_PRESETS, simulate, speedWarnings, dailyAllowance, inShift, nextShiftOpening } from '../mail/pacing.js';
 import { createDomain, getDomain, listDomains, checkDomain, availability, pushToCloudflare } from '../domains/domains.js';
 import { suggestSubdomains, suggestLookalikes, normaliseDomain } from '../domains/plan.js';
@@ -728,6 +728,10 @@ api.post('/setup/renew-keys', wrap(async (req, res) => {
   await checkWaitingKeys();
   res.json({ ...r, ...setupView() });
 }));
+api.post('/setup/pace', (req, res) => {
+  try { res.json({ pace: setPace(req.body || {}), ...setupView() }); } catch (e) { res.status(400).json({ error: e.message }); }
+});
+api.post('/setup/test-inbox', wrap(async (req, res) => { await testInbox(); res.json(setupView()); }));
 api.post('/setup/check', wrap(async (req, res) => { await checkWaitingKeys(); await checkServer({ port25: req.body?.port25 !== false }); res.json(setupView()); }));
 api.post('/setup/test', wrap(async (req, res) => {
   try { res.json(await sendTest({ to: req.body?.to, accountId: req.body?.account_id ? int(req.body.account_id) : null })); }

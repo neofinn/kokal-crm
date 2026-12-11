@@ -5,7 +5,8 @@
 // DKIM/SPF identity and reputation bucket. Providers still roll some reputation up to the parent
 // domain. A separate *lookalike domain* (getacme.com) isolates it fully. Kokal suggests both.
 
-const SUB_WORDS = ['hello', 'team', 'go', 'meet', 'connect', 'with', 'hi', 'mail', 'contact', 'reach'];
+const SUB_WORDS = ['hello', 'team', 'go', 'meet', 'connect', 'with', 'hi', 'mail', 'contact', 'reach',
+  'talk', 'chat', 'hey', 'join', 'ask', 'say', 'touch', 'here', 'direct', 'office', 'link', 'work', 'partner', 'about'];
 // Words that spam filters associate with bulk mail.
 const AVOID = /(outreach|marketing|promo|offer|deal|sales|bulk|news|blast|campaign|mailer|cold)/i;
 const LOOK_PREFIX = ['get', 'try', 'with', 'hello', 'meet', 'join', 'team'];

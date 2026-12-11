@@ -43,7 +43,7 @@ export function unlock(user, password) {
 function classify(method, path, body) {
   const write = method !== 'GET' && method !== 'HEAD';
   if (path === '/setup' || path.startsWith('/setup/')) {
-    return { admin: true, change: ['/setup/domains', '/setup/main-mailbox'].includes(path) };
+    return { admin: true, change: ['/setup/domains', '/setup/main-mailbox', '/setup/pace'].includes(path) };
   }
   if (write && (path === '/accounts' || path.startsWith('/accounts/'))) {
     // Tests and resuming a paused sender change nothing about the setup.

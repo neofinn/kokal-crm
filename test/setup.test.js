@@ -251,3 +251,44 @@ test('with no forwarding address, replies that need a person go to the main mail
   assert.ok(await waitFor(() => received.length === before + 2));
   assert.equal(await retryForwards(), 0);
 });
+
+test('reply inbox test: an email to the reply address arrives, is never filed as a reply, and a test forward goes out', async () => {
+  await api('POST', '/setup/domains', { main_domain: 'acmefreight.com', forward_to: 'alex@acmefreight.com' });
+  const replies = db.get('SELECT COUNT(*) n FROM inbound').n;
+  const before = received.length;
+  let ov = await api('POST', '/setup/test-inbox');
+  assert.equal(ov.inbox_test.state, 'sent');
+  assert.ok(await waitFor(() => received.length === before + 1));
+  const test = received.at(-1);
+  assert.deepEqual(test.envelope.rcptTo.map((r) => r.address), ['replies@reply.acmefreight.com']);
+  // What reached "the internet" is what the reply domain's MX would hand to Kokal.
+  await deliverToKokal({ envelope: { from: 'bounce@reply.acmefreight.com', to: ['replies@reply.acmefreight.com'] }, raw: test.raw });
+  assert.ok(await waitFor(() => received.length === before + 2));
+  assert.deepEqual(received.at(-1).envelope.rcptTo.map((r) => r.address), ['alex@acmefreight.com']);
+  assert.match(received.at(-1).mail.subject, /inbox test/);
+  ov = await api('GET', '/setup');
+  assert.equal(ov.inbox_test.state, 'done');
+  assert.equal(ov.inbox_test.forward.ok, true);
+  assert.equal(db.get('SELECT COUNT(*) n FROM inbound').n, replies, 'not filed in the Inbox');
+});
+
+test('more than 8 sending subdomains, and one sending pace for all of them', async () => {
+  let ov = await api('POST', '/setup/domains', { main_domain: 'acmefreight.com', count: 12 });
+  assert.equal(ov.subdomains.length, 12);
+  assert.equal(ov.max_subdomains, 20);
+  assert.equal(new Set(ov.subdomains.map((d) => d.domain)).size, 12);
+  assert.ok(ov.subdomains.every((d) => d.account), 'a sender on each');
+
+  assert.equal(ov.pace.senders, 12);
+  ov = await api('POST', '/setup/pace', { preset: 'balanced' });
+  assert.equal(ov.pace.preset, 'balanced');
+  assert.equal(ov.pace.daily_limit, 250);
+  ov = await api('POST', '/setup/pace', { preset: 'custom', daily_limit: 60, min_delay_sec: 120, max_delay_sec: 300, warmup_enabled: true });
+  assert.deepEqual([ov.pace.preset, ov.pace.daily_limit, ov.pace.min_delay_sec, ov.pace.max_delay_sec, ov.pace.warmup_enabled, ov.pace.mixed], ['custom', 60, 120, 300, true, false]);
+  const accs = db.all("SELECT * FROM mail_accounts WHERE role = 'outreach' AND transport = 'direct'");
+  assert.ok(accs.every((a) => a.daily_limit === 60 && a.min_delay_sec === 120));
+  await assert.rejects(api('POST', '/setup/pace', { preset: 'custom', daily_limit: 5000 }), /between 1 and 500/);
+  await assert.rejects(api('POST', '/setup/pace', { preset: 'custom', min_delay_sec: 300, max_delay_sec: 100 }), /at least the shortest/);
+  ov = await api('POST', '/setup/pace', { preset: 'custom', daily_limit: 60, min_delay_sec: 120, max_delay_sec: 300, warmup_enabled: false });
+  assert.ok(ov.pace.warnings.some((w) => /Warm-up is off/.test(w)));
+});
