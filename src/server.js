@@ -12,7 +12,7 @@ import { pollAll, refileDeadAddresses } from './mail/inbox.js';
 import { sweep } from './mail/lifecycle.js';
 import { startInboundServer } from './mail/inbound-server.js';
 import { retryForwards } from './mail/receive.js';
-import { requeueKeyFailures } from './mail/sender.js';
+import { requeueKeyFailures, requeueUnreachable } from './mail/sender.js';
 import { checkWaitingKeys, holdUncheckedKeys } from './domains/renew.js';
 import { beat } from './health.js';
 import { technicianRound } from './technician.js';
@@ -73,7 +73,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     every(6 * 3600e3, () => { refileDeadAddresses(); }, 'refile', 20000);
     every(15 * 60e3, () => sweep(), 'sweep');
     every(10 * 60e3, () => retryForwards(), 'forward');
-    every(2 * 60e3, async () => { holdUncheckedKeys(); await checkWaitingKeys(); requeueKeyFailures(); }, 'keys', 3000);
+    every(2 * 60e3, async () => { holdUncheckedKeys(); requeueUnreachable(); await checkWaitingKeys(); requeueKeyFailures(); }, 'keys', 3000);
     every(60e3, () => pushTms(), 'tms', 10000);
     every(5 * 60e3, () => technicianRound(), 'technician', 60e3);   // health, DNS fixes, alerts to admins   // active accounts → Kokal TMS
     // Kokal's reply inbox (replies and bounces for every company's reply domain). Docker maps port 25 to it.

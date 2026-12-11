@@ -70,7 +70,7 @@ export function createDirectTransport({ heloName, dkim } = {}) {
       const hosts = await mxHosts(domain);
       const envelope = { from: mail.envelope?.from || addr(mail.from), to: [rcpt] };
       const started = Date.now();
-      let lastErr;
+      let lastErr, lastHost;
       for (const { host, port } of hosts.slice(0, 3)) {
         const left = LIMITS.totalMs - (Date.now() - started);
         if (left < 5000) break;
@@ -85,15 +85,17 @@ export function createDirectTransport({ heloName, dkim } = {}) {
           const info = await deadline(t.sendMail({ ...mail, envelope }), Math.min(LIMITS.perHostMs, left), () => t.close());
           return { ...info, mx: host };
         } catch (e) {
-          lastErr = e;
+          lastErr = e; lastHost = host;
           if (!isConnectionError(e)) throw e;        // an SMTP answer (4xx/5xx) is final for this attempt
         } finally {
           t.close();
         }
       }
       // Every MX unreachable: temporary. Port 25 blocked by the server's firewall looks like this too.
-      throw Object.assign(new Error(`Could not reach the mail server for ${domain} (${lastErr?.code || lastErr?.message}). If this happens for every domain, outgoing port 25 is blocked on the server.`),
-        { code: lastErr?.code, temporary: true });
+      // Name the stage: no connection at all, or connected and the server never said hello.
+      const why = /greeting/i.test(lastErr?.message || '') ? 'connected, but it never answered' : (lastErr?.code || lastErr?.message);
+      throw Object.assign(new Error(`Could not reach the mail server for ${domain} (${lastHost ? `${lastHost}: ` : ''}${why}). If this happens for every domain, outgoing port 25 is blocked on the server.`),
+        { code: lastErr?.code, temporary: true, unreachable: true });
     },
     /**
      * Can this server talk SMTP to the outside world? Tries the mail servers of a few big providers on
