@@ -264,3 +264,37 @@ test('a failed lookup of the recipient\'s mail server retries that email later a
   assert.match(msg.error, /Couldn't look up the mail server for nodns\.test/);
   assert.equal(db.get('SELECT paused_until FROM mail_accounts WHERE id = ?', acc).paused_until, null, 'sender not paused');
 });
+
+test('a receiving server that doesn\'t answer: the email is tried again for about a day, the sender isn\'t paused', async () => {
+  const net = (await import('node:net')).default;
+  const { UNREACHABLE_RETRY_MIN, requeueUnreachable } = await import('../src/mail/sender.js');
+  const closed = await new Promise((r) => { const s = net.createServer(); s.listen(0, '127.0.0.1', () => { const p = s.address().port; s.close(() => r(p)); }); });
+  for (const x of db.all('SELECT id FROM mail_accounts')) db.run('UPDATE mail_accounts SET active = 0 WHERE id = ?', x.id);
+  const acc = addAccount('u@go4.kokal.test', { transport: 'direct', smtp_host: 'kokal' });
+  const tpl = Number(db.run("INSERT INTO templates (name, subject, body) VALUES ('t4','s','b')").lastInsertRowid);
+  queue.enqueue({ contactIds: [contact('x@silent.test')], templateId: tpl, accountId: acc });
+  const saved = process.env.KOKAL_MX_OVERRIDE;
+  process.env.KOKAL_MX_OVERRIDE = `127.0.0.1:${closed}`;
+  // Due again now (and past the sender's short gap between sends).
+  const due = async () => { await new Promise((r) => setTimeout(r, 30)); db.run("UPDATE messages SET scheduled_at = datetime('now', '-1 minute') WHERE to_email = 'x@silent.test'"); };
+  try {
+    await queue.processQueue();
+    let msg = db.get("SELECT * FROM messages WHERE to_email = 'x@silent.test'");
+    assert.equal(msg.status, 'queued');
+    assert.match(msg.error, /Could not reach the mail server for silent\.test \(127\.0\.0\.1: E[A-Z]+\)/);
+    assert.equal(db.get("SELECT (julianday(scheduled_at) - julianday('now')) * 1440 AS m FROM messages WHERE id = ?", msg.id).m > 25, true, 'waits about 30 minutes');
+    assert.equal(db.get('SELECT paused_until FROM mail_accounts WHERE id = ?', acc).paused_until, null, 'sender not paused');
+    for (let i = 1; i < UNREACHABLE_RETRY_MIN.length; i++) { await due(); await queue.processQueue(); }
+    assert.equal(db.get("SELECT status FROM messages WHERE to_email = 'x@silent.test'").status, 'queued', 'still trying after 4 tries');
+    await due(); await queue.processQueue();
+    msg = db.get("SELECT * FROM messages WHERE to_email = 'x@silent.test'");
+    assert.equal(msg.status, 'failed');
+    assert.match(msg.error, /Gave up after trying for about a day/);
+    // Emails that failed this way before get one more day of tries, once.
+    assert.equal(requeueUnreachable(), 1);
+    assert.equal(db.get("SELECT status FROM messages WHERE to_email = 'x@silent.test'").status, 'queued');
+    assert.equal(requeueUnreachable(), 0);
+  } finally {
+    if (saved === undefined) delete process.env.KOKAL_MX_OVERRIDE; else process.env.KOKAL_MX_OVERRIDE = saved;
+  }
+});

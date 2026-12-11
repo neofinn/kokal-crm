@@ -1,5 +1,5 @@
 import nodemailer from 'nodemailer';
-import { all, get, run, logEvent, getSettings, sqlTime, wsKey } from '../db.js';
+import { all, get, run, logEvent, getSettings, setSettings, sqlTime, wsKey } from '../db.js';
 import { decrypt } from '../crypto.js';
 import { renderEmail } from './render.js';
 import { htmlToText } from '../util.js';
@@ -9,6 +9,8 @@ import { isMainAccount, defaultAccount, pauseAccount } from './queue.js';
 import { createDirectTransport } from './direct.js';
 
 const transports = new Map();
+/** Waits between tries when no receiving server answers: 5 tries over about 21 hours. */
+export const UNREACHABLE_RETRY_MIN = [30, 120, 360, 720];
 
 /** DKIM key Kokal generated for this sender's domain (custom SMTP only; Google/Microsoft sign themselves). */
 function dkimFor(account) {
@@ -158,6 +160,17 @@ export async function sendQueued(msg) {
       logEvent('send_retry', { messageId: msg.id, contactId: msg.contact_id, detail: err.message.slice(0, 300) });
       return 'retry';
     }
+    // No receiving server answered. Usually temporary (busy, greylisting, a network hiccup): like any
+    // mail server, keep trying for about a day before giving up. The sender isn't paused.
+    if (err.unreachable) {
+      const wait = UNREACHABLE_RETRY_MIN[msg.attempts];
+      if (wait) {
+        run("UPDATE messages SET status='queued', error=?, scheduled_at=datetime('now', ?) WHERE id = ?", err.message.slice(0, 500), `+${wait} minutes`, msg.id);
+        logEvent('send_retry', { messageId: msg.id, contactId: msg.contact_id, detail: `${err.message.slice(0, 250)} Trying again in ${wait} min.` });
+        return 'retry';
+      }
+      return fail(msg, `${err.message} Gave up after trying for about a day.`, true);
+    }
     // The DKIM key can't be opened (APP_SECRET changed): not the email's fault. It waits, without
     // using up its tries, and goes out once the key is back.
     if (err.code === 'KOKAL_KEY') {
@@ -212,6 +225,18 @@ export function requeueKeyFailures() {
   if (get('SELECT 1 FROM sending_domains WHERE dkim_waiting = 1')) return 0;
   for (const { id } of stuck) run("UPDATE messages SET status='queued', label='queued', attempts=0, error=NULL, scheduled_at=datetime('now') WHERE id = ?", id);
   return stuck.length;
+}
+
+/**
+ * Once: emails that failed only because the receiving server didn't answer (when Kokal gave up after
+ * 25 minutes) get another full day of tries. Returns how many.
+ */
+export function requeueUnreachable() {
+  if (getSettings().unreachable_requeue_done === '1') return 0;
+  const ids = all("SELECT id FROM messages WHERE status = 'failed' AND error LIKE 'Could not reach the mail server for %' AND sent_at IS NULL");
+  for (const { id } of ids) run("UPDATE messages SET status='queued', label='queued', attempts=0, scheduled_at=datetime('now') WHERE id = ?", id);
+  setSettings({ unreachable_requeue_done: '1' });
+  return ids.length;
 }
 
 export function closeTransports() {

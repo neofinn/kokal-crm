@@ -358,6 +358,7 @@ const DEFAULT_SETTINGS = {
   cloudflare_api_token: '',        // optional: lets the domain wizard create DNS records for you
   bounce_pause_rate: '0.08',
   dkim_hold_done: '',              // once: unchecked subdomains wait for their DKIM record
+  unreachable_requeue_done: '',    // once: emails that failed on an unanswered receiving server get another day of tries
   resume_after_minutes: '5',
   health_key_hash: '',             // GET /api/health with this key (Settings → Health checks); stored hashed
   health_key_made_at: '',

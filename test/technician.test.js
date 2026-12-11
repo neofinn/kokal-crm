@@ -67,10 +67,11 @@ test('the technician finds missing DNS records, adds them with a Hostinger token
 
 test('what the server\'s watchdog did shows in the report and the technician\'s log', async () => {
   fs.writeFileSync(path.join(process.env.UPDATE_DIR, 'watchdog.json'), JSON.stringify({
-    at: new Date().toISOString(), checks: { firewall: 'inactive', port25_out: 'ok', https: 'ok' },
+    at: new Date().toISOString(), checks: { firewall: 'inactive', port25_out: 'ok', port25_out_app: 'blocked', https: 'ok' },
     actions: [{ at: '2026-12-11T10:00:00Z', text: "Started kokal, which wasn't running." }],
   }));
   const r = await tech.technicianRound({ now: Date.now() + 40 * 60e3, fetchImpl: async () => ({ ok: true, json: async () => ({}) }) });
   assert.ok(r.problems.some((p) => /firewall \(ufw\) is off/.test(p.text)));
+  assert.ok(r.problems.some((p) => p.level === 'urgent' && /the CRM inside Docker can't/.test(p.text)));
   assert.ok(tech.technicianView().actions.some((a) => a.text === "Server: Started kokal, which wasn't running."));
 });

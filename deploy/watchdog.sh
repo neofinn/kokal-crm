@@ -48,6 +48,18 @@ if [ "$P25IN" = closed ] && running kokal; then
 fi
 P25OUT=ok
 timeout 8 bash -c '</dev/tcp/gmail-smtp-in.l.google.com/25' 2>/dev/null || timeout 8 bash -c '</dev/tcp/outlook-com.olc.protection.outlook.com/25' 2>/dev/null || P25OUT=blocked
+# The CRM sends from inside its container, which can be cut off while the server itself is fine
+# (a firewall that drops Docker's forwarded traffic). Check from where the email really leaves.
+P25APP=unknown
+if [ "$APP" = ok ]; then
+  P25APP="$(docker compose exec -T kokal node -e "
+const tries=['gmail-smtp-in.l.google.com','outlook-com.olc.protection.outlook.com'];let left=tries.length;
+for(const h of tries){const s=require('net').connect(25,h);s.setTimeout(8000);
+s.on('connect',()=>{console.log('ok');process.exit(0)});
+const no=()=>{s.destroy();if(--left===0){console.log('blocked');process.exit(0)}};s.on('error',no);s.on('timeout',no);}
+" 2>/dev/null | tr -dc a-z)"
+  [ -n "$P25APP" ] || P25APP=unknown
+fi
 
 # ---- disk
 FREE_MB="$(df -Pm / | awk 'NR==2 {print $4}')"
@@ -76,5 +88,5 @@ if command -v ufw >/dev/null 2>&1; then ufw status 2>/dev/null | grep -q 'Status
 touch "$LOG"; tail -n 50 "$LOG" > "$LOG.tmp" && mv "$LOG.tmp" "$LOG"
 ACTIONS="$(tail -n 20 "$LOG" | while IFS='|' read -r at text; do
   text="${text//\\/\\\\}"; text="${text//\"/\\\"}"; printf '{"at":"%s","text":"%s"},' "$at" "$text"; done)"
-printf '{"at":"%s","checks":{"app":"%s","https":"%s","port25_in":"%s","port25_out":"%s","firewall":"%s","disk_free_mb":%s,"backup_age_hours":%s},"actions":[%s]}\n' \
-  "$(now)" "$APP" "$HTTPS" "$P25IN" "$P25OUT" "$FW" "${FREE_MB:-0}" "$AGE_H" "${ACTIONS%,}" > "$ST/watchdog.json.tmp" && mv "$ST/watchdog.json.tmp" "$ST/watchdog.json"
+printf '{"at":"%s","checks":{"app":"%s","https":"%s","port25_in":"%s","port25_out":"%s","port25_out_app":"%s","firewall":"%s","disk_free_mb":%s,"backup_age_hours":%s},"actions":[%s]}\n' \
+  "$(now)" "$APP" "$HTTPS" "$P25IN" "$P25OUT" "$P25APP" "$FW" "${FREE_MB:-0}" "$AGE_H" "${ACTIONS%,}" > "$ST/watchdog.json.tmp" && mv "$ST/watchdog.json.tmp" "$ST/watchdog.json"
