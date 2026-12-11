@@ -158,7 +158,12 @@ export function problems(server, co) {
   const wd = server.watchdog;
   if (wd && wd.age_min > 20) add('warn', `The server's watchdog last ran ${wd.age_min} minutes ago.`);
   if (wd?.checks?.firewall === 'inactive') add('warn', 'The firewall (ufw) is off. On the server run: sudo ufw allow 22/tcp && sudo ufw allow 80/tcp && sudo ufw allow 443/tcp && sudo ufw allow 25/tcp && sudo ufw --force enable');
-  if (wd?.checks?.port25_out === 'blocked') add('urgent', 'The server can\'t reach other mail servers on port 25: emails can\'t go out.');
+  if (wd?.checks?.port25_out === 'blocked') add('urgent', 'The server can\'t reach other mail servers on port 25: emails can\'t go out. Ask your VPS provider to open outgoing port 25.');
+  else if (wd?.checks?.port25_out_app === 'blocked') {
+    add('urgent', wd.checks.firewall === 'active'
+      ? 'The server reaches port 25 but the CRM inside Docker can\'t: the firewall (ufw) is dropping Docker\'s outgoing traffic. On the server run: sudo ufw default allow routed && sudo ufw reload'
+      : 'The server reaches port 25 but the CRM inside Docker can\'t. On the server run: sudo systemctl restart docker');
+  }
   if (wd?.checks?.https === 'down') add('urgent', 'The CRM doesn\'t answer over HTTPS, even after a restart.');
   if (server.update?.state === 'failed') add('warn', `The last update failed: ${server.update.message}`);
   if (co) {

@@ -159,6 +159,7 @@ test('the watchdog starts what stopped, frees disk, reports the firewall, and ne
   const stub = (name, body) => fs.writeFileSync(path.join(bin, name), `#!/bin/bash\necho "${name} $*" >> ${calls}\n${body}\n`, { mode: 0o755 });
   // kokal isn't running until "docker compose up -d kokal"; caddy is.
   stub('docker', `if [ "$2" = ps ]; then echo caddy; [ -f ${tmp}/up ] && echo kokal; exit 0; fi
+if [ "$2" = exec ]; then echo blocked; exit 0; fi
 if [ "$2" = up ]; then touch ${tmp}/up; fi; exit 0`);
   stub('curl', 'exit 0');
   stub('ss', 'echo "LISTEN 0 4096 0.0.0.0:25 0.0.0.0:*"');
@@ -173,6 +174,7 @@ if [ "$2" = up ]; then touch ${tmp}/up; fi; exit 0`);
   const out = JSON.parse(fs.readFileSync(path.join(st, 'watchdog.json'), 'utf8'));
   assert.equal(out.checks.firewall, 'inactive');
   assert.equal(out.checks.app, 'ok');
+  assert.equal(out.checks.port25_out_app, 'blocked', 'port 25 is checked from inside the CRM too');
   const texts = out.actions.map((a) => a.text).join('\n');
   assert.match(texts, /Started kokal, which wasn't running/);
   assert.match(texts, /Disk was low \(1000 MB free\)/);
