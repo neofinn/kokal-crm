@@ -25,5 +25,9 @@ docker compose exec -T kokal rm -rf /app/data/.snapshot </dev/null
 cp "$DIR/.env" "$DEST/env"
 chmod -R go-rwx "$DEST"
 find "$OUT" -maxdepth 1 -name 'kokal-*' -mtime +14 -exec rm -rf {} +
+# Tell the CRM when the last backup was made (its health report shows it).
+if [ -d /var/lib/kokal-update ]; then
+  printf '{"at":"%s","size_mb":%s}\n' "$(date -u +%FT%TZ)" "$(du -sm "$DEST" | cut -f1)" > /var/lib/kokal-update/backup.json
+fi
 echo "Backup saved: $DEST"
 echo "Restore: stop the CRM, copy the files back into the kokal-data volume, start it."

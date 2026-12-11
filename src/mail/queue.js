@@ -202,7 +202,9 @@ function hourlyByBucket(accountId) {
 /** Pause an account whose recent bounce rate says the list (or the domain) has a problem. */
 function checkBounceRate(acc) {
   const limit = Number(getSettings().bounce_pause_rate) || 0.08;
-  const recent = all("SELECT label FROM messages WHERE account_id = ? AND sent_at IS NOT NULL ORDER BY sent_at DESC LIMIT 50", acc.id);
+  // Only emails sent since the last pause count, so a resumed account isn't paused again for the same bounces.
+  const recent = all("SELECT label FROM messages WHERE account_id = ? AND sent_at IS NOT NULL AND (? IS NULL OR sent_at > ?) ORDER BY sent_at DESC LIMIT 50",
+    acc.id, acc.paused_at || null, acc.paused_at || null);
   if (recent.length < 20) return false;
   const bad = recent.filter((m) => m.label === 'bounced' || m.label === 'blocked').length;
   if (bad / recent.length <= limit) return false;
@@ -210,9 +212,37 @@ function checkBounceRate(acc) {
   return true;
 }
 
-export function pauseAccount(id, minutes, reason) {
-  run("UPDATE mail_accounts SET paused_until = datetime('now', ?), pause_reason = ? WHERE id = ?", `+${Math.round(minutes)} minutes`, reason, id);
-  logEvent('account_paused', { detail: { account_id: id, minutes, reason } });
+/** How long an automatic pause lasts at most (Settings → resume_after_minutes, 5 by default). */
+export function resumeAfterMinutes(st = getSettings()) {
+  const n = Math.round(Number(st.resume_after_minutes));
+  return n >= 1 ? Math.min(n, 7 * 24 * 60) : 5;
+}
+
+/** An automatic pause: it ends by itself after at most resume_after_minutes. */
+export function pauseAccount(id, minutes, reason, extra = {}) {
+  const m = Math.max(1, Math.min(Math.round(minutes), resumeAfterMinutes()));
+  run("UPDATE mail_accounts SET paused_until = datetime('now', ?), paused_at = datetime('now'), pause_reason = ?, pause_manual = 0 WHERE id = ?", `+${m} minutes`, reason, id);
+  logEvent('account_paused', { messageId: extra.messageId, contactId: extra.contactId, detail: { account_id: id, minutes: m, reason } });
+  return m;
+}
+
+/** Paused by a person: no end time, until someone presses Resume. */
+export function pauseByHand(id, who) {
+  run("UPDATE mail_accounts SET paused_until = datetime('now', '+100 years'), paused_at = datetime('now'), pause_reason = ?, pause_manual = 1 WHERE id = ?",
+    who ? `Paused by ${who}` : 'Paused by hand', id);
+  logEvent('account_paused', { detail: { account_id: id, manual: true, by: who || null } });
+}
+
+export function resumeAccount(id) {
+  run('UPDATE mail_accounts SET paused_until = NULL, pause_reason = NULL, pause_manual = 0 WHERE id = ?', id);
+  logEvent('account_resumed', { detail: { account_id: id } });
+  resetPacing();
+}
+
+/** Automatic pauses longer than the setting (e.g. 24 hours from before) are shortened to it. */
+export function capPauses(st = getSettings()) {
+  const m = `+${resumeAfterMinutes(st)} minutes`;
+  return run("UPDATE mail_accounts SET paused_until = datetime(COALESCE(paused_at, datetime('now')), ?) WHERE pause_manual = 0 AND paused_until > datetime(COALESCE(paused_at, datetime('now')), ?)", m, m).changes;
 }
 
 export async function processQueue({ maxPerTick = 50 } = {}) {
@@ -227,6 +257,7 @@ export async function processQueue({ maxPerTick = 50 } = {}) {
     if (orphan) run("UPDATE messages SET account_id = ? WHERE status='queued' AND account_id IS NULL", orphan.id);
     // Anything queued on a main-domain mailbox (e.g. from before it was marked main) moves to a subdomain.
     const st = getSettings();
+    capPauses(st);
     const mains = all('SELECT * FROM mail_accounts').filter((a) => isMainAccount(a, st)).map((a) => a.id);
     if (mains.length) {
       const list = mains.join(',');

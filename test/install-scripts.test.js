@@ -3,11 +3,13 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { execFileSync } from 'node:child_process';
+import { createRequire } from 'node:module';
+const require_ = createRequire(import.meta.url);
 
 const read = (f) => fs.readFileSync(new URL(`../${f}`, import.meta.url), 'utf8');
 
 test('the install scripts are valid bash', () => {
-  for (const f of ['get.sh', 'ai-install.sh', 'install.sh', 'deploy/install.sh', 'deploy/update.sh', 'deploy/backup.sh', 'deploy/ports.sh', 'deploy/updater.sh', 'deploy/find-secret.sh']) {
+  for (const f of ['get.sh', 'ai-install.sh', 'install.sh', 'deploy/install.sh', 'deploy/update.sh', 'deploy/backup.sh', 'deploy/ports.sh', 'deploy/updater.sh', 'deploy/find-secret.sh', 'deploy/watchdog.sh']) {
     execFileSync('bash', ['-n', new URL(`../${f}`, import.meta.url).pathname]);
   }
 });
@@ -145,4 +147,37 @@ test('other Kokal apps (Kokal TMS) can add their site to Caddy, and CRM updates 
   assert.match(compose, /\/etc\/kokal\/caddy-sites:\/etc\/caddy\/sites:ro/);
   assert.match(compose, /networks: \[default, web\]/);
   assert.match(compose, /name: kokal-web/);
+});
+
+test('the watchdog starts what stopped, frees disk, reports the firewall, and never touches data', () => {
+  const os = require_('node:os'); const path = require_('node:path');
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'kokal-wd-'));
+  const bin = path.join(tmp, 'bin'); const st = path.join(tmp, 'state'); const dep = path.join(tmp, 'app', 'deploy');
+  fs.mkdirSync(bin); fs.mkdirSync(st); fs.mkdirSync(dep, { recursive: true });
+  fs.writeFileSync(path.join(dep, '.env'), 'DOMAIN=crm.example.test\n');
+  const calls = path.join(tmp, 'calls');
+  const stub = (name, body) => fs.writeFileSync(path.join(bin, name), `#!/bin/bash\necho "${name} $*" >> ${calls}\n${body}\n`, { mode: 0o755 });
+  // kokal isn't running until "docker compose up -d kokal"; caddy is.
+  stub('docker', `if [ "$2" = ps ]; then echo caddy; [ -f ${tmp}/up ] && echo kokal; exit 0; fi
+if [ "$2" = up ]; then touch ${tmp}/up; fi; exit 0`);
+  stub('curl', 'exit 0');
+  stub('ss', 'echo "LISTEN 0 4096 0.0.0.0:25 0.0.0.0:*"');
+  stub('timeout', 'exit 0');
+  stub('sleep', 'exit 0');
+  stub('df', 'echo "Filesystem 1M-blocks Used Available Use% Mounted"; echo "/dev/sda1 50000 49000 1000 98% /"');
+  stub('journalctl', 'exit 0');
+  stub('ufw', 'echo "Status: inactive"');
+  execFileSync('bash', [new URL('../deploy/watchdog.sh', import.meta.url).pathname], {
+    env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, KOKAL_DIR: path.join(tmp, 'app'), KOKAL_UPDATE_DIR: st },
+  });
+  const out = JSON.parse(fs.readFileSync(path.join(st, 'watchdog.json'), 'utf8'));
+  assert.equal(out.checks.firewall, 'inactive');
+  assert.equal(out.checks.app, 'ok');
+  const texts = out.actions.map((a) => a.text).join('\n');
+  assert.match(texts, /Started kokal, which wasn't running/);
+  assert.match(texts, /Disk was low \(1000 MB free\)/);
+  const log = fs.readFileSync(calls, 'utf8');
+  assert.match(log, /docker image prune -af --filter until=72h/);
+  assert.doesNotMatch(log, /volume|down -v|ufw (disable|--force|enable)/, 'never removes data or changes the firewall');
+  fs.rmSync(tmp, { recursive: true, force: true });
 });

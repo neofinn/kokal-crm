@@ -184,6 +184,32 @@ systemctl enable --now kokal-update.path kokal-update.timer >/dev/null 2>&1 || w
 KOKAL_DIR="$(dirname "$HERE")" /usr/local/lib/kokal/updater.sh check >/dev/null 2>&1 || true
 ok "Updates every night at 03:30, or from the CRM: Settings, Updates"
 
+# ---- 11. Watchdog: every 5 minutes, keeps the CRM running and tells its technician what it saw (see watchdog.sh)
+install -m 755 "$HERE/watchdog.sh" /usr/local/lib/kokal/watchdog.sh
+cat > /etc/systemd/system/kokal-watchdog.service <<UNIT
+[Unit]
+Description=Kokal CRM watchdog
+After=network-online.target docker.service
+
+[Service]
+Type=oneshot
+Environment=KOKAL_DIR=$(dirname "$HERE")
+ExecStart=/usr/local/lib/kokal/watchdog.sh
+UNIT
+cat > /etc/systemd/system/kokal-watchdog.timer <<'UNIT'
+[Unit]
+Description=Check Kokal CRM every 5 minutes
+
+[Timer]
+OnBootSec=3min
+OnUnitActiveSec=5min
+
+[Install]
+WantedBy=timers.target
+UNIT
+systemctl daemon-reload
+systemctl enable --now kokal-watchdog.timer >/dev/null 2>&1 && ok "Watchdog every 5 minutes: restarts the CRM if it stops, frees disk, takes missed backups" || warn "Couldn't switch on the watchdog (systemd)."
+
 CODE="$(existing SETUP_CODE)"
 say "Done. Next:"
 cat <<EOF

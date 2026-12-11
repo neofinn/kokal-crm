@@ -10,10 +10,12 @@ import { parseSpreadsheet } from '../import/parse.js';
 import { detectMapping, FIELDS } from '../import/columns.js';
 import { importRows, upsertContact, mapRow, summarizeImport } from '../import/importer.js';
 import nodemailer from 'nodemailer';
-import { enqueue, sendNow, processQueue, resetPacing, estimate, outreachAccounts, isMainAccount, mainAccount, currentShift, officeZone, companyTimeZone } from '../mail/queue.js';
+import { enqueue, sendNow, processQueue, resetPacing, pauseByHand, resumeAccount, estimate, outreachAccounts, isMainAccount, mainAccount, currentShift, officeZone, companyTimeZone } from '../mail/queue.js';
 import { isTimeZone } from '../timezones.js';
-import { emailGuard, lockState, lock, unlock } from '../email-lock.js';
-import { overview as setupOverview, setupDomain, connectMainMailbox, checkServer, sendTest, dnsText, MAIL_HOSTS, setPace, testInbox } from '../setup.js';
+import { emailGuard, lockState, lock, unlock, hideRecordValues } from '../email-lock.js';
+import { makeHealthKey, dropHealthKey, healthKeyView, healthReport } from '../health.js';
+import { technicianRound, technicianView } from '../technician.js';
+import { overview as setupOverview, setupDomain, connectMainMailbox, checkServer, sendTest, dnsText, MAIL_HOSTS, setPace, testInbox, setWarmup } from '../setup.js';
 import { SPEED_PRESETS, simulate, speedWarnings, dailyAllowance, inShift, nextShiftOpening } from '../mail/pacing.js';
 import { createDomain, getDomain, listDomains, checkDomain, availability, pushToCloudflare } from '../domains/domains.js';
 import { suggestSubdomains, suggestLookalikes, normaliseDomain } from '../domains/plan.js';
@@ -541,8 +543,36 @@ api.post('/accounts/test', wrap(async (req, res) => {
   res.json(await testConnection(a));
 }));
 api.post('/accounts/:id/resume', (req, res) => {
-  run('UPDATE mail_accounts SET paused_until = NULL, pause_reason = NULL WHERE id = ?', int(req.params.id));
-  resetPacing();
+  resumeAccount(int(req.params.id));
+  res.json({ ok: true });
+});
+// ---------------------------------------------------------------- health checks (admins)
+const adminOnly = (req, res, next) => (config.noAuth || req.user?.role === 'admin' ? next() : res.status(403).json({ error: 'Only your company admins can change health checks' }));
+api.get('/health-key', adminOnly, (req, res) => res.json(healthKeyView()));
+api.post('/health-key', adminOnly, (req, res) => res.json({ key: makeHealthKey(), ...healthKeyView() }));
+api.delete('/health-key', adminOnly, (req, res) => { dropHealthKey(); res.json(healthKeyView()); });
+api.get('/health-report', adminOnly, (req, res) => res.json({ ...healthReport(), technician: technicianView() }));
+api.post('/technician/round', adminOnly, wrap(async (req, res) => { await technicianRound(); res.json({ ...healthReport(), technician: technicianView() }); }));
+// A Hostinger API token lets the technician add missing DNS records. Tested before it is kept.
+api.post('/technician/dns-token', adminOnly, wrap(async (req, res) => {
+  const token = String(req.body?.token || '').trim();
+  const zone = String(getSettings().primary_domain || '').trim();
+  if (!token) return res.status(400).json({ error: 'Paste the Hostinger API token' });
+  if (!zone) return res.status(400).json({ error: 'Set up your main domain in Email setup first' });
+  const r = await fetch(`https://developers.hostinger.com/api/dns/v1/zones/${zone}`, { headers: { Authorization: `Bearer ${token}`, Accept: 'application/json' } }).catch(() => null);
+  if (!r?.ok) return res.status(400).json({ error: `Hostinger didn't accept that token for ${zone}${r ? ` (${r.status})` : ''}. Make one in hPanel → Account → API, with access to DNS.` });
+  setSettings({ hostinger_api_token: token });
+  res.json(technicianView());
+}));
+api.delete('/technician/dns-token', adminOnly, (req, res) => { setSettings({ hostinger_api_token: '' }); res.json(technicianView()); });
+
+api.post('/accounts/:id/warmup', (req, res) => {
+  try { res.json({ warmup: setWarmup(int(req.params.id), !!req.body?.on) }); } catch (e) { res.status(e.status || 400).json({ error: e.message }); }
+});
+api.post('/accounts/:id/pause', (req, res) => {
+  const id = int(req.params.id);
+  if (!get('SELECT 1 FROM mail_accounts WHERE id = ?', id)) return res.status(404).json({ error: 'No such sender' });
+  pauseByHand(id, req.user?.name || req.user?.email || '');
   res.json({ ok: true });
 });
 
@@ -697,7 +727,18 @@ api.post('/inbound/:id/reopen', (req, res) => {
 });
 
 // ---------------------------------------------------------------- one-step email setup
-const setupView = () => { const ov = setupOverview(); return { ...ov, lock: lockState(), keys: { unreadable: unreadableKeys(), waiting: waitingKeys() }, dns_text: dnsText(ov), main_providers: Object.fromEntries(Object.entries(MAIL_HOSTS).map(([k, v]) => [k, v.label])) }; };
+const setupView = () => {
+  const ov = setupOverview();
+  const lock = lockState();
+  const view = { ...ov, lock, keys: { unreadable: unreadableKeys(), waiting: waitingKeys() }, dns_text: dnsText(ov), main_providers: Object.fromEntries(Object.entries(MAIL_HOSTS).map(([k, v]) => [k, v.label])) };
+  // Locked: the records' values stay hidden until an admin unlocks Email setup.
+  if (lock.open) return view;
+  const hidden = hideRecordValues(view);
+  hidden.keys.waiting = view.keys.waiting.map((k) => ({ ...k, value: '', hidden: true }));
+  return { ...hidden, dns_text: '', records_hidden: true };
+};
+/** Sending domains with their records; values hidden while Email setup is locked. */
+const lockedView = (x) => (lockState().open ? x : hideRecordValues(x));
 api.get('/setup', (req, res) => res.json(setupView()));
 api.post('/setup/domains', wrap(async (req, res) => {
   const b = req.body || {};
@@ -729,7 +770,7 @@ api.post('/setup/renew-keys', wrap(async (req, res) => {
   res.json({ ...r, ...setupView() });
 }));
 api.post('/setup/pace', (req, res) => {
-  try { res.json({ pace: setPace(req.body || {}), ...setupView() }); } catch (e) { res.status(400).json({ error: e.message }); }
+  try { const pace = setPace(req.body || {}); resetPacing(); res.json({ pace, ...setupView() }); } catch (e) { res.status(400).json({ error: e.message }); }
 });
 api.post('/setup/test-inbox', wrap(async (req, res) => { await testInbox(); res.json(setupView()); }));
 api.post('/setup/check', wrap(async (req, res) => { await checkWaitingKeys(); await checkServer({ port25: req.body?.port25 !== false }); res.json(setupView()); }));
@@ -753,11 +794,12 @@ api.delete('/suppressions/:email', (req, res) => {
   res.json({ ok: true });
 });
 
-const publicSettings = (st) => ({ ...st, cloudflare_api_token: st.cloudflare_api_token ? MASK : '', tms_secret: st.tms_secret ? MASK : '' });
+const publicSettings = (st) => ({ ...st, hostinger_api_token: st.hostinger_api_token ? MASK : '', tech_state: undefined, health_key_hash: undefined, cloudflare_api_token: st.cloudflare_api_token ? MASK : '', tms_secret: st.tms_secret ? MASK : '' });
 api.get('/settings', (req, res) => res.json(publicSettings(getSettings())));
 api.put('/settings', (req, res) => {
   const b = { ...(req.body || {}) };
   if (b.cloudflare_api_token === MASK) delete b.cloudflare_api_token;
+  for (const k of ['hostinger_api_token', 'tech_state', 'health_key_hash']) delete b[k];   // set only through their own routes
   delete b.tms_url; delete b.tms_secret;   // set under /tms
   if ('primary_domain' in b) b.primary_domain = normaliseDomain(b.primary_domain);
   const bad = shiftError(b);
@@ -796,7 +838,7 @@ api.get('/shift', (req, res) => {
 });
 
 // ---------------------------------------------------------------- sending domains
-api.get('/domains', (req, res) => res.json(listDomains()));
+api.get('/domains', (req, res) => res.json(lockedView(listDomains())));
 api.get('/domains/suggest', wrap(async (req, res) => {
   const main = normaliseDomain(req.query.domain || getSettings().primary_domain);
   if (!main) return res.status(400).json({ error: 'Enter your main domain first' });
@@ -818,7 +860,7 @@ api.patch('/domains/:id', (req, res) => {
   res.json(getDomain(int(req.params.id)));
 });
 api.delete('/domains/:id', (req, res) => { run('DELETE FROM sending_domains WHERE id = ?', int(req.params.id)); res.json({ ok: true }); });
-api.post('/domains/:id/check', wrap(async (req, res) => res.json(await checkDomain(int(req.params.id)))));
+api.post('/domains/:id/check', wrap(async (req, res) => res.json(lockedView(await checkDomain(int(req.params.id))))));
 api.post('/domains/:id/cloudflare', wrap(async (req, res) => {
   try { res.json(await pushToCloudflare(int(req.params.id), getSettings().cloudflare_api_token)); } catch (e) { res.status(400).json({ error: e.message }); }
 }));

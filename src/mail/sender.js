@@ -5,7 +5,7 @@ import { renderEmail } from './render.js';
 import { htmlToText } from '../util.js';
 import { applyLabel, markContactStatus } from './lifecycle.js';
 import { throttleSignal } from './pacing.js';
-import { isMainAccount, defaultAccount } from './queue.js';
+import { isMainAccount, defaultAccount, pauseAccount } from './queue.js';
 import { createDirectTransport } from './direct.js';
 
 const transports = new Map();
@@ -161,9 +161,7 @@ export async function sendQueued(msg) {
     const signal = throttleSignal(code, text);
     if (signal) {
       run("UPDATE messages SET status='queued', attempts = MAX(0, attempts - 1), error=? WHERE id = ?", `Paused: ${text.slice(0, 300)}`, msg.id);
-      run("UPDATE mail_accounts SET paused_until = datetime('now', ?), pause_reason = ? WHERE id = ?",
-        `+${signal.pauseMinutes} minutes`, `${signal.reason}: ${text.slice(0, 160)}`, account.id);
-      logEvent('account_paused', { messageId: msg.id, contactId: msg.contact_id, detail: `${signal.reason} (${signal.pauseMinutes} min)` });
+      pauseAccount(account.id, signal.pauseMinutes, `${signal.reason}: ${text.slice(0, 160)}`, { messageId: msg.id, contactId: msg.contact_id });
       return 'throttled';
     }
     // A synchronous 5xx at RCPT TO means the mailbox doesn't exist or we're blocked.

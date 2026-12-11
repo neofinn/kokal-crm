@@ -13,7 +13,9 @@ import { sweep } from './mail/lifecycle.js';
 import { startInboundServer } from './mail/inbound-server.js';
 import { retryForwards } from './mail/receive.js';
 import { requeueKeyFailures } from './mail/sender.js';
-import { checkWaitingKeys } from './domains/renew.js';
+import { checkWaitingKeys, holdUncheckedKeys } from './domains/renew.js';
+import { beat } from './health.js';
+import { technicianRound } from './technician.js';
 import { startDnsServer } from './dns/server.js';
 import { pushTms } from './tms.js';
 
@@ -62,7 +64,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
       const tick = async () => {
         if (busy) return;
         busy = true;
-        try { await eachWorkspace(fn); } catch (e) { console.error(`[${label}]`, e); } finally { busy = false; }
+        try { await eachWorkspace(fn); beat(label); } catch (e) { console.error(`[${label}]`, e); } finally { busy = false; }
       };
       setTimeout(() => { tick(); setInterval(tick, ms).unref(); }, first).unref();
     };
@@ -71,8 +73,9 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     every(6 * 3600e3, () => { refileDeadAddresses(); }, 'refile', 20000);
     every(15 * 60e3, () => sweep(), 'sweep');
     every(10 * 60e3, () => retryForwards(), 'forward');
-    every(2 * 60e3, async () => { await checkWaitingKeys(); requeueKeyFailures(); }, 'keys', 3000);
-    every(60e3, () => pushTms(), 'tms', 10000);   // active accounts → Kokal TMS
+    every(2 * 60e3, async () => { holdUncheckedKeys(); await checkWaitingKeys(); requeueKeyFailures(); }, 'keys', 3000);
+    every(60e3, () => pushTms(), 'tms', 10000);
+    every(5 * 60e3, () => technicianRound(), 'technician', 60e3);   // health, DNS fixes, alerts to admins   // active accounts → Kokal TMS
     // Kokal's reply inbox (replies and bounces for every company's reply domain). Docker maps port 25 to it.
     if (process.env.INBOUND_SMTP_PORT) startInboundServer(Number(process.env.INBOUND_SMTP_PORT));
     // Kokal's DNS server for your sending subdomains, once they are handed to it. Docker maps port 53 to it.

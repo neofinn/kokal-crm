@@ -18,6 +18,7 @@ before(async () => {
   setup = await import('../src/setup.js');
   sender = await import('../src/mail/sender.js');
   await setup.setupDomain({ mainDomain: 'acmefreight.com', count: 1, serverIp: '203.0.113.24' });
+  db.run('UPDATE sending_domains SET dkim_waiting = 0');   // its DKIM record is in DNS
 });
 after(() => fs.rmSync(dir, { recursive: true, force: true }));
 
@@ -114,4 +115,21 @@ test('a mailbox password that can\'t be opened is cleared, to be typed again', a
   assert.deepEqual(renew.unreadableKeys().accounts.map((a) => a.id), [id]);
   renew.renewUnreadableKeys();
   assert.equal(db.get('SELECT smtp_pass FROM mail_accounts WHERE id = ?', id).smtp_pass, null);
+});
+
+test('once, after the update: subdomains whose DKIM record was never found wait for it', async () => {
+  const renew = await import('../src/domains/renew.js');
+  db.run('UPDATE sending_domains SET dkim_waiting = 0');
+  const doms = db.all("SELECT * FROM sending_domains WHERE kind = 'subdomain'");
+  const found = { checks: [{ type: 'TXT', name: `${doms[0].dkim_selector}._domainkey.${doms[0].domain}`, status: 'ok' }] };
+  db.run('UPDATE sending_domains SET last_check = ? WHERE id = ?', JSON.stringify(found), doms[0].id);
+  const late = Number(db.run("INSERT INTO sending_domains (domain, parent_domain, kind, dkim_selector, dkim_public, dkim_private) VALUES ('hey.acmefreight.com', 'acmefreight.com', 'subdomain', 'kokal2026', 'PUB', 'x')").lastInsertRowid);
+  db.setSettings({ dkim_hold_done: '' });
+  assert.equal(renew.holdUncheckedKeys(), 1);
+  assert.equal(db.get('SELECT dkim_waiting FROM sending_domains WHERE id = ?', late).dkim_waiting, 1);
+  assert.equal(db.get('SELECT dkim_waiting FROM sending_domains WHERE id = ?', doms[0].id).dkim_waiting, 0);
+  assert.ok(renew.waitingKeys().some((k) => k.name === 'kokal2026._domainkey.hey.acmefreight.com' && k.value === 'v=DKIM1; k=rsa; p=PUB'));
+  db.run('UPDATE sending_domains SET dkim_waiting = 0 WHERE id = ?', late);
+  assert.equal(renew.holdUncheckedKeys(), 0, 'only once');
+  db.run('DELETE FROM sending_domains WHERE id = ?', late);
 });

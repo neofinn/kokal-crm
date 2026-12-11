@@ -561,3 +561,4 @@ label.check > span { flex: 1; }
 .lock-card p { margin: 0; max-width: 640px; }
 .lock-card.locked { border-left: 4px solid var(--accent); }
 .lock-card form input { min-width: 200px; }
+.row-actions{display:flex;gap:6px;flex-wrap:wrap}

@@ -181,3 +181,47 @@ test('Hostinger Email DNS plan', async () => {
   assert.deepEqual(recs.filter((r) => r.type === 'MX').map((r) => [r.priority, r.value]), [[5, 'mx1.hostinger.com'], [10, 'mx2.hostinger.com']]);
   assert.equal(recs.filter((r) => r.type === 'CNAME' && /hostingermail-[abc]\._domainkey/.test(r.name)).length, 3);
 });
+
+test('automatic pauses end after resume_after_minutes; a pause by hand stays until Resume', async () => {
+  const minsLeft = (id) => (new Date(`${db.get('SELECT paused_until FROM mail_accounts WHERE id = ?', id).paused_until.replace(' ', 'T')}Z`) - Date.now()) / 60e3;
+  const acc = addAccount('p@go.kokal.test', { active: 0 });
+  // A 24-hour pause asked for is cut to 5 minutes (the default).
+  assert.equal(queue.pauseAccount(acc, 24 * 60, 'Bounce rate 30%'), 5);
+  assert.ok(minsLeft(acc) <= 5 && minsLeft(acc) > 4);
+  // An old 24-hour pause, from before this setting, is cut down on the next queue run.
+  db.run("UPDATE mail_accounts SET paused_until = datetime('now', '+1440 minutes'), paused_at = datetime('now', '-1 minutes') WHERE id = ?", acc);
+  assert.equal(queue.capPauses(), 1);
+  assert.ok(minsLeft(acc) <= 4.1 && minsLeft(acc) > 3);
+  // A longer setting gives longer pauses.
+  db.setSettings({ resume_after_minutes: '60' });
+  assert.equal(queue.pauseAccount(acc, 24 * 60, 'x'), 60);
+  db.setSettings({ resume_after_minutes: '5' });
+  // By hand: no end, and capPauses leaves it alone.
+  queue.pauseByHand(acc, 'Alex');
+  queue.capPauses();
+  const a = db.get('SELECT * FROM mail_accounts WHERE id = ?', acc);
+  assert.equal(a.pause_manual, 1);
+  assert.equal(a.pause_reason, 'Paused by Alex');
+  assert.ok(minsLeft(acc) > 60 * 24 * 365);
+  queue.resumeAccount(acc);
+  const r = db.get('SELECT * FROM mail_accounts WHERE id = ?', acc);
+  assert.equal(r.paused_until, null);
+  assert.equal(r.pause_manual, 0);
+});
+
+test('after a bounce pause, only emails sent since then count toward the next one', async () => {
+  const acc = addAccount('q@go.kokal.test');
+  const c = contact('someone@corp9.test');
+  for (let i = 0; i < 30; i++) {
+    db.run("INSERT INTO messages (token, contact_id, account_id, to_email, subject, status, label, sent_at) VALUES (?, ?, ?, ?, 's', 'failed', 'bounced', datetime('now', '-2 hours'))", `bp${i}`, c, acc, `x${i}@corp9.test`);
+  }
+  // Paused an hour ago for those bounces, then resumed: the same bounces don't pause it again.
+  db.run("UPDATE mail_accounts SET paused_at = datetime('now', '-1 hour') WHERE id = ?", acc);
+  await queue.processQueue();
+  assert.equal(db.get('SELECT paused_until FROM mail_accounts WHERE id = ?', acc).paused_until, null);
+  // Paused before them: they count, and it pauses (for 5 minutes).
+  db.run("UPDATE mail_accounts SET paused_at = datetime('now', '-3 hours') WHERE id = ?", acc);
+  await queue.processQueue();
+  assert.match(db.get('SELECT pause_reason FROM mail_accounts WHERE id = ?', acc).pause_reason, /Bounce rate 100%/);
+  db.run('UPDATE mail_accounts SET active = 0 WHERE id = ?', acc);
+});

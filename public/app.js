@@ -1619,11 +1619,13 @@ function lockCard(l) {
 }
 
 // The stored DKIM keys can't be opened (APP_SECRET changed), or new ones are waiting for their DNS records.
+const HIDDEN_VALUE = '<span class="muted">hidden while Email setup is locked</span>';
+
 function keysCard(k) {
   if (!k) return '';
   const bad = k.unreadable?.domains?.length || 0;
   const pw = k.unreadable?.accounts || [];
-  const recs = (k.waiting || []).map((r) => `<tr><td>TXT</td><td><code>${esc(r.name)}</code></td><td class="small"><code style="overflow-wrap:anywhere">${esc(r.value)}</code></td><td><button class="btn sm" data-action="copy" data-v="${esc(r.value)}">Copy</button></td></tr>`).join('');
+  const recs = (k.waiting || []).map((r) => `<tr><td>TXT</td><td><code>${esc(r.name)}</code></td><td class="small">${r.hidden ? HIDDEN_VALUE : `<code style="overflow-wrap:anywhere">${esc(r.value)}</code>`}</td><td>${r.hidden ? '' : `<button class="btn sm" data-action="copy" data-v="${esc(r.value)}">Copy</button>`}</td></tr>`).join('');
   return `${bad || pw.length ? `<div class="card lock-card locked"><div class="lock-row"><div><h2>The DKIM keys can't be opened</h2>
     <p class="small muted">This server's APP_SECRET changed and no backup has the old one, so ${bad ? `${bad} sending domain${bad === 1 ? '' : 's'} can't sign emails` : 'stored passwords can\'t be read'}. Emails wait in the queue. Make new keys, then add their DKIM records to your DNS: emails go out once the records are live.${pw.length ? ` Passwords to type again afterwards: ${pw.map((a) => esc(a.from_email)).join(', ')}.` : ''}</p></div>
     <button class="btn primary" id="renew-keys">Make new DKIM keys</button></div></div>` : ''}
@@ -1649,6 +1651,22 @@ function inboxTestText(t, live = false) {
 }
 
 /** One sending pace for every sending subdomain. */
+const clock = (s) => new Date(`${String(s).replace(' ', 'T')}Z`).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+/** One sender's state in Sending today: paused (by hand, or until when), waiting for its DKIM record, or ready. */
+function sendState(d) {
+  const a = d.account;
+  if (a.paused && a.pause_manual) return `<span class="badge b-bounced">paused</span> ${esc(a.pause_reason || 'Paused by hand')}. Sends again when you press Resume.`;
+  if (a.paused) return `<span class="badge b-bounced">paused</span> until ${esc(clock(a.paused_until))}: ${esc(a.pause_reason || '')}`;
+  if (d.dkim_waiting) return '<span class="badge b-out_of_office">waiting</span> for its DKIM record in DNS';
+  return '<span class="badge b-replied">ready</span>';
+}
+
+const warmupText = (w) => !w ? '' : w.on
+  ? `<div class="sub">${w.days_left ? `warming up: ${w.full} a day in ${w.days_left} day${w.days_left === 1 ? '' : 's'}` : 'warmed up'}</div>`
+  : '<div class="sub">warm-up off</div>';
+
+const RESUME_TEXT = { 5: '5 minutes', 15: '15 minutes', 60: '1 hour', 360: '6 hours', 1440: '24 hours' };
+
 function paceCard(p) {
   const opt = (k, label) => `<option value="${k}" ${p.preset === k ? 'selected' : ''}>${esc(label)}</option>`;
   return `<div class="card"><h2>Sending pace</h2>
@@ -1660,6 +1678,8 @@ function paceCard(p) {
       <label>Longest gap (seconds)<input name="max_delay_sec" type="number" min="10" max="7200" value="${p.max_delay_sec}"></label>
     </div>
     <label class="check"><input type="checkbox" name="warmup_enabled" ${p.warmup_enabled ? 'checked' : ''}> Warm up: start low and add a few more each day</label>
+    <div class="row"><label>When a subdomain is paused for bounces or a “slow down” answer, send again after<select name="resume_after_minutes">${(p.resume_choices || [5]).map((m) => `<option value="${m}" ${m === p.resume_after_minutes ? 'selected' : ''}>${RESUME_TEXT[m] || `${m} minutes`}</option>`).join('')}</select></label></div>
+    <p class="small muted">Short pauses keep emails moving. Longer ones protect a subdomain better when Outlook or Gmail starts refusing it. A subdomain you pause yourself stays paused until you press Resume.</p>
     ${p.warnings.length ? `<ul class="small err">${p.warnings.map((w) => `<li>${esc(w)}</li>`).join('')}</ul>` : ''}
     <div><button class="btn primary">Save pace</button></div></form></div>`;
 }
@@ -1679,9 +1699,9 @@ async function renderSetup() {
   const srvChk = checkOf({ last_check: srv.last_check });
   if (ck?.ptr) srvChk[`PTR:${srv.ip}`] = { status: ck.ptr.ok ? 'ok' : ck.ptr.found.length ? 'different' : 'missing' };
   const recRow = (r, c, copy = true) => `<tr><td>${r.type}</td><td><code>${esc(r.host)}</code><div class="sub">${esc(r.name)}</div></td>
-    <td class="small" style="max-width:420px"><code style="overflow-wrap:anywhere">${r.priority != null ? `${r.priority} ` : ''}${esc(r.value)}</code><div class="sub">${esc(r.purpose)}</div></td>
+    <td class="small" style="max-width:420px">${r.hidden ? HIDDEN_VALUE : `<code style="overflow-wrap:anywhere">${r.priority != null ? `${r.priority} ` : ''}${esc(r.value)}</code>`}<div class="sub">${esc(r.purpose)}</div></td>
     <td>${c ? `<span class="badge ${c.status === 'ok' ? 'b-replied' : 'b-bounced'}">${STATUS_TEXT[c.status]}</span>` : '<span class="muted small">not checked</span>'}</td>
-    <td>${r.panel || !copy ? '' : `<button class="btn sm" data-action="copy" data-v="${esc(r.value)}">Copy</button>`}</td></tr>`;
+    <td>${r.panel || !copy || r.hidden ? '' : `<button class="btn sm" data-action="copy" data-v="${esc(r.value)}">Copy</button>`}</td></tr>`;
   const recTable = (recs, chk, copy = true) => `<div class="table-wrap"><table><thead><tr><th>Type</th><th>Host</th><th>Value</th><th>Status</th><th></th></tr></thead><tbody>
     ${recs.map((r) => recRow(r, chk[`${r.type}:${r.name}`], copy)).join('')}</tbody></table></div>`;
   const allOk = (recs, chk) => recs.length && recs.every((r) => chk[`${r.type}:${r.name}`]?.status === 'ok');
@@ -1740,7 +1760,8 @@ async function renderSetup() {
     return `<span class="badge ${paused ? 'b-out_of_office' : n === d.records.length ? 'b-replied' : d.last_check ? 'b-bounced' : ''}">${esc(d.domain.split('.')[0])} · ${paused ? 'paused' : d.last_check ? `${n} of ${d.records.length} found` : 'not checked'}</span>`;
   }).join('')}
       </div>
-      <div class="toolbar"><button class="btn primary" id="s-pdf">Download PDF</button><button class="btn" data-action="copy" data-v="${esc(ov.dns_text)}">Copy all records</button><button class="btn" id="s-check">Check everything</button><span class="small muted" id="s-check-out"></span></div>
+      ${ov.records_hidden ? `<p class="small muted">The records' values are hidden while Email setup is locked. Unlock it to see, copy or download them.</p>` : ''}
+      <div class="toolbar">${ov.records_hidden ? '' : `<button class="btn primary" id="s-pdf">Download PDF</button><button class="btn" data-action="copy" data-v="${esc(ov.dns_text)}">Copy all records</button>`}<button class="btn" id="s-check">Check everything</button><span class="small muted" id="s-check-out"></span></div>
       <details class="sd" ${allOk(srv.records, srvChk) ? '' : 'open'}><summary class="sd-head"><b>${dnsK ? 'Add these once at your DNS host' : srv.shared ? 'Reply inbox' : 'Mail server and reply inbox'}</b> ${allOk(srv.records, srvChk) ? '<span class="badge b-replied">all records found</span>' : ''}<span class="muted small">${esc(srv.mail_host)} · ${esc(srv.ip || 'IP not known yet')}</span></summary>
         ${srv.ip ? '' : '<p class="err small">' + APP + ' couldn\'t find this server\'s IP. Enter it under “More options” in step 1 (Hostinger hPanel → VPS → Overview).</p>'}
         ${recTable(srv.records, srvChk)}</details>
@@ -1788,11 +1809,13 @@ async function renderSetup() {
         <div id="s-main-out" class="small"></div></details>
     </div>` : ''}
 
-    ${sending.length ? `<div class="card"><h2>Sending today</h2><div class="table-wrap"><table><thead><tr><th>Sender</th><th>DNS</th><th>Sent today</th><th>Queued</th><th>Status</th></tr></thead><tbody>
+    ${sending.length ? `<div class="card"><h2>Sending today</h2><div class="table-wrap"><table><thead><tr><th>Sender</th><th>DNS</th><th>Sent today</th><th>Queued</th><th>Status</th><th></th></tr></thead><tbody>
       ${sending.map((d) => `<tr><td><b>${esc(d.mailbox)}</b></td><td>${healthBadge(d.health)}</td>
-        <td>${d.account.sent_today} of ${d.account.allowance}<div class="load"><span style="width:${Math.min(100, (d.account.sent_today / Math.max(1, d.account.allowance)) * 100)}%;background:var(--accent)"></span></div></td>
+        <td>${d.account.sent_today} of ${d.account.allowance}${warmupText(d.account.warmup)}<div class="load"><span style="width:${Math.min(100, (d.account.sent_today / Math.max(1, d.account.allowance)) * 100)}%;background:var(--accent)"></span></div></td>
         <td>${d.account.queued}</td>
-        <td class="small">${d.account.paused ? `<span class="badge b-bounced">paused</span> ${esc(d.account.pause_reason || '')}` : '<span class="badge b-replied">ready</span>'}</td></tr>`).join('')}
+        <td class="small">${sendState(d)}</td>
+        <td><div class="row-actions">${d.account.paused ? `<button class="btn sm" data-action="resume-acc" data-id="${d.account.id}">Resume</button>` : `<button class="btn sm" data-action="pause-acc" data-id="${d.account.id}">Pause</button>`}
+          ${d.account.warmup?.on ? `<button class="btn sm" data-action="warmup-acc" data-on="0" data-id="${d.account.id}">Stop warm-up</button>` : `<button class="btn sm" data-action="warmup-acc" data-on="1" data-id="${d.account.id}">Warm up</button>`}</div></td></tr>`).join('')}
       </tbody></table></div><p class="small">Replies go to <b>${esc(srv.reply_to)}</b>${srv.forward_effective ? `; the ones that need you are forwarded right away to <b>${esc(srv.forward_effective)}</b>, in the same email chain` : ''}.${ov.main_mailbox ? ` Manual replies from ${APP} go out from <b>${esc(ov.main_mailbox.email)}</b>.` : ''}</p></div>` : ''}
     ${ov.pace ? paceCard(ov.pace) : ''}`;
 
@@ -1875,7 +1898,7 @@ async function renderSetup() {
     pf.addEventListener('submit', (e) => run(async () => {
       e.preventDefault();
       const f = pf.elements;
-      const body = { preset: f.preset.value };
+      const body = { preset: f.preset.value, resume_after_minutes: Number(f.resume_after_minutes.value) };
       if (body.preset === 'custom') Object.assign(body, { daily_limit: f.daily_limit.value, min_delay_sec: f.min_delay_sec.value, max_delay_sec: f.max_delay_sec.value, warmup_enabled: f.warmup_enabled.checked });
       if (body.preset === 'custom' && !f.warmup_enabled.checked && !confirm('Turn off warm-up? New subdomains that send at full speed from day one often land in spam.')) return;
       await api('POST', '/setup/pace', body);
@@ -1947,6 +1970,53 @@ function renderUpdatesSoon() {
   }, 4000);
 }
 
+/** Settings → Technician: lives on the server, checks every 5 minutes, fixes what is safe, emails admins the rest. */
+async function renderHealthCard(newKey = '', rep = null) {
+  const box = $('#health-card');
+  if (!box) return;
+  let h;
+  try { [h, rep] = await Promise.all([GET('/health-key'), rep ? Promise.resolve(rep) : GET('/health-report').catch(() => null)]); } catch { box.innerHTML = ''; return; }
+  const when = (t) => (t ? new Date(t).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' }) : 'never');
+  const t = rep?.technician || { actions: [], problems: [] };
+  const list = rep?.problems || [];
+  const wd = rep?.server?.watchdog;
+  box.innerHTML = `<div class="card"><h2>Technician</h2>
+    <p class="small muted">It runs on your server every 5 minutes. It checks the app, disk, memory, backups, the send queue, paused senders, bounces, DNS records and the reply inbox. It fixes what is safe to fix and emails your admins about the rest. It never changes your sending speed, warm-up or settings.</p>
+    <p class="small">Last check: <b>${when(t.last_round)}</b>. Server watchdog: ${wd ? `last ran ${when(wd.at)}` : '<span class="err">not seen yet. It is installed with the next update.</span>'}</p>
+    ${list.length ? `<ul class="small">${list.map((p) => `<li class="${p.level === 'urgent' ? 'err' : ''}">${esc(p.text)}</li>`).join('')}</ul>` : rep ? '<p class="small"><span class="badge b-replied">all well</span></p>' : ''}
+    ${t.actions.length ? `<details class="sd"><summary class="small muted">What it did (${t.actions.length})</summary><ul class="small">${t.actions.map((a) => `<li>${esc(when(a.at))}: ${a.fixed ? '<span class="badge b-replied">fixed</span> ' : ''}${esc(a.text)}</li>`).join('')}</ul></details>` : ''}
+    <div class="toolbar"><button class="btn" id="tech-now">Check now</button></div>
+    <h3 class="small">Fix DNS records by itself</h3>
+    ${t.dns_fix ? `<p class="small">It adds missing DNS records at Hostinger for your sending subdomains. It never edits or deletes a record. <button class="link" id="tech-dns-off">Stop</button></p>`
+    : `<p class="small muted">Give it a Hostinger API token (hPanel → Account → API) and it adds missing records at Hostinger by itself. Without one, it tells you which records are missing.</p>
+      <form class="form" id="tech-dns" autocomplete="off"><div class="row"><label>Hostinger API token<input name="token" type="password" autocomplete="off"></label></div><div><button class="btn">Save token</button></div></form>`}
+    <details class="sd"><summary class="small muted">Read the report from outside (optional)</summary>
+      <p class="small">${h.on ? `Health key made ${when(h.made_at)}. Last read ${when(h.last_read_at)}.` : 'A health key lets another tool read this report at /api/health without signing in. It can only read.'}</p>
+      ${newKey ? `<div class="notice small">Copy this key now. It isn't shown again:<br><code style="overflow-wrap:anywhere">${esc(newKey)}</code>
+        <div><button class="btn sm" data-action="copy" data-v="${esc(newKey)}">Copy</button></div>
+        Send it as <code>Authorization: Bearer &lt;key&gt;</code> to <code>${esc(location.origin)}/api/health</code>.</div>` : ''}
+      <div class="toolbar"><button class="btn sm" id="hk-make">${h.on ? 'Make a new key' : 'Make a health key'}</button>${h.on ? '<button class="btn sm" id="hk-drop">Turn off</button>' : ''}</div></details></div>`;
+  $('#tech-now').addEventListener('click', (e) => run(async () => {
+    e.target.disabled = true; e.target.textContent = 'Checking…';
+    renderHealthCard('', await api('POST', '/technician/round'));
+  }));
+  $('#tech-dns')?.addEventListener('submit', (e) => run(async () => {
+    e.preventDefault();
+    await api('POST', '/technician/dns-token', { token: e.target.elements.token.value });
+    toast('Saved. The technician adds missing DNS records at Hostinger from now on.'); renderHealthCard();
+  }));
+  $('#tech-dns-off')?.addEventListener('click', () => run(async () => { await api('DELETE', '/technician/dns-token'); renderHealthCard(); }));
+  $('#hk-make').addEventListener('click', () => run(async () => {
+    if (h.on && !confirm('Make a new key? The old one stops working.')) return;
+    const r = await api('POST', '/health-key');
+    renderHealthCard(r.key);
+  }));
+  $('#hk-drop')?.addEventListener('click', () => run(async () => {
+    if (!confirm('Turn off the health key? It stops working.')) return;
+    await api('DELETE', '/health-key'); renderHealthCard();
+  }));
+}
+
 async function renderSettings() {
   const [accs, s, sup, tpls] = await Promise.all([accounts(true), GET('/settings'), GET('/suppressions'), templates(true)]);
   view.innerHTML = `<div class="head"><h1>Settings</h1></div>
@@ -1959,6 +2029,7 @@ async function renderSettings() {
         <div><button class="btn">Save branding</button></div></form></div>` : ''}
     ${ME.is_admin && (!ME.multi_company || ME.platform_admin) ? '<div id="updates-card"></div>' : ''}
     ${ME.is_admin || !ME.auth_required ? '<div id="tms-card"></div>' : ''}
+    ${ME.is_admin || !ME.auth_required ? '<div id="health-card"></div>' : ''}
     ${ME.user ? `<div class="card"><h2>Your account</h2><p class="small muted">${esc(ME.user.name)} · ${esc(ME.user.email)} · ${ME.is_admin ? 'admin' : 'member'} of ${esc(ME.workspace.name)}</p>
       <form class="form" id="pwf"><div class="row"><label>Current password<input type="password" name="current" autocomplete="current-password" required></label>
         <label>New password<input type="password" name="password" autocomplete="new-password" minlength="8" required></label></div>
@@ -1989,7 +2060,7 @@ async function renderSettings() {
     </div>
     <div class="card"><div class="head"><h2 style="margin:0">Mailboxes</h2><div class="spacer"></div><a class="btn primary" href="#/setup">Email setup</a><button class="btn" id="add-acc">Add one by hand</button></div>
       <p class="small muted">Senders are created in <a href="#/setup">Email setup</a> from your main domain: no passwords, no server names. Edit one here only to change its speed, hours or signature.</p>
-      ${accs.filter((a) => a.paused).map((a) => `<div class="notice"><b>${esc(a.from_email)} is paused</b> until ${fmtDate(a.paused_until)}: ${esc(a.pause_reason || '')}
+      ${accs.filter((a) => a.paused).map((a) => `<div class="notice"><b>${esc(a.from_email)} is paused</b> ${a.pause_manual ? 'until you resume it' : `until ${fmtDate(a.paused_until)}`}: ${esc(a.pause_reason || '')}
         <button class="link" data-action="resume-acc" data-id="${a.id}">Resume now</button></div>`).join('')}
       ${accs.length ? `<div class="table-wrap"><table><thead><tr><th>Account</th><th>SMTP</th><th>Inbox (IMAP)</th><th>Speed</th><th></th></tr></thead><tbody>
       ${accs.map((a) => `<tr><td><b>${esc(a.from_name || a.name)}</b><div class="sub">${esc(a.from_email)}</div>${a.main ? '<span class="badge b-lead">Main domain · your replies only</span>' : a.inbox ? '<span class="badge b-replied">Reply inbox</span>' : '<span class="badge b-active">Outreach</span>'}${a.active ? '' : ' <span class="badge">inactive</span>'}${a.paused ? ' <span class="badge b-bounced">paused</span>' : ''}</td>
@@ -2031,6 +2102,7 @@ ${a.warnings.length ? `<div class="sub err">${a.warnings.length} speed warning${
       <div style="max-height:260px;overflow:auto">${sup.map((x) => `<div class="small">${esc(x.email)} <span class="badge b-${esc(x.reason)}">${esc(LABEL_TEXT[x.reason] || x.reason)}</span> <button class="link small" data-action="unsup" data-email="${esc(x.email)}">remove</button></div>`).join('')}</div>
     </div>`;
   renderUpdates();
+  renderHealthCard();
   renderTmsLink();
   $('#add-acc').addEventListener('click', () => accountForm({}));
   $('#brf')?.addEventListener('submit', (e) => run(async () => {
@@ -2295,6 +2367,14 @@ function healthBadge(h) {
 }
 
 actions.copy = (el) => run(async () => { await navigator.clipboard.writeText(el.dataset.v); toast('Copied'); });
-actions['resume-acc'] = (el) => run(async () => { await api('POST', `/accounts/${el.dataset.id}/resume`); toast('Account resumed'); route(); });
+actions['resume-acc'] = (el) => run(async () => { await api('POST', `/accounts/${el.dataset.id}/resume`); toast('Sending again'); route(); });
+actions['warmup-acc'] = (el) => run(async () => {
+  const on = el.dataset.on === '1';
+  if (on && !confirm('Warm this subdomain up again? It starts low again and sends a few more each day until it reaches its daily limit.')) return;
+  if (!on && !confirm('Stop warm-up for this subdomain? It sends its full daily limit from today. New subdomains that send at full speed too soon often land in spam.')) return;
+  await api('POST', `/accounts/${el.dataset.id}/warmup`, { on });
+  toast(on ? 'Warming up again from a low start' : 'Warm-up stopped: it sends its full daily limit'); cache.accounts = null; route();
+});
+actions['pause-acc'] = (el) => run(async () => { await api('POST', `/accounts/${el.dataset.id}/pause`); toast('Paused. It sends nothing until you press Resume.'); route(); });
 
 boot();

@@ -11,7 +11,7 @@ import { encrypt, decrypt } from './crypto.js';
 import { createDomain, getDomain, checkDomain, detectServerIp, ipBlocklists, reverseName } from './domains/domains.js';
 import { suggestSubdomains, normaliseDomain, isValidDomain } from './domains/plan.js';
 import { SPEED_PRESETS, dailyAllowance, speedWarnings } from './mail/pacing.js';
-import { isMainAccount } from './mail/queue.js';
+import { isMainAccount, resumeAfterMinutes } from './mail/queue.js';
 import { inboxAccount } from './mail/receive.js';
 import { createDirectTransport } from './mail/direct.js';
 import { config } from './config.js';
@@ -49,6 +49,23 @@ const replyDomainRow = () => {
 const isPaused = (acc) => !!(acc.paused_until && new Date(`${acc.paused_until.replace(' ', 'T')}Z`) > new Date());
 const json = (v, d) => { try { return v ? JSON.parse(v) : d; } catch { return d; } };
 
+/** One sender's warm-up: on or off, today's allowance, its full daily limit and the days until it gets there. */
+export function warmupView(acc) {
+  const on = !!Number(acc.warmup_enabled);
+  const today = dailyAllowance(acc);
+  const full = Number(acc.daily_limit) || 0;
+  return { on, today, full, days_left: on && full > today ? Math.ceil((full - today) / (Number(acc.warmup_increment) || 1)) : 0 };
+}
+
+/** Warm one sender up again from the start (low, then a few more each day), or let it send its full daily limit. */
+export function setWarmup(id, on) {
+  const acc = get('SELECT * FROM mail_accounts WHERE id = ?', id);
+  if (!acc) { const e = new Error('No such sender'); e.status = 404; throw e; }
+  if (on) run('UPDATE mail_accounts SET warmup_enabled = 1, warmup_started_at = NULL WHERE id = ?', id);
+  else run('UPDATE mail_accounts SET warmup_enabled = 0 WHERE id = ?', id);
+  return warmupView(get('SELECT * FROM mail_accounts WHERE id = ?', id));
+}
+
 /** Everything the setup page shows. */
 export function overview() {
   const s = getSettings();
@@ -59,10 +76,11 @@ export function overview() {
   const rows = domains.map((d) => {
     const acc = accounts.find((a) => a.role === 'outreach' && a.from_email.toLowerCase().endsWith(`@${d.domain}`));
     return {
-      domain: d.domain, id: d.id, health: d.health, last_check: d.last_check, stats: d.stats,
+      domain: d.domain, id: d.id, health: d.health, last_check: d.last_check, stats: d.stats, dkim_waiting: !!d.dkim_waiting,
       mailbox: acc?.from_email || `${s.setup_mailbox || 'hello'}@${d.domain}`,
       account: acc ? {
-        id: acc.id, active: !!acc.active, paused_until: acc.paused_until, pause_reason: acc.pause_reason, paused: isPaused(acc),
+        id: acc.id, active: !!acc.active, paused_until: acc.paused_until, pause_reason: acc.pause_reason, paused: isPaused(acc), pause_manual: !!acc.pause_manual,
+        warmup: warmupView(acc),
         allowance: dailyAllowance(acc), sent_today: get("SELECT COUNT(*) n FROM messages WHERE account_id = ? AND sent_at >= date('now')", acc.id).n,
         queued: get("SELECT COUNT(*) n FROM messages WHERE account_id = ? AND status = 'queued'", acc.id).n,
       } : null,
@@ -148,7 +166,11 @@ export async function setupDomain({ mainDomain, count = 3, senderName, mailboxNa
     const taken = all('SELECT domain FROM sending_domains').map((r) => r.domain);
     // reply. is Kokal's inbox, mail. its server name: never send outreach from them.
     const fresh = suggestSubdomains(main, [...taken, replyDomain, `mail.${main}`, config.mailHost].filter(Boolean)).map((x) => x.domain);
-    for (let i = sendingDomains(main).length; i < n && fresh.length; i++) createDomain({ domain: fresh.shift(), provider: 'kokal', parent: main });
+    // A new subdomain waits for its DKIM record before it sends (checkWaitingKeys lets it go).
+    for (let i = sendingDomains(main).length; i < n && fresh.length; i++) {
+      const d = createDomain({ domain: fresh.shift(), provider: 'kokal', parent: main });
+      run('UPDATE sending_domains SET dkim_waiting = 1 WHERE id = ?', d.id);
+    }
     run("UPDATE sending_domains SET mail_provider = 'kokal' WHERE kind = 'subdomain' AND parent_domain = ?", main);
     if (!get('SELECT 1 FROM sending_domains WHERE domain = ?', replyDomain)) {
       const d = createDomain({ domain: replyDomain, provider: 'kokal', parent: main });
@@ -265,7 +287,7 @@ export function paceView() {
     daily_limit: a.daily_limit, min_delay_sec: a.min_delay_sec, max_delay_sec: a.max_delay_sec, warmup_enabled: !!a.warmup_enabled,
     senders: accs.length, today: accs.filter((x) => x.active).reduce((n, x) => n + dailyAllowance(x), 0),
     full: accs.filter((x) => x.active).reduce((n, x) => n + (Number(x.daily_limit) || 0), 0),
-    warnings: speedWarnings(a),
+    warnings: speedWarnings(a), resume_after_minutes: resumeAfterMinutes(), resume_choices: RESUME_CHOICES,
     presets: Object.fromEntries(PACE_PRESETS.map((k) => [k, { label: SPEED_PRESETS[k].label, daily_limit: SPEED_PRESETS[k].daily_limit, min_delay_sec: SPEED_PRESETS[k].min_delay_sec, max_delay_sec: SPEED_PRESETS[k].max_delay_sec }])),
   };
 }
@@ -274,7 +296,14 @@ export function paceView() {
  * Set the pace of every sending subdomain: a preset, or your own numbers on top of one. Sending hours and
  * days stay as they are (they are the company's office hours). Warm-up keeps its start date.
  */
-export function setPace({ preset = 'outlook-safe', daily_limit, min_delay_sec, max_delay_sec, warmup_enabled } = {}) {
+export const RESUME_CHOICES = [5, 15, 60, 360, 1440];
+
+export function setPace({ preset = 'outlook-safe', daily_limit, min_delay_sec, max_delay_sec, warmup_enabled, resume_after_minutes } = {}) {
+  if (resume_after_minutes !== undefined) {
+    const r = Math.round(Number(resume_after_minutes));
+    if (!RESUME_CHOICES.includes(r)) throw new Error(`Resume after must be one of ${RESUME_CHOICES.join(', ')} minutes`);
+    setSettings({ resume_after_minutes: String(r) });
+  }
   const base = SPEED_PRESETS[PACE_PRESETS.includes(preset) ? preset : 'outlook-safe'];
   const custom = preset === 'custom';
   const v = {

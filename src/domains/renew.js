@@ -4,7 +4,7 @@
 // that domain wait until the new record is in DNS (checkWaitingKeys), so none go out signed with a key
 // that DNS doesn't have yet.
 import dns from 'node:dns/promises';
-import { all, get, run } from '../db.js';
+import { all, get, run, getSettings, setSettings } from '../db.js';
 import { encrypt, decrypt } from '../crypto.js';
 import { generateDkim } from './domains.js';
 
@@ -45,6 +45,25 @@ export function renewUnreadableKeys(now = new Date()) {
     }
   }
   return { renewed, passwords: accounts };
+}
+
+/**
+ * Once per company: sending subdomains whose DKIM record wasn't found (or never checked) hold their emails until their DKIM
+ * record is found, so a just-added subdomain doesn't send unsigned mail.
+ */
+export function holdUncheckedKeys() {
+  if (getSettings().dkim_hold_done === '1') return 0;
+  let n = 0;
+  for (const d of all("SELECT id, domain, dkim_selector, last_check FROM sending_domains WHERE kind = 'subdomain' AND dkim_waiting = 0")) {
+    let checks = [];
+    try { checks = JSON.parse(d.last_check || '{}').checks || []; } catch { /* unreadable: check again */ }
+    const dkim = checks.find((c) => c.type === 'TXT' && c.name === `${d.dkim_selector}._domainkey.${d.domain}`);
+    if (dkim?.status === 'ok') continue;
+    run('UPDATE sending_domains SET dkim_waiting = 1 WHERE id = ?', d.id);
+    n++;
+  }
+  setSettings({ dkim_hold_done: '1' });
+  return n;
 }
 
 /** The DKIM records of domains with a new key that isn't in DNS yet. */
