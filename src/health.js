@@ -10,6 +10,21 @@ import { dailyAllowance, inSendWindow, inShift } from './mail/pacing.js';
 import { currentShift, isMainAccount } from './mail/queue.js';
 import { waitingKeys } from './domains/renew.js';
 import { updateStatus } from './updates.js';
+import { inFlight } from './mail/sender.js';
+import dns from 'node:dns/promises';
+
+// ---- can the app look up mail servers? (recipients' MX records). Probed by the technician and /api/health.
+let lastDns = null;
+export async function dnsProbe(domains = ['gmail.com', 'outlook.com', 'yahoo.com']) {
+  if (process.env.KOKAL_NO_DNS === '1') return (lastDns = { ok: true, ms: 0, failed: [], at: new Date().toISOString() });
+  const t0 = Date.now();
+  const failed = [];
+  await Promise.all(domains.map(async (d) => {
+    try { await Promise.race([dns.resolveMx(d), new Promise((_, rej) => setTimeout(() => rej(new Error('timeout')), 5000))]); } catch { failed.push(d); }
+  }));
+  lastDns = { ok: failed.length === 0, ms: Date.now() - t0, failed, at: new Date().toISOString() };
+  return lastDns;
+}
 
 // ---- background workers: when each last finished a round
 const beats = new Map();
@@ -57,6 +72,7 @@ export function serverReport() {
     memory: { free_mb: Math.round(os.freemem() / 1e6), total_mb: Math.round(os.totalmem() / 1e6), app_mb: Math.round(process.memoryUsage().rss / 1e6) },
     load: os.loadavg().map((x) => +x.toFixed(2)), cpus: os.cpus().length, disk,
     workers_seconds_since_last_round: workers,
+    dns: lastDns,
     backup: backup ? { at: backup.at, age_hours: backup.at ? Math.round((Date.now() - new Date(backup.at)) / 36e5) : null, size_mb: backup.size_mb ?? null } : null,
     update: updateStatus(),
     // What the server's watchdog (deploy/watchdog.sh, every 5 minutes) saw and did.
@@ -109,6 +125,9 @@ export function companyReport() {
         AND created_at >= datetime('now', '-1 day') GROUP BY 1 ORDER BY n DESC LIMIT 5`),
     },
     senders,
+    sending_now: [...inFlight.values()].map((x) => ({ to_domain: x.to_domain, from: x.from, seconds: Math.round((Date.now() - x.since) / 1000) })),
+    recent_errors: all(`SELECT created_at at, type, substr(detail, 1, 200) detail FROM events WHERE type IN ('send_failed', 'send_retry', 'account_paused')
+      ORDER BY id DESC LIMIT 15`),
     replies: {
       received_last_24h: n("SELECT COUNT(*) n FROM inbound WHERE created_at >= datetime('now', '-1 day')"),
       last_received_min_ago: ago(lastIn),
@@ -132,6 +151,8 @@ export function problems(server, co) {
   for (const [k, sec] of Object.entries(server.workers_seconds_since_last_round || {})) {
     if (sec != null && sec * 1000 > EXPECTED[k] * 5 + 60e3) add('urgent', `The ${k} worker hasn't finished a round in ${Math.round(sec / 60)} minutes.`);
   }
+  if (server.dns && !server.dns.ok) add('urgent', `The server can't look up mail servers (${server.dns.failed.join(', ')}): emails can't go out. Check the server's DNS.`);
+  else if (server.dns && server.dns.ms > 3000) add('warn', `Looking up mail servers is slow (${Math.round(server.dns.ms / 1000)} s).`);
   if (!server.backup) add('warn', 'No backup record found yet.');
   else if (server.backup.age_hours > 36) add('urgent', `The last backup is ${server.backup.age_hours} hours old.`);
   const wd = server.watchdog;
@@ -142,7 +163,7 @@ export function problems(server, co) {
   if (server.update?.state === 'failed') add('warn', `The last update failed: ${server.update.message}`);
   if (co) {
     const q = co.queue;
-    if (q.stuck_sending > 0) add('warn', `${q.stuck_sending} emails are stuck in "sending".`);
+    for (const x of co.sending_now || []) if (x.seconds > 300) add('urgent', `An email from ${x.from} to ${x.to_domain} has been sending for ${Math.round(x.seconds / 60)} minutes.`);
     const able = co.senders.filter((x) => !x.paused && !x.dkim_waiting && x.sent_today < x.allowance && x.in_sending_window);
     if (co.in_sending_hours && q.due_now > 0 && able.length && (q.last_sent_min_ago == null || q.last_sent_min_ago > 30)) {
       add('urgent', `${q.due_now} emails are due and senders have room, but nothing was sent for ${q.last_sent_min_ago ?? 'ever'} minutes.`);

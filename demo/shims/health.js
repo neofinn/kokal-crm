@@ -7,3 +7,4 @@ export function healthKeyView() { return { on: !!key, made_at: made, last_read_a
 export function keyMatches(k) { return !!key && k === key; }
 export function problems() { return []; }
 export function healthReport({ mark = false } = {}) { if (mark) read = new Date().toISOString(); return { ok: true, problems: [], server: {}, company: {} }; }
+export async function dnsProbe() { return { ok: true, ms: 0, failed: [] }; }

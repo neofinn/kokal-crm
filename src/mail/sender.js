@@ -67,6 +67,9 @@ function fromDomain(account) {
   return String(account.from_email).split('@')[1] || 'kokal.local';
 }
 
+/** Emails being handed over right now (for the health report): id → { to_domain, from, since }. */
+export const inFlight = new Map();
+
 /** Send one queued message row. Returns the final status. */
 export async function sendQueued(msg) {
   const contact = msg.contact_id ? get('SELECT * FROM contacts WHERE id = ?', msg.contact_id) : null;
@@ -132,6 +135,7 @@ export async function sendQueued(msg) {
   }
 
   run("UPDATE messages SET status='sending', attempts = attempts + 1 WHERE id = ?", msg.id);
+  inFlight.set(msg.id, { to_domain: String(msg.to_email).split('@')[1] || '', from: account.from_email, since: Date.now() });
   try {
     const info = await transportFor(account).sendMail(mail);
     const rejected = (info.rejected || []).map(String);
@@ -148,6 +152,12 @@ export async function sendQueued(msg) {
     logEvent('sent', { messageId: msg.id, contactId: msg.contact_id, detail: subject });
     return 'sent';
   } catch (err) {
+    // We couldn't look up the recipient's mail server (our DNS): only this email waits, the sender isn't paused.
+    if (err.dnsFailure) {
+      run("UPDATE messages SET status='queued', attempts = MAX(0, attempts - 1), error=?, scheduled_at=datetime('now', '+30 minutes') WHERE id = ?", err.message, msg.id);
+      logEvent('send_retry', { messageId: msg.id, contactId: msg.contact_id, detail: err.message.slice(0, 300) });
+      return 'retry';
+    }
     // The DKIM key can't be opened (APP_SECRET changed): not the email's fault. It waits, without
     // using up its tries, and goes out once the key is back.
     if (err.code === 'KOKAL_KEY') {
@@ -172,6 +182,8 @@ export async function sendQueued(msg) {
       return 'failed';
     }
     return fail(msg, text, code >= 500 || msg.attempts + 1 >= 3);
+  } finally {
+    inFlight.delete(msg.id);
   }
 }
 

@@ -1,6 +1,6 @@
 // Sign-up, sign-in, the company admin page (people) and the platform page (companies).
 import express from 'express';
-import { keyMatches, healthReport } from '../health.js';
+import { keyMatches, healthReport, dnsProbe } from '../health.js';
 import { lockState } from '../email-lock.js';
 import { placeRoutes } from './places.js';
 import { config } from '../config.js';
@@ -63,7 +63,7 @@ authPublic.get('/api/dkim-waiting', wrap(async (req, res) => {
 authPublic.get('/api/health', wrap(async (req, res) => {
   const key = String(req.headers.authorization || '').replace(/^Bearer\s+/i, '').trim();
   let report = null;
-  if (key) await eachWorkspace(() => { if (!report && keyMatches(key)) report = healthReport({ mark: true }); });
+  if (key) await eachWorkspace(async () => { if (!report && keyMatches(key)) { await dnsProbe(); report = healthReport({ mark: true }); } });
   if (!report) return res.status(401).json({ error: 'Send the health key from Settings → Health checks as Authorization: Bearer <key>' });
   res.set('Cache-Control', 'no-store').json(report);
 }));

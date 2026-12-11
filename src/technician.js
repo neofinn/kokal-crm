@@ -8,7 +8,7 @@
 import { all, get, getSettings, setSettings, currentWorkspace } from './db.js';
 import { checkDomain, recordsFor } from './domains/domains.js';
 import { normaliseDomain } from './domains/plan.js';
-import { healthReport } from './health.js';
+import { healthReport, dnsProbe } from './health.js';
 
 const DNS_EVERY_MS = 30 * 60e3;
 const ALERT_AGAIN_MS = 12 * 3600e3;
@@ -92,6 +92,7 @@ export async function technicianRound({ now = Date.now(), fetchImpl, send } = {}
     await dnsRound(note, { fetchImpl });
     st.dns_at = now;
   }
+  await dnsProbe();
   const report = healthReport();
   for (const a of report.server.watchdog?.actions || []) {
     const key = `${a.at} ${a.text}`;
