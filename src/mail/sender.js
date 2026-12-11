@@ -173,6 +173,11 @@ export async function sendQueued(msg) {
     }
     // The DKIM key can't be opened (APP_SECRET changed): not the email's fault. It waits, without
     // using up its tries, and goes out once the key is back.
+    // This server's own limit on mail connections a minute: not the email's fault, try again shortly.
+    if (err.code === 'KOKAL_BUSY') {
+      run("UPDATE messages SET status='queued', attempts = MAX(0, attempts - 1), error=?, scheduled_at=datetime('now', '+2 minutes') WHERE id = ?", err.message, msg.id);
+      return 'retry';
+    }
     if (err.code === 'KOKAL_KEY') {
       run("UPDATE messages SET status='queued', attempts = MAX(0, attempts - 1), error=?, scheduled_at=datetime('now', '+15 minutes') WHERE id = ?", err.message, msg.id);
       return 'retry';

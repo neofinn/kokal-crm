@@ -2,6 +2,7 @@ import { all, get, run, tx, logEvent, getSettings, wsKey, sqlTime } from '../db.
 import { token } from '../crypto.js';
 import { FREE_DOMAINS } from '../util.js';
 import { sendQueued, isSuppressed } from './sender.js';
+import { connectionRoom } from './direct.js';
 import { markContactStatus } from './lifecycle.js';
 import { recipientProvider } from './mx.js';
 import { capBucket, dailyAllowance, nextDelayMs, providerCap, simulate, shiftFrom, inShift, scheduleInShift } from './pacing.js';
@@ -282,6 +283,7 @@ export async function processQueue({ maxPerTick = 50 } = {}) {
       for (const acc of all("SELECT * FROM mail_accounts WHERE active = 1 AND (paused_until IS NULL OR paused_until <= datetime('now'))")) {
         if (sent + batch.length >= maxPerTick) break;
         if ((nextAt.get(`${ws}:${acc.id}`) || 0) > Date.now()) continue;
+        if (acc.transport === 'direct' && !connectionRoom(batch.length)) break;   // the server's mail connections a minute
         const today = get("SELECT COUNT(*) n FROM messages WHERE account_id = ? AND sent_at >= datetime('now', '-1 day')", acc.id).n;
         if (today >= dailyAllowance(acc)) continue;
         if (checkBounceRate(acc)) continue;

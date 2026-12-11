@@ -44,3 +44,28 @@ test('a receiving server that drips its answers is given up on after the hard ti
     drip.close();
   }
 });
+
+test('the server opens at most its per-minute number of mail connections; the rest wait', async () => {
+  const { SERVER_LIMIT, connectionRoom, resetConnectionLimit } = await import('../src/mail/direct.js');
+  const saved = { ...SERVER_LIMIT };
+  Object.assign(SERVER_LIMIT, { perMinute: 2, skipWhenOverridden: false });
+  resetConnectionLimit();
+  const server = new SMTPServer({ authOptional: true, disabledCommands: ['STARTTLS'], onData(stream, s, cb) { stream.resume(); stream.on('end', () => cb()); } });
+  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  process.env.KOKAL_MX_OVERRIDE = `127.0.0.1:${server.server.address().port}`;
+  const { LIMITS } = await import('../src/mail/direct.js');
+  const savedLimits = { ...LIMITS };
+  Object.assign(LIMITS, { totalMs: 6000 });   // too short to wait a minute for a slot
+  const send = () => createDirectTransport().sendMail({ from: 'a@go.acme.test', to: 'b@ok.test', subject: 's', text: 't' });
+  try {
+    assert.equal(connectionRoom(), true);
+    await send(); await send();
+    assert.equal(connectionRoom(), false, 'no room for a third this minute');
+    await assert.rejects(send(), (e) => e.code === 'KOKAL_BUSY' && /2 mail connections this minute/.test(e.message));
+  } finally {
+    delete process.env.KOKAL_MX_OVERRIDE;
+    Object.assign(SERVER_LIMIT, saved); Object.assign(LIMITS, savedLimits);
+    resetConnectionLimit();
+    server.close();
+  }
+});
