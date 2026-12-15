@@ -5,7 +5,8 @@
 # What it does by itself:
 #   - starts the app or Caddy when they aren't running, and restarts the app when it stops answering;
 #   - frees disk when under 2 GB: old Docker images and build cache, old system logs (never data or volumes);
-#   - takes a backup when the last one is more than 36 hours old.
+#   - takes a backup when the last one is more than 36 hours old;
+#   - restarts Docker (at most once an hour) when the server reaches port 25 but the CRM's container can't.
 # What it only reports: the firewall being off, outgoing port 25 being blocked.
 set -uo pipefail
 DIR="${KOKAL_DIR:-/opt/kokal-crm}/deploy"
@@ -59,6 +60,22 @@ s.on('connect',()=>{console.log('ok');process.exit(0)});
 const no=()=>{s.destroy();if(--left===0){console.log('blocked');process.exit(0)}};s.on('error',no);s.on('timeout',no);}
 " 2>/dev/null | tr -dc a-z)"
   [ -n "$P25APP" ] || P25APP=unknown
+fi
+# The server reaches port 25 but the container can't: Docker's own network rules are usually gone
+# (a firewall reload can drop them). Restarting Docker puts them back. At most once an hour.
+p25app() { docker compose exec -T kokal node -e "
+const s=require('net').connect(25,'gmail-smtp-in.l.google.com');s.setTimeout(8000);
+s.on('connect',()=>{console.log('ok');process.exit(0)});const no=()=>{console.log('blocked');process.exit(0)};s.on('error',no);s.on('timeout',no);
+" 2>/dev/null | tr -dc a-z; }
+if [ "$P25OUT" = ok ] && [ "$P25APP" = blocked ] && [ -z "$(find "$ST/docker-restarted" -mmin -60 2>/dev/null)" ]; then
+  touch "$ST/docker-restarted"
+  if systemctl restart docker >/dev/null 2>&1; then
+    docker compose up -d >/dev/null 2>&1
+    for _ in 1 2 3 4 5 6; do answers && break; sleep 10; done
+    P25APP="$(p25app)"; [ -n "$P25APP" ] || P25APP=unknown
+    if [ "$P25APP" = ok ]; then did "The CRM couldn't reach port 25 though the server could: restarted Docker, and sending works again."
+    else did "The CRM couldn't reach port 25 though the server could. Restarting Docker didn't fix it. Run: sudo ufw default allow routed && sudo ufw reload"; fi
+  else did "The CRM couldn't reach port 25 though the server could, and Docker didn't restart. Run: sudo systemctl restart docker"; fi
 fi
 
 # ---- disk

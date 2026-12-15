@@ -168,6 +168,7 @@ if [ "$2" = up ]; then touch ${tmp}/up; fi; exit 0`);
   stub('df', 'echo "Filesystem 1M-blocks Used Available Use% Mounted"; echo "/dev/sda1 50000 49000 1000 98% /"');
   stub('journalctl', 'exit 0');
   stub('ufw', 'echo "Status: inactive"');
+  stub('systemctl', 'exit 0');
   execFileSync('bash', [new URL('../deploy/watchdog.sh', import.meta.url).pathname], {
     env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, KOKAL_DIR: path.join(tmp, 'app'), KOKAL_UPDATE_DIR: st },
   });
@@ -180,6 +181,12 @@ if [ "$2" = up ]; then touch ${tmp}/up; fi; exit 0`);
   assert.match(texts, /Disk was low \(1000 MB free\)/);
   const log = fs.readFileSync(calls, 'utf8');
   assert.match(log, /docker image prune -af --filter until=72h/);
+  assert.match(log, /systemctl restart docker/, 'the server reaches port 25 but the container can\'t: Docker is restarted');
+  assert.match(texts, /Restarting Docker didn't fix it/);
+  execFileSync('bash', [new URL('../deploy/watchdog.sh', import.meta.url).pathname], {
+    env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, KOKAL_DIR: path.join(tmp, 'app'), KOKAL_UPDATE_DIR: st },
+  });
+  assert.equal(fs.readFileSync(calls, 'utf8').match(/systemctl restart docker/g).length, 1, 'at most once an hour');
   assert.doesNotMatch(log, /volume|down -v|ufw (disable|--force|enable)/, 'never removes data or changes the firewall');
   fs.rmSync(tmp, { recursive: true, force: true });
 });
