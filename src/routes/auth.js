@@ -130,7 +130,7 @@ authPrivate.put('/brand', adminOnly, wrap(async (req, res) => {
 }));
 // Updates: the server's own, so on a server for many companies only platform admins may run them.
 const serverAdmin = (req, res, next) => (req.user?.role === 'admin' && (!config.multiCompany || isPlatformAdmin(req.user)) ? next()
-  : res.status(403).json({ error: config.multiCompany ? 'Only platform admins can update the CRM' : 'Only your company admins can update the CRM' }));
+  : res.status(403).json({ error: config.multiCompany ? 'Only platform admins can update the CRM or run server commands' : 'Only your company admins can update the CRM or run server commands' }));
 authPrivate.get('/updates', serverAdmin, (req, res) => res.json(updateStatus()));
 authPrivate.post('/updates/update', serverAdmin, wrap(async (req, res) => res.json(requestUpdate('update'))));
 authPrivate.post('/updates/check', serverAdmin, wrap(async (req, res) => res.json(requestUpdate('check'))));
