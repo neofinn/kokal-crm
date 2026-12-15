@@ -348,3 +348,12 @@ test('while Email setup is locked, record values are hidden: no DKIM keys, no co
   }
   assert.equal((await api('GET', '/setup')).records_hidden, undefined);
 });
+
+test('the app\'s page and scripts are never cached stale: an update shows without a hard refresh', async () => {
+  for (const p of ['/', '/app.js', '/styles.css', '/setup']) {
+    const r = await fetch(base + p);
+    assert.equal(r.status, 200, p);
+    assert.equal(r.headers.get('cache-control'), 'no-cache', p);
+  }
+  assert.match(await (await fetch(base + '/app.js')).text(), /id="rebalance"[^]*Rebalance queue[^]*onRebalance\(renderDashboard\)/);
+});

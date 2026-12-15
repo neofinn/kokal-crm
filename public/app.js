@@ -605,6 +605,17 @@ async function openSendModal(target, count, label) {
 }
 
 // ------------------------------------------------------------------ dashboard
+/** The Rebalance queue button (Dashboard and Email setup): spreads queued emails over every sending subdomain. */
+function onRebalance(after) {
+  $('#rebalance')?.addEventListener('click', (e) => run(async () => {
+    if (!confirm('Spread the queued emails over all sending subdomains? New subdomains get their share, in proportion to what each may send a day. Everyone at one company stays with one sender.')) return;
+    e.target.disabled = true; e.target.textContent = 'Rebalancing…';
+    const r = await api('POST', '/setup/rebalance');
+    toast(r.moved ? `${r.moved.toLocaleString()} queued emails moved. Every subdomain now has its share.` : 'The queue was already balanced.');
+    after();
+  }));
+}
+
 async function renderDashboard() {
   const s = await GET('/stats');
   const noAccounts = !s.accounts.length;
@@ -652,7 +663,7 @@ async function renderDashboard() {
     </div>
     <div class="dash-grid">
       <section class="card">
-        <div class="card-head"><h2>Sending today</h2><span class="muted small">${senders.length ? `${senders.length} ${senders.length === 1 ? 'subdomain' : 'subdomains'}, ${totalToday.toLocaleString()} a day in all` : ''}</span><a href="#/setup">Email setup</a></div>
+        <div class="card-head"><h2>Sending today</h2><span class="muted small">${senders.length ? `${senders.length} ${senders.length === 1 ? 'subdomain' : 'subdomains'}, ${totalToday.toLocaleString()} a day in all` : ''}</span>${senders.length > 1 && (ME.is_admin || !ME.auth_required) ? '<button class="btn sm" id="rebalance" title="Spread the queued emails over every sending subdomain, new ones included">Rebalance queue</button>' : ''}<a href="#/setup">Email setup</a></div>
         ${senders.length ? senders.map((x) => `<div class="sender">
           <div><b>${esc(x.from_email.split('@')[1] || x.from_email)}</b><span class="muted small">${x.paused ? `paused: ${esc(x.pause_reason || 'too many bounces')}` : x.warming ? `warming up · ${x.allowance} a day today` : `${x.allowance} a day`}</span></div>
           <div class="meter ${x.paused ? 'off' : ''}"><i style="width:${Math.min(100, Math.round((x.sent_today / Math.max(1, x.allowance)) * 100))}%"></i></div>
@@ -678,6 +689,7 @@ async function renderDashboard() {
       </tbody></table></div>` : '<p class="muted">No campaigns yet. <a href="#/import">Import contacts</a> and email them to start one.</p>'}
     </section>
     <section class="card"><h2>Last 30 days</h2>${dailyChart(s.daily)}</section>`;
+  onRebalance(renderDashboard);
 }
 
 function dailyChart(rows) {
@@ -1922,13 +1934,7 @@ async function renderSetup() {
     ${ov.pace ? paceCard(ov.pace) : ''}`;
 
   if (ov.lock && !ov.lock.open) $$('#s1 :is(input,select,textarea,button), #s-main :is(input,select,textarea,button), #s-pace :is(input,select,button), #dns-mode input').forEach((el) => { el.disabled = true; });
-  $('#rebalance')?.addEventListener('click', (e) => run(async () => {
-    if (!confirm('Spread the queued emails over all sending subdomains? New subdomains get their share, in proportion to what each may send a day. Everyone at one company stays with one sender.')) return;
-    e.target.disabled = true; e.target.textContent = 'Rebalancing…';
-    const r = await api('POST', '/setup/rebalance');
-    toast(r.moved ? `${r.moved.toLocaleString()} queued emails moved. Every subdomain now has its share.` : 'The queue was already balanced.');
-    renderSetup();
-  }));
+  onRebalance(renderSetup);
   $('#renew-keys')?.addEventListener('click', () => run(async () => {
     if (!confirm('Make new DKIM keys for the sending domains whose keys can\'t be opened? You then add their new DNS records.')) return;
     const r = await api('POST', '/setup/renew-keys'); toast(`New keys for ${r.renewed.length} domain${r.renewed.length === 1 ? '' : 's'}`); renderSetup();

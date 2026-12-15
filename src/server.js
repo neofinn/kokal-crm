@@ -42,8 +42,9 @@ export function createApp() {
   app.use('/api', authPrivate);
   app.use('/api', api);
 
-  app.use(express.static(path.join(__dirname, '..', 'public'), { index: 'index.html' }));
-  app.get(/^\/(?!api|t\/|u\/|verify).*/, (req, res) => res.sendFile(path.join(__dirname, '..', 'public', 'index.html')));
+  // no-cache: the browser asks each time (a quick 304 when unchanged), so an update shows without a hard refresh.
+  app.use(express.static(path.join(__dirname, '..', 'public'), { index: 'index.html', setHeaders: (res) => res.setHeader('Cache-Control', 'no-cache') }));
+  app.get(/^\/(?!api|t\/|u\/|verify).*/, (req, res) => res.set('Cache-Control', 'no-cache').sendFile(path.join(__dirname, '..', 'public', 'index.html')));
   return app;
 }
 
