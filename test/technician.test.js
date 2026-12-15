@@ -75,3 +75,39 @@ test('what the server\'s watchdog did shows in the report and the technician\'s 
   assert.ok(r.problems.some((p) => p.level === 'urgent' && /the CRM inside Docker can't/.test(p.text)));
   assert.ok(tech.technicianView().actions.some((a) => a.text === "Server: Started kokal, which wasn't running."));
 });
+
+test('server commands: a fixed list, checked on both sides, and the technician runs two by itself', async () => {
+  const cmd = await import('../src/server-commands.js');
+  const up = process.env.UPDATE_DIR;
+  for (const f of ['command', 'commands.jsonl']) fs.rmSync(path.join(up, f), { force: true });
+  // Only known commands, with checked arguments.
+  assert.throws(() => cmd.commandLine('rm -rf /'), /isn't a command the CRM may run/);
+  assert.throws(() => cmd.commandLine('restart-app', ['; reboot']), /takes no arguments/);
+  assert.throws(() => cmd.commandLine('set-share', ['1;', '512m']), /e\.g\. 1 and 512m/);
+  assert.throws(() => cmd.commandLine('logs', ['/etc/shadow']), /kokal or caddy/);
+  assert.equal(cmd.commandLine('set-share', ['1', '512m']), 'set-share 1 512m');
+  // A request is one line in UPDATE_DIR/command; a second waits until the server took the first.
+  const r = cmd.requestCommand('port25-test', [], 'admin@acme.test');
+  assert.match(fs.readFileSync(path.join(up, 'command'), 'utf8'), new RegExp(`^${r.id} port25-test\\n$`));
+  assert.throws(() => cmd.requestCommand('restart-app'), /still running the last command/);
+  assert.equal(cmd.commandStatus().waiting, `${r.id} port25-test`);
+  fs.rmSync(path.join(up, 'command'));
+  // Results come back one per line, newest first; a broken line doesn't hide the others.
+  fs.writeFileSync(path.join(up, 'commands.jsonl'), `${JSON.stringify({ id: 'b', command: 'restart-app', ok: true, output: 'The CRM restarted.' })}\nnot json\n${JSON.stringify({ id: 'a', command: 'shares', ok: true, output: '' })}\n`);
+  assert.deepEqual(cmd.commandStatus().results.map((x) => x.id), ['b', 'a']);
+
+  // The technician: the firewall drops Docker's traffic → let it through, once a day.
+  const report = (rules, checks) => ({ server_rules: rules.map((rule) => ({ rule, ok: false })), server: { watchdog: { checks } } });
+  const st = {};
+  const t0 = Date.parse('2026-12-15T10:00:00Z');
+  assert.deepEqual(tech.serverCommands(report(['port25_out_app'], { firewall: 'active', fw_routed: 'deny' }), st, t0), ['fix-docker-network']);
+  fs.rmSync(path.join(up, 'command'));
+  assert.deepEqual(tech.serverCommands(report(['port25_out_app'], { firewall: 'active', fw_routed: 'deny' }), st, t0 + 3600e3), [], 'not again within a day');
+  // Sending blocked otherwise → a port 25 test, at most every 6 hours; and nothing when all is well.
+  assert.deepEqual(tech.serverCommands(report(['provider_dropping'], { firewall: 'active', fw_routed: 'allow' }), st, t0), ['port25-test']);
+  fs.rmSync(path.join(up, 'command'));
+  assert.deepEqual(tech.serverCommands(report(['provider_dropping'], {}), st, t0 + 3600e3), []);
+  assert.deepEqual(tech.serverCommands(report(['provider_dropping'], {}), st, t0 + 7 * 3600e3), ['port25-test']);
+  fs.rmSync(path.join(up, 'command'));
+  assert.deepEqual(tech.serverCommands(report([], {}), {}, t0), []);
+});

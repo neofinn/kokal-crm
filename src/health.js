@@ -71,15 +71,19 @@ export function serverReport() {
   const workers = config.workers === false ? null : Object.fromEntries(Object.keys(EXPECTED).map((k) => [k, beats.has(k) ? Math.round((Date.now() - beats.get(k)) / 1000) : null]));
   return {
     time: new Date().toISOString(), node: process.version, app_uptime_min: Math.round((Date.now() - started) / 60e3),
-    memory: { free_mb: Math.round(os.freemem() / 1e6), total_mb: Math.round(os.totalmem() / 1e6), app_mb: Math.round(process.memoryUsage().rss / 1e6) },
+    memory: { free_mb: Math.round(os.freemem() / 1e6), total_mb: Math.round(os.totalmem() / 1e6), app_mb: Math.round(process.memoryUsage().rss / 1e6),
+      ...containerShare() },
     load: os.loadavg().map((x) => +x.toFixed(2)), cpus: os.cpus().length, disk,
     workers_seconds_since_last_round: workers,
     dns: lastDns,
-    backup: backup ? { at: backup.at, age_hours: backup.at ? Math.round((Date.now() - new Date(backup.at)) / 36e5) : null, size_mb: backup.size_mb ?? null } : null,
+    backup: backup ? { at: backup.at, age_hours: backup.at ? Math.round((Date.now() - new Date(backup.at)) / 36e5) : null, size_mb: backup.size_mb ?? null,
+      // The copy on the standby server (deploy/offsite.sh): 'off' when none is set up.
+      offsite: backup.offsite || 'off', offsite_host: backup.offsite_host || null,
+      offsite_age_hours: backup.offsite_at ? Math.round((Date.now() - new Date(backup.offsite_at)) / 36e5) : null } : null,
     update: updateStatus(),
     // What the server's watchdog (deploy/watchdog.sh, every 5 minutes) saw and did.
     watchdog: watchdog ? { at: watchdog.at, age_min: watchdog.at ? Math.round((Date.now() - new Date(watchdog.at)) / 60e3) : null,
-      checks: watchdog.checks || {}, actions: Array.isArray(watchdog.actions) ? watchdog.actions.slice(-20) : [] } : null,
+      checks: watchdog.checks || {}, caddy: watchdog.caddy || null, containers: Array.isArray(watchdog.containers) ? watchdog.containers : [], actions: Array.isArray(watchdog.actions) ? watchdog.actions.slice(-20) : [] } : null,
   };
 }
 
@@ -152,6 +156,25 @@ export function companyReport() {
   };
 }
 
+/**
+ * The CRM's own share of the server when it runs in a container with limits (deploy/limits.sh):
+ * { limit_mb, used_mb, cpus }. Read from cgroup v2; empty when there is no limit.
+ */
+export function containerShare(root = process.env.KOKAL_CGROUP_DIR || '/sys/fs/cgroup') {
+  const read = (f) => { try { return fs.readFileSync(path.join(root, f), 'utf8').trim(); } catch { return null; } };
+  const out = {};
+  const max = read('memory.max');
+  if (max && /^\d+$/.test(max)) {
+    out.limit_mb = Math.round(Number(max) / 1048576);
+    const cur = read('memory.current');
+    if (cur && /^\d+$/.test(cur)) out.used_mb = Math.round(Number(cur) / 1048576);
+  }
+  const cpu = read('cpu.max');
+  const [quota, period] = String(cpu || '').split(/\s+/);
+  if (/^\d+$/.test(quota) && /^\d+$/.test(period)) out.cpus = +(Number(quota) / Number(period)).toFixed(2);
+  return out;
+}
+
 /** Plain problems found in a report, worst first: { level: 'urgent' | 'warn', text }. */
 /**
  * The server's own rules for email, checked before anything else: when one is broken, most other alarms
@@ -184,6 +207,22 @@ export function serverRules(server, co) {
   return rules;
 }
 
+/** Caddy, the front door, and every site it serves (the CRM and other Kokal apps), as the watchdog saw them. */
+export function caddyProblems(server) {
+  const c = server.watchdog?.caddy;
+  const out = [];
+  if (!c) return out;
+  if (c.config === 'invalid') out.push({ level: 'urgent', text: `Caddy's settings don't load${c.error ? ` (${c.error})` : ''}. Caddy keeps running on its last good settings, but don't restart it until the site file in /etc/kokal/caddy-sites is fixed.` });
+  for (const x of c.sites || []) {
+    if (x.https === 'down') out.push({ level: 'urgent', text: x.app === 'down'
+      ? `${x.host} is down: Caddy can't reach the app behind it.`
+      : `${x.host} doesn't answer over HTTPS, though the app behind it does. Look at Caddy's log: docker compose logs --tail 100 caddy` });
+    if (x.cert_days != null && x.cert_days < 7) out.push({ level: 'urgent', text: `The HTTPS certificate of ${x.host} runs out in ${x.cert_days} days. Caddy renews it when ports 80 and 443 are open and the name points at this server.` });
+    else if (x.cert_days != null && x.cert_days < 14) out.push({ level: 'warn', text: `The HTTPS certificate of ${x.host} runs out in ${x.cert_days} days; Caddy should renew it soon.` });
+  }
+  return out;
+}
+
 export function problems(server, co) {
   const out = [];
   const add = (level, text) => out.push({ level, text });
@@ -194,6 +233,10 @@ export function problems(server, co) {
   if (server.disk && server.disk.free_gb < 2) add('urgent', `Only ${server.disk.free_gb} GB of disk left.`);
   else if (server.disk && server.disk.free_gb < 5) add('warn', `${server.disk.free_gb} GB of disk left.`);
   if (server.memory.free_mb < 100) add('warn', `Only ${server.memory.free_mb} MB of memory free.`);
+  const m = server.memory;
+  if (m.limit_mb && m.used_mb != null && m.used_mb / m.limit_mb > 0.9) {
+    add(m.used_mb / m.limit_mb > 0.97 ? 'urgent' : 'warn', `The CRM uses ${m.used_mb} MB of its ${m.limit_mb} MB share. Give it more: sudo bash /opt/kokal-crm/deploy/limits.sh ${m.cpus || 1} ${Math.ceil(m.limit_mb * 1.5 / 128) * 128}m`);
+  }
   for (const [k, sec] of Object.entries(server.workers_seconds_since_last_round || {})) {
     if (sendingBlocked && k === 'queue') continue;   // a slow queue is what a port 25 block looks like
     if (sec != null && EXPECTED[k] && sec * 1000 > EXPECTED[k] * 5 + 60e3) add('urgent', `The ${k} worker hasn't finished a round in ${Math.round(sec / 60)} minutes.`);
@@ -202,6 +245,11 @@ export function problems(server, co) {
   else if (server.dns && server.dns.ms > 3000) add('warn', `Looking up mail servers is slow (${Math.round(server.dns.ms / 1000)} s).`);
   if (!server.backup) add('warn', 'No backup record found yet.');
   else if (server.backup.age_hours > 36) add('urgent', `The last backup is ${server.backup.age_hours} hours old.`);
+  const b = server.backup;
+  if (b && b.offsite && b.offsite !== 'off' && (b.offsite === 'failed' || b.offsite_age_hours == null || b.offsite_age_hours > 36)) {
+    add('urgent', `The backup copy on the standby server ${b.offsite_host || ''} is ${b.offsite_age_hours == null ? 'missing' : `${b.offsite_age_hours} hours old`}: the last copy failed. On the main server run: sudo bash /opt/kokal-crm/deploy/offsite.sh test`);
+  }
+  for (const t of caddyProblems(server)) add(t.level, t.text);
   const wd = server.watchdog;
   if (wd && wd.age_min > 20) add('warn', `The server's watchdog last ran ${wd.age_min} minutes ago.`);
   if (wd?.checks?.https === 'down') add('urgent', 'The CRM doesn\'t answer over HTTPS, even after a restart.');

@@ -127,6 +127,7 @@ Fill in **Settings → Your company name** and **Postal address**: anti-spam law
 | Update | By itself every night at 03:30, or **Settings → Updates → Update now** in the CRM (admins). A backup is taken first. By hand: run the install line again without the address. It follows the branch you installed from. | Replace the files, `npm ci --omit=dev`, `systemctl restart kokal-crm` |
 | Logs | `cd deploy && docker compose logs -f kokal` | `journalctl -u kokal-crm -f` |
 | Restart | `cd deploy && docker compose restart` | `systemctl restart kokal-crm` |
+| Its share of the server | 1 CPU and 512 MB by default, so other projects on the server (Kokal TMS, your own apps) keep theirs. `sudo bash deploy/limits.sh` shows every project's use; `sudo bash deploy/limits.sh 2 1g` gives the CRM more. | Set `CPUQuota=` and `MemoryMax=` in the systemd unit |
 
 **Moving to a new server:**
 1. Install there the same way.
@@ -135,7 +136,19 @@ Fill in **Settings → Your company name** and **Postal address**: anti-spam law
 4. Point the `crm` and `mail` records, and the reverse DNS, at the new IP.
 5. Update the SPF records: Email setup shows the new values.
 
-Copy backups off the server now and then. A backup on the same disk doesn't survive losing the server.
+A backup on the same disk doesn't survive losing the server. Keep a copy on a second server, the **standby**:
+
+**A standby server** (any cheap Ubuntu or Debian VPS) gets every nightly backup, and can run the CRM if the main server fails.
+It doesn't run the CRM until then: two CRMs would send the same emails twice.
+1. On the main server: `sudo bash /opt/kokal-crm/deploy/offsite.sh <standby IP>`. It makes a key and prints one line.
+2. Run that line on the standby. The key can only copy into `/srv/kokal-standby/copies`: no shell, no other folder.
+3. Back on the main server: `sudo bash /opt/kokal-crm/deploy/offsite.sh test`. From then on every backup is copied too, and
+   **Settings → Health checks** warns your admins when a copy fails.
+
+If the main server fails: switch it off if you can, then on the standby run
+`curl -fsSL https://raw.githubusercontent.com/neofinn/kokal-crm/main/deploy/restore.sh | sudo bash`. It installs the CRM
+with the main server's settings and the newest copy, and refuses while the main server still answers. Then point `crm` and
+`mail` at the standby's IP and set its reverse DNS.
 
 ## Troubleshooting
 

@@ -84,3 +84,46 @@ test('server rules are checked first; a broken one stands in for the symptoms it
   co.port25 = { gap_sec: 20, timeouts_last_hour: 12, sent_last_hour: 3 };
   assert.match(health.problems(server, co)[0].text, /provider is probably dropping.*try 40 seconds/);
 });
+
+test('Caddy and every site it serves: settings, HTTPS, the app behind each site, certificates', () => {
+  const server = { memory: { free_mb: 500 }, disk: { free_gb: 40 }, backup: { age_hours: 2 }, workers_seconds_since_last_round: {},
+    watchdog: { age_min: 1, checks: {}, caddy: { config: 'invalid', error: 'unrecognized directive: revers_proxy', sites: [
+      { host: 'crm.x.test', https: 'ok', app: 'ok', cert_days: 60 },
+      { host: 'tms.x.test', https: 'down', app: 'down', cert_days: 50 },
+      { host: 'track.x.test', https: 'down', app: 'ok', cert_days: 10 },
+      { host: 'old.x.test', https: 'ok', app: 'ok', cert_days: 3 },
+    ] } } };
+  const t = health.problems(server, null).map((x) => `${x.level}: ${x.text}`).join('\n');
+  assert.match(t, /urgent: Caddy's settings don't load \(unrecognized directive: revers_proxy\)\. .*don't restart it/);
+  assert.match(t, /urgent: tms\.x\.test is down: Caddy can't reach the app behind it/);
+  assert.match(t, /urgent: track\.x\.test doesn't answer over HTTPS, though the app behind it does/);
+  assert.match(t, /warn: The HTTPS certificate of track\.x\.test runs out in 10 days/);
+  assert.match(t, /urgent: The HTTPS certificate of old\.x\.test runs out in 3 days/);
+  assert.doesNotMatch(t, /crm\.x\.test/, 'a healthy site raises nothing');
+});
+
+test('the backup copy on the standby server: quiet when it works, urgent when it fails', () => {
+  const base = { memory: { free_mb: 500 }, disk: { free_gb: 40 }, workers_seconds_since_last_round: {} };
+  const p = (backup) => health.problems({ ...base, backup }, null).map((x) => `${x.level}: ${x.text}`).join('\n');
+  assert.equal(p({ age_hours: 2, offsite: 'off' }), '', 'no standby set up: nothing to say');
+  assert.equal(p({ age_hours: 2, offsite: 'ok', offsite_host: '203.0.113.9', offsite_age_hours: 2 }), '');
+  assert.match(p({ age_hours: 2, offsite: 'failed', offsite_host: '203.0.113.9', offsite_age_hours: 26 }), /^urgent: The backup copy on the standby server 203\.0\.113\.9 is 26 hours old: the last copy failed\..*offsite\.sh test/);
+  assert.match(p({ age_hours: 2, offsite: 'failed', offsite_host: '203.0.113.9', offsite_age_hours: null }), /is missing/);
+});
+
+test('the CRM\'s share of the server (container limits) is read and watched', () => {
+  const fs2 = fs; const os2 = os; const path2 = path;
+  const dir = fs2.mkdtempSync(path2.join(os2.tmpdir(), 'kokal-cg-'));
+  fs2.writeFileSync(path2.join(dir, 'memory.max'), String(512 * 1048576));
+  fs2.writeFileSync(path2.join(dir, 'memory.current'), String(480 * 1048576));
+  fs2.writeFileSync(path2.join(dir, 'cpu.max'), '100000 100000');
+  assert.deepEqual(health.containerShare(dir), { limit_mb: 512, used_mb: 480, cpus: 1 });
+  fs2.writeFileSync(path2.join(dir, 'memory.max'), 'max'); fs2.writeFileSync(path2.join(dir, 'cpu.max'), 'max 100000');
+  assert.deepEqual(health.containerShare(dir), {}, 'no limit: nothing to report');
+  fs2.rmSync(dir, { recursive: true, force: true });
+  const base = { disk: { free_gb: 40 }, backup: { age_hours: 2 }, workers_seconds_since_last_round: {} };
+  const p = (memory) => health.problems({ ...base, memory }, null).map((x) => `${x.level}: ${x.text}`).join('\n');
+  assert.equal(p({ free_mb: 9000, limit_mb: 512, used_mb: 200, cpus: 1 }), '');
+  assert.match(p({ free_mb: 9000, limit_mb: 512, used_mb: 480, cpus: 1 }), /^warn: The CRM uses 480 MB of its 512 MB share\. Give it more: sudo bash .*limits\.sh 1 768m/);
+  assert.match(p({ free_mb: 9000, limit_mb: 512, used_mb: 505, cpus: 1 }), /^urgent:/);
+});

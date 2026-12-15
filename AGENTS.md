@@ -76,9 +76,14 @@ npm run package              # the zip given to companies, in dist/ (packs the l
   `src/health.js`: port 25 out from the server and the container, port 25 in, the firewall, the send gap, timeouts), checks DNS every 30 minutes and adds
   missing records at Hostinger when an admin gave it a token (never edits or deletes one), and emails admins new urgent
   problems. `deploy/watchdog.sh` (systemd `kokal-watchdog.timer`, every 5 minutes) is its server side: starts or
-  restarts the app, restarts Docker (at most hourly) when the server reaches port 25 but the container can't, frees disk
+  restarts the app, looks after Caddy and every site it serves (CRM and other Kokal apps in `/etc/kokal/caddy-sites`:
+  HTTPS, the app behind each site, certificates, settings; reloads Caddy when only Caddy is stuck, never edits another
+  app's site file or restarts Caddy on settings that don't load), restarts Docker (at most hourly) when the server reaches port 25 but the container can't, frees disk
   (old images and logs only), takes missed backups, and reports the firewall and port 25.
   Neither changes sending speed, warm-up, pauses or settings.
+  Server commands (`src/server-commands.js`, `deploy/commands.sh`, systemd `kokal-command.path`): a fixed list the technician
+  runs by itself (Docker's routed traffic once a day when the firewall drops it, a port 25 test when sending is blocked)
+  and admins run in Settings → Health checks. Never a free shell: keep both lists in step, and check arguments on both sides.
 * Port 25 sending takes turns: one email (or one address check) at a time for the whole server, then a gap
   (`send_gap_sec`, Email setup → Sending pace, never under 20 seconds, so under the provider's limit; `TURNS` in
   `src/mail/direct.js`). Subdomains take turns. Replies are forwarded through the main mailbox's own login when it
@@ -100,5 +105,9 @@ npm run package              # the zip given to companies, in dist/ (packs the l
 * `src/dns/`: the CRM's own DNS server, authoritative only for the sending subdomains and reply domain
   (`zones.js` builds them, `server.js` answers; it refuses every other name).
 * `deploy/`: the installer, Docker Compose, Caddy, backups and updates (`updater.sh`; the CRM side is `src/updates.js`).
+  A standby server: `offsite.sh` (main server) copies every backup to it over SSH, `standby.sh` gives that key one folder
+  (rrsync), `restore.sh` brings the CRM up there from the newest copy and refuses while the main CRM still answers.
+  Each container has its own share of the server (`cpus`/`mem_limit` in `docker-compose.yml`: the CRM 1 CPU and 512m,
+  Caddy 0.5 and 256m; `limits.sh` changes the CRM's in `deploy/.env`), so several Kokal projects share one server.
 
 Keep tests passing. Add a test with each behaviour change. User-facing text is plain, short and specific.

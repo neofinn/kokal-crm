@@ -7,6 +7,7 @@ import { config } from '../config.js';
 import { sign, unsign } from '../crypto.js';
 import { inWorkspace } from '../db.js';
 import { updateStatus, requestUpdate, setAutoUpdate } from '../updates.js';
+import { commandStatus, requestCommand } from '../server-commands.js';
 import { waitingKeys } from '../domains/renew.js';
 import {
   signup, verifyEmail, install, needsInstall, getBrand, setBrand, login, sessionUser, requestReset, resetPassword, changePassword,
@@ -129,11 +130,14 @@ authPrivate.put('/brand', adminOnly, wrap(async (req, res) => {
 }));
 // Updates: the server's own, so on a server for many companies only platform admins may run them.
 const serverAdmin = (req, res, next) => (req.user?.role === 'admin' && (!config.multiCompany || isPlatformAdmin(req.user)) ? next()
-  : res.status(403).json({ error: config.multiCompany ? 'Only platform admins can update the CRM' : 'Only your company admins can update the CRM' }));
+  : res.status(403).json({ error: config.multiCompany ? 'Only platform admins can update the CRM or run server commands' : 'Only your company admins can update the CRM or run server commands' }));
 authPrivate.get('/updates', serverAdmin, (req, res) => res.json(updateStatus()));
 authPrivate.post('/updates/update', serverAdmin, wrap(async (req, res) => res.json(requestUpdate('update'))));
 authPrivate.post('/updates/check', serverAdmin, wrap(async (req, res) => res.json(requestUpdate('check'))));
 authPrivate.put('/updates/auto', serverAdmin, wrap(async (req, res) => res.json(setAutoUpdate(!!req.body?.auto))));
+// Server commands: a fixed list (src/server-commands.js), run by the server's deploy/commands.sh. Admins only.
+authPrivate.get('/server/commands', serverAdmin, (req, res) => res.json(commandStatus()));
+authPrivate.post('/server/commands', serverAdmin, wrap(async (req, res) => res.json(requestCommand(String(req.body?.command || ''), req.body?.args || [], req.user?.email || 'admin'))));
 const platformOnly = (req, res, next) => (isPlatformAdmin(req.user) ? next() : res.status(403).json({ error: 'Only platform admins can do this' }));
 authPrivate.get('/platform/workspaces', platformOnly, (req, res) => res.json({
   workspaces: listWorkspaces(), mail_host: config.mailHost, server_ip: config.serverIp, inbound: !!process.env.INBOUND_SMTP_PORT,
