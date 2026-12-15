@@ -102,5 +102,7 @@ npm run package              # the zip given to companies, in dist/ (packs the l
 * `src/dns/`: the CRM's own DNS server, authoritative only for the sending subdomains and reply domain
   (`zones.js` builds them, `server.js` answers; it refuses every other name).
 * `deploy/`: the installer, Docker Compose, Caddy, backups and updates (`updater.sh`; the CRM side is `src/updates.js`).
+  A standby server: `offsite.sh` (main server) copies every backup to it over SSH, `standby.sh` gives that key one folder
+  (rrsync), `restore.sh` brings the CRM up there from the newest copy and refuses while the main CRM still answers.
 
 Keep tests passing. Add a test with each behaviour change. User-facing text is plain, short and specific.

@@ -101,3 +101,12 @@ test('Caddy and every site it serves: settings, HTTPS, the app behind each site,
   assert.match(t, /urgent: The HTTPS certificate of old\.x\.test runs out in 3 days/);
   assert.doesNotMatch(t, /crm\.x\.test/, 'a healthy site raises nothing');
 });
+
+test('the backup copy on the standby server: quiet when it works, urgent when it fails', () => {
+  const base = { memory: { free_mb: 500 }, disk: { free_gb: 40 }, workers_seconds_since_last_round: {} };
+  const p = (backup) => health.problems({ ...base, backup }, null).map((x) => `${x.level}: ${x.text}`).join('\n');
+  assert.equal(p({ age_hours: 2, offsite: 'off' }), '', 'no standby set up: nothing to say');
+  assert.equal(p({ age_hours: 2, offsite: 'ok', offsite_host: '203.0.113.9', offsite_age_hours: 2 }), '');
+  assert.match(p({ age_hours: 2, offsite: 'failed', offsite_host: '203.0.113.9', offsite_age_hours: 26 }), /^urgent: The backup copy on the standby server 203\.0\.113\.9 is 26 hours old: the last copy failed\..*offsite\.sh test/);
+  assert.match(p({ age_hours: 2, offsite: 'failed', offsite_host: '203.0.113.9', offsite_age_hours: null }), /is missing/);
+});

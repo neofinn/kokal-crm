@@ -75,7 +75,10 @@ export function serverReport() {
     load: os.loadavg().map((x) => +x.toFixed(2)), cpus: os.cpus().length, disk,
     workers_seconds_since_last_round: workers,
     dns: lastDns,
-    backup: backup ? { at: backup.at, age_hours: backup.at ? Math.round((Date.now() - new Date(backup.at)) / 36e5) : null, size_mb: backup.size_mb ?? null } : null,
+    backup: backup ? { at: backup.at, age_hours: backup.at ? Math.round((Date.now() - new Date(backup.at)) / 36e5) : null, size_mb: backup.size_mb ?? null,
+      // The copy on the standby server (deploy/offsite.sh): 'off' when none is set up.
+      offsite: backup.offsite || 'off', offsite_host: backup.offsite_host || null,
+      offsite_age_hours: backup.offsite_at ? Math.round((Date.now() - new Date(backup.offsite_at)) / 36e5) : null } : null,
     update: updateStatus(),
     // What the server's watchdog (deploy/watchdog.sh, every 5 minutes) saw and did.
     watchdog: watchdog ? { at: watchdog.at, age_min: watchdog.at ? Math.round((Date.now() - new Date(watchdog.at)) / 60e3) : null,
@@ -218,6 +221,10 @@ export function problems(server, co) {
   else if (server.dns && server.dns.ms > 3000) add('warn', `Looking up mail servers is slow (${Math.round(server.dns.ms / 1000)} s).`);
   if (!server.backup) add('warn', 'No backup record found yet.');
   else if (server.backup.age_hours > 36) add('urgent', `The last backup is ${server.backup.age_hours} hours old.`);
+  const b = server.backup;
+  if (b && b.offsite && b.offsite !== 'off' && (b.offsite === 'failed' || b.offsite_age_hours == null || b.offsite_age_hours > 36)) {
+    add('urgent', `The backup copy on the standby server ${b.offsite_host || ''} is ${b.offsite_age_hours == null ? 'missing' : `${b.offsite_age_hours} hours old`}: the last copy failed. On the main server run: sudo bash /opt/kokal-crm/deploy/offsite.sh test`);
+  }
   for (const t of caddyProblems(server)) add(t.level, t.text);
   const wd = server.watchdog;
   if (wd && wd.age_min > 20) add('warn', `The server's watchdog last ran ${wd.age_min} minutes ago.`);

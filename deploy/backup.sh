@@ -3,7 +3,7 @@
 # install.sh schedules it nightly; run it by hand any time:  sudo kokal-backup
 set -euo pipefail
 DIR="${KOKAL_DIR:-$(cd "$(dirname "$0")" && pwd)}"
-OUT=/var/backups/kokal
+OUT="${KOKAL_BACKUP_DIR:-/var/backups/kokal}"
 DEST="$OUT/kokal-$(date +%F-%H%M)"
 mkdir -p "$DEST"
 cd "$DIR"
@@ -25,9 +25,27 @@ docker compose exec -T kokal rm -rf /app/data/.snapshot </dev/null
 cp "$DIR/.env" "$DEST/env"
 chmod -R go-rwx "$DEST"
 find "$OUT" -maxdepth 1 -name 'kokal-*' -mtime +14 -exec rm -rf {} +
+# A copy on the standby server (set up with deploy/offsite.sh): the last 14 days, over SSH, to a folder only.
+OFFSITE=""; OFFSITE_AT=""
+CONF="${KOKAL_OFFSITE_CONF:-/etc/kokal/offsite}"
+if [ -f "$CONF" ]; then
+  # shellcheck disable=SC1090
+  . "$CONF"
+  NAME="$(grep -E '^DOMAIN=' "$DIR/.env" 2>/dev/null | head -1 | cut -d= -f2-)"; NAME="${NAME:-kokal}"
+  if rsync -a --delete --timeout=120 -e "ssh -i ${OFFSITE_KEY:-/root/.ssh/kokal_offsite} -p ${OFFSITE_PORT:-22} -o BatchMode=yes -o StrictHostKeyChecking=accept-new -o ConnectTimeout=20" \
+      "$OUT/" "${OFFSITE_USER:-kokal-backup}@$OFFSITE_HOST:$NAME/" </dev/null; then
+    OFFSITE=ok; OFFSITE_AT="$(date -u +%FT%TZ)"; echo "Copied to the standby server $OFFSITE_HOST"
+  else
+    OFFSITE=failed; echo "Couldn't copy to the standby server $OFFSITE_HOST. Test it: sudo bash $DIR/offsite.sh test" >&2
+  fi
+fi
 # Tell the CRM when the last backup was made (its health report shows it).
-if [ -d /var/lib/kokal-update ]; then
-  printf '{"at":"%s","size_mb":%s}\n' "$(date -u +%FT%TZ)" "$(du -sm "$DEST" | cut -f1)" > /var/lib/kokal-update/backup.json
+ST_DIR="${KOKAL_UPDATE_DIR:-/var/lib/kokal-update}"
+if [ -d "$ST_DIR" ]; then
+  PREV_AT="$(sed -n 's/.*"offsite_at":"\([^"]*\)".*/\1/p' "$ST_DIR/backup.json" 2>/dev/null || true)"
+  [ "$OFFSITE" = ok ] || OFFSITE_AT="$PREV_AT"
+  printf '{"at":"%s","size_mb":%s,"offsite":"%s","offsite_host":"%s","offsite_at":"%s"}\n' "$(date -u +%FT%TZ)" "$(du -sm "$DEST" | cut -f1)" \
+    "${OFFSITE:-off}" "${OFFSITE_HOST:-}" "$OFFSITE_AT" > "$ST_DIR/backup.json"
 fi
 echo "Backup saved: $DEST"
 echo "Restore: stop the CRM, copy the files back into the kokal-data volume, start it."

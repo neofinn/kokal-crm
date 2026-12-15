@@ -9,7 +9,7 @@ const require_ = createRequire(import.meta.url);
 const read = (f) => fs.readFileSync(new URL(`../${f}`, import.meta.url), 'utf8');
 
 test('the install scripts are valid bash', () => {
-  for (const f of ['get.sh', 'ai-install.sh', 'install.sh', 'deploy/install.sh', 'deploy/update.sh', 'deploy/backup.sh', 'deploy/ports.sh', 'deploy/updater.sh', 'deploy/find-secret.sh', 'deploy/watchdog.sh']) {
+  for (const f of ['get.sh', 'ai-install.sh', 'install.sh', 'deploy/install.sh', 'deploy/update.sh', 'deploy/backup.sh', 'deploy/ports.sh', 'deploy/updater.sh', 'deploy/find-secret.sh', 'deploy/watchdog.sh', 'deploy/offsite.sh', 'deploy/standby.sh', 'deploy/restore.sh']) {
     execFileSync('bash', ['-n', new URL(`../${f}`, import.meta.url).pathname]);
   }
 });
@@ -229,5 +229,55 @@ fi; exit 0`);
   runWd();
   const again = JSON.parse(fs.readFileSync(path.join(st, 'watchdog.json'), 'utf8')).actions.map((a) => a.text).join('\n');
   assert.equal(again.match(/Caddy can't reach its app/g).length, 1, 'said once an hour, not every 5 minutes');
+  fs.rmSync(tmp, { recursive: true, force: true });
+});
+
+test('the standby server: backups are copied there, its key reaches one folder only, and restore never runs two CRMs', () => {
+  const os = require_('node:os'); const path = require_('node:path');
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'kokal-standby-'));
+  const bin = path.join(tmp, 'bin'); const dep = path.join(tmp, 'app', 'deploy'); const out = path.join(tmp, 'backups'); const st = path.join(tmp, 'state');
+  for (const d of [bin, dep, out, st]) fs.mkdirSync(d, { recursive: true });
+  fs.writeFileSync(path.join(dep, '.env'), 'DOMAIN=crm.example.test\nAPP_SECRET=x\n');
+  for (const f of ['backup.sh', 'offsite.sh', 'standby.sh', 'restore.sh']) fs.copyFileSync(new URL(`../deploy/${f}`, import.meta.url), path.join(dep, f));
+  const calls = path.join(tmp, 'calls');
+  const stub = (name, body = 'exit 0') => fs.writeFileSync(path.join(bin, name), `#!/bin/bash\necho "${name} $*" >> ${calls}\n${body}\n`, { mode: 0o755 });
+  stub('docker'); stub('rsync');
+  stub('ssh-keygen', 'f="${@: -1}"; echo "ssh-ed25519 AAAATESTKEY kokal-backup@main" > "$f.pub"; touch "$f"');
+  const env = { ...process.env, PATH: `${bin}:${process.env.PATH}`, KOKAL_BACKUP_DIR: out, KOKAL_UPDATE_DIR: st,
+    KOKAL_OFFSITE_CONF: path.join(tmp, 'offsite'), KOKAL_OFFSITE_KEY: path.join(tmp, 'key', 'kokal_offsite'), KOKAL_DIR: dep };
+  const sh = (f, args = [], extra = {}) => execFileSync('bash', [path.join(dep, f), ...args], { env: { ...env, ...extra }, encoding: 'utf8' });
+
+  // Without a standby, backups stay local and the CRM is told "off".
+  sh('backup.sh');
+  assert.equal(JSON.parse(fs.readFileSync(path.join(st, 'backup.json'), 'utf8')).offsite, 'off');
+  assert.doesNotMatch(fs.readFileSync(calls, 'utf8'), /^rsync/m);
+
+  // offsite.sh: makes a key, saves the setting, prints the one line for the standby server.
+  const said = sh('offsite.sh', ['203.0.113.9']);
+  assert.match(said, /standby\.sh \| sudo bash -s -- "ssh-ed25519 AAAATESTKEY kokal-backup@main"/);
+  assert.match(fs.readFileSync(path.join(tmp, 'offsite'), 'utf8'), /OFFSITE_HOST=203\.0\.113\.9/);
+  assert.throws(() => sh('offsite.sh', ['bad host;rm']), (e) => /doesn't look like a server address/.test(e.stdout));
+
+  // Each backup is then copied to the standby, into a folder named after the CRM.
+  sh('backup.sh');
+  assert.match(fs.readFileSync(calls, 'utf8'), /rsync -a --delete .*-o BatchMode=yes.* kokal-backup@203\.0\.113\.9:crm\.example\.test\//);
+  let b = JSON.parse(fs.readFileSync(path.join(st, 'backup.json'), 'utf8'));
+  assert.equal(b.offsite, 'ok'); assert.ok(b.offsite_at);
+  // A failed copy keeps the time of the last good one, so its age keeps growing.
+  stub('rsync', 'exit 12');
+  sh('backup.sh');
+  const failed = JSON.parse(fs.readFileSync(path.join(st, 'backup.json'), 'utf8'));
+  assert.equal(failed.offsite, 'failed'); assert.equal(failed.offsite_at, b.offsite_at);
+
+  // The standby only accepts a real key line, and a key that can copy into one folder: no shell.
+  assert.throws(() => execFileSync('bash', ['-c', `KOKAL_STANDBY_DIR=${tmp}/sb bash ${path.join(dep, 'standby.sh')} "rm -rf /"`], { encoding: 'utf8', env: { ...env, EUID: '0' } }));
+  const standby = fs.readFileSync(path.join(dep, 'standby.sh'), 'utf8');
+  assert.match(standby, /command=\\"\$RRSYNC \$ROOT\/copies\\",restrict \$KEYLINE/);
+
+  // Restore refuses while the main CRM still answers from another IP.
+  const restore = fs.readFileSync(path.join(dep, 'restore.sh'), 'utf8');
+  assert.match(restore, /still answers\. Switch the main server off first: two CRMs would send the same emails twice/);
+  assert.match(restore, /install -m 600 "\$SRC\/env" "\$DIR\/deploy\/\.env"/, 'the main server\'s APP_SECRET comes along');
+  assert.doesNotMatch(restore + standby + fs.readFileSync(path.join(dep, 'offsite.sh'), 'utf8'), /down -v|volume rm|ufw (disable|--force)/);
   fs.rmSync(tmp, { recursive: true, force: true });
 });
