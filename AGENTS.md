@@ -93,6 +93,9 @@ npm run package              # the zip given to companies, in dist/ (packs the l
 * `src/verify.js`: checks addresses with their mail server (RCPT TO, never DATA) before sending; by default only
   confirmed addresses are emailed (`verify_before_send`). `src/scout.js`: the Prospect scout finds a work email from
   a name and company website by trying the usual patterns the same way. Both take port 25 turns.
+* `src/followups.js`: a campaign's follow-ups (1st–4th follow-up, Final reminder), each with a template, a wait and who gets
+  it (no reply, opened with no reply, didn't open). Queued every 5 minutes as replies in the same thread from the same
+  sender (`messages.step`, `kind = 'followup'`); they stop for anyone who replied, or whose company did, bounced, unsubscribed or left.
 * `src/email-lock.js`: Email setup is for admins only; "Lock now" freezes it until an admin unlocks it with their password.
 * `src/mail/*`: direct sending (`direct.js`), the reply inbox (`inbound-server.js`, `receive.js`), reply
   classification and pacing.

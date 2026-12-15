@@ -1470,20 +1470,40 @@ async function renderTemplateEditor(id) {
 }
 
 // ------------------------------------------------------------------ campaigns
+const FU_NAMES = ['First email', '1st follow-up', '2nd follow-up', '3rd follow-up', '4th follow-up', 'Final reminder'];
 async function renderCampaigns() {
   const cs = await GET('/campaigns');
-  const r = (n, d) => (d ? `${n} <span class="muted small">${pct(n / d)}</span>` : n || 0);
-  view.innerHTML = `<div class="head"><h1>Campaigns</h1><span class="muted">every one-click send creates a campaign</span></div>
-    <div class="table-wrap">${cs.length ? `<table><thead><tr><th>Campaign</th><th>Total</th><th>Queued</th><th>Sent</th><th>Opened</th><th>Clicked</th><th>Replied</th><th>Auto-reply</th><th>Ignored</th><th>Bounced</th><th>Unsub.</th></tr></thead><tbody>
-    ${cs.map((c) => `<tr class="click" data-id="${c.id}"><td><b>${esc(c.name)}</b><div class="sub">${esc(c.template_name || '')} · ${esc(c.from_email || '')} · ${fmtDate(c.created_at)}</div></td>
-      <td>${c.total}</td><td>${c.queued || 0}</td><td>${c.sent || 0}</td><td>${r(c.opened, c.sent)}</td><td>${r(c.clicked, c.sent)}</td><td>${r(c.replied, c.sent)}</td>
-      <td>${c.auto_reply || 0}</td><td>${(c.ignored || 0) + (c.opened_no_reply || 0)}</td><td>${r(c.bounced, c.sent + c.bounced)}</td><td>${c.unsubscribed || 0}</td></tr>`).join('')}</tbody></table>`
+  const r = (n, d) => (d ? `${n || 0} <span class="muted small">${pct((n || 0) / d)}</span>` : n || 0);
+  const fu = (c, n) => (c[`fu${n}`] ? c[`fu${n}`] : '<span class="muted">–</span>');
+  view.innerHTML = `<div class="head"><h1>Campaigns</h1><span class="muted">every one-click send creates a campaign; open one to add follow-ups</span></div>
+    <div class="table-wrap">${cs.length ? `<table><thead><tr><th>Campaign</th><th>Sent</th><th>Opened</th><th title="Opened, didn't reply">Opened, no reply</th><th title="Didn't open or reply">No response</th><th>Replied</th>${FU_NAMES.slice(1).map((n) => `<th>${n}</th>`).join('')}<th>Bounced</th><th>Unsub.</th></tr></thead><tbody>
+    ${cs.map((c) => `<tr class="click" data-id="${c.id}"><td><b>${esc(c.name)}</b><div class="sub">${esc(c.template_name || '')} · ${esc(c.from_email || '')} · ${fmtDate(c.created_at)}${c.followups_on ? ` · ${c.followups_on} follow-up${c.followups_on === 1 ? '' : 's'} on` : ''}</div></td>
+      <td>${c.sent || 0}/${c.total || 0}${c.queued ? ` <span class="muted small">${c.queued} queued</span>` : ''}</td><td>${r(c.opened, c.sent)}</td>
+      <td>${c.opened_no_reply || 0}</td><td>${c.no_response || 0}</td><td>${r(c.replied, c.people || c.sent)}</td>
+      ${[1, 2, 3, 4, 5].map((n) => `<td>${fu(c, n)}</td>`).join('')}
+      <td>${r(c.bounced, (c.sent || 0) + (c.bounced || 0))}</td><td>${c.unsubscribed || 0}</td></tr>`).join('')}</tbody></table>`
     : '<div class="empty">No campaigns yet. Select contacts and click <b>Send email</b>.</div>'}</div>`;
   $$('tr.click').forEach((tr) => tr.addEventListener('click', () => go(`#/campaign/${tr.dataset.id}`)));
 }
 
+/** A campaign's follow-up steps: on or off, template, wait, who gets it, and what each sent. */
+function followupCard(f, tpls) {
+  return `<section class="card" id="fu-card"><h2>Follow-ups</h2>
+    <p class="muted small">Each goes out as a reply in the same thread (“Re: …”), from the same sender, in sending hours. They stop for anyone who replies (or whose company does), bounces, unsubscribes or leaves. The template's subject isn't used.</p>
+    <form id="fu-form"><div class="table-wrap"><table><thead><tr><th>Step</th><th>On</th><th>Template</th><th>Wait</th><th>Who gets it</th><th>Sent</th><th>Opened</th><th>Replied</th></tr></thead><tbody>
+    ${f.steps.map((x) => `<tr data-step="${x.step}"><td class="nowrap"><b>${esc(x.name)}</b>${x.queued ? `<div class="sub">${x.queued} queued</div>` : ''}</td>
+      <td><input type="checkbox" name="active" ${x.active ? 'checked' : ''} aria-label="${esc(x.name)} on"></td>
+      <td><select name="template_id"><option value="">Choose…</option>${tpls.map((t) => `<option value="${t.id}" ${t.id === x.template_id ? 'selected' : ''}>${esc(t.name)}</option>`).join('')}</select></td>
+      <td class="nowrap"><input name="wait_days" type="number" min="1" max="60" value="${x.wait_days}" style="width:4.5em"> days after the ${x.step === 1 ? 'first email' : 'one before'}</td>
+      <td><select name="audience">${Object.entries(f.audiences).map(([k, v]) => `<option value="${k}" ${k === x.audience ? 'selected' : ''}>${esc(v)}</option>`).join('')}</select></td>
+      <td>${x.sent}</td><td>${x.sent ? pct(x.opened / x.sent) : ''}</td><td>${x.replied || ''}</td></tr>`).join('')}
+    </tbody></table></div><div class="toolbar"><button class="btn primary">Save follow-ups</button></div></form></section>`;
+}
+
 async function renderCampaign(id, query) {
-  const [cs, msgs] = await Promise.all([GET('/campaigns'), GET(`/campaigns/${id}/messages${query.label ? `?label=${encodeURIComponent(query.label)}` : ''}`)]);
+  const step = query.step ?? '';
+  const qs = (o) => { const u = new URLSearchParams(Object.entries(o).filter(([, v]) => v !== '' && v != null)).toString(); return u ? `?${u}` : ''; };
+  const [cs, msgs, fus, tpls] = await Promise.all([GET('/campaigns'), GET(`/campaigns/${id}/messages${qs({ label: query.label, step })}`), GET(`/campaigns/${id}/followups`), templates(true)]);
   const c = cs.find((x) => String(x.id) === id);
   if (!c) throw new Error('Campaign not found');
   const tabs = ['', 'queued', 'sent', 'opened', 'clicked', 'replied', 'auto_reply', 'left_company', 'opened_no_reply', 'ignored', 'bounced', 'blocked', 'unsubscribed', 'failed'];
@@ -1493,17 +1513,29 @@ async function renderCampaign(id, query) {
     <div class="tiles">
       <div class="tile"><div class="l">Sent</div><div class="v">${c.sent || 0}/${c.total}</div></div>
       <div class="tile"><div class="l">Opened</div><div class="v">${pct(c.sent ? c.opened / c.sent : 0)}</div></div>
-      <div class="tile"><div class="l">Replied</div><div class="v">${pct(c.sent ? c.replied / c.sent : 0)}</div></div>
+      <div class="tile"><div class="l">Replied</div><div class="v">${pct(c.people ? c.replied / c.people : 0)}</div></div>
+      <div class="tile"><div class="l">Opened, no reply</div><div class="v">${c.opened_no_reply || 0}</div></div>
+      <div class="tile"><div class="l">No response</div><div class="v">${c.no_response || 0}</div></div>
       <div class="tile"><div class="l">Auto-replies</div><div class="v">${c.auto_reply || 0}</div></div>
       <div class="tile"><div class="l">Bounced/blocked</div><div class="v">${c.bounced || 0}</div></div>
     </div>
-    <div class="toolbar chips">${tabs.map((t) => `<a class="btn sm ${(query.label || '') === t ? 'primary' : ''}" href="#/campaign/${id}${t ? `?label=${t}` : ''}">${t ? LABEL_TEXT[t] : 'All'}</a>`).join('')}</div>
-    <div class="table-wrap">${msgs.length ? `<table><thead><tr><th>Recipient</th><th>Company</th><th>Label</th><th>Sent</th><th>Opens</th><th>Clicks</th><th></th></tr></thead><tbody>
+    ${followupCard(fus, tpls)}
+    <div class="toolbar chips">${['', ...FU_NAMES.map((_, n) => String(n))].map((n) => `<a class="btn sm ${step === n ? 'primary' : ''}" href="#/campaign/${id}${qs({ step: n, label: query.label })}">${n === '' ? 'All emails' : FU_NAMES[n]}</a>`).join('')}</div>
+    <div class="toolbar chips">${tabs.map((t) => `<a class="btn sm ${(query.label || '') === t ? 'primary' : ''}" href="#/campaign/${id}${qs({ step, label: t })}">${t ? LABEL_TEXT[t] : 'All'}</a>`).join('')}</div>
+    <div class="table-wrap">${msgs.length ? `<table><thead><tr><th>Recipient</th><th>Company</th><th>Email</th><th>Label</th><th>Sent</th><th>Opens</th><th>Clicks</th><th></th></tr></thead><tbody>
     ${msgs.map((m) => `<tr><td>${m.contact_id ? `<a href="#/contact/${m.contact_id}">${esc(m.full_name || m.to_email)}</a>` : esc(m.to_email)}<div class="sub">${esc(m.to_email)}</div></td>
-      <td>${esc(m.company_name || '')}</td><td>${badge(m.label)}${m.error && m.label !== 'cancelled' ? `<div class="sub err">${esc(m.error.slice(0, 120))}</div>` : ''}</td>
+      <td>${esc(m.company_name || '')}</td><td class="nowrap">${esc(FU_NAMES[m.step || 0] || '')}</td><td>${badge(m.label)}${m.error && m.label !== 'cancelled' ? `<div class="sub err">${esc(m.error.slice(0, 120))}</div>` : ''}</td>
       <td class="nowrap">${m.sent_at ? fmtDate(m.sent_at) : `<span class="muted">${m.status === 'queued' ? `scheduled ${fmtDate(m.scheduled_at)}` : esc(m.status)}</span>`}</td>
       <td>${m.open_count || ''}</td><td>${m.click_count || ''}</td><td><button class="link small" data-action="view-message" data-id="${m.id}">View</button></td></tr>`).join('')}</tbody></table>` : '<div class="empty">Nothing here.</div>'}</div>`;
   $('#refresh').addEventListener('click', route);
+  $('#fu-form').addEventListener('submit', (e) => run(async () => {
+    e.preventDefault();
+    const steps = $$('#fu-form tr[data-step]').map((tr) => ({ step: Number(tr.dataset.step), active: tr.querySelector('[name=active]').checked,
+      template_id: Number(tr.querySelector('[name=template_id]').value) || null, wait_days: Number(tr.querySelector('[name=wait_days]').value), audience: tr.querySelector('[name=audience]').value }));
+    const r = await api('PUT', `/campaigns/${id}/followups`, { steps });
+    toast(r.queued ? `Saved. ${r.queued} follow-ups were due and are queued.` : 'Saved. Follow-ups are queued as they come due.');
+    route();
+  }));
   $('#send-now')?.addEventListener('click', () => run(async () => {
     if (!confirm(`Send the ${c.queued} queued emails now, without waiting for sending hours? They still go out at a safe pace, within each subdomain's daily warm-up limit.`)) return;
     const r = await api('POST', `/campaigns/${id}/send-now`);

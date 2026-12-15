@@ -32,7 +32,7 @@ export async function dnsProbe(domains = ['gmail.com', 'outlook.com', 'yahoo.com
 const beats = new Map();
 const started = Date.now();
 export function beat(label) { beats.set(label, Date.now()); }
-const EXPECTED = { technician: 5 * 60e3, queue: 2e3, inbox: 120e3, sweep: 15 * 60e3, forward: 10 * 60e3, keys: 120e3, tms: 60e3, verify: 10e3 };
+const EXPECTED = { technician: 5 * 60e3, queue: 2e3, inbox: 120e3, sweep: 15 * 60e3, forward: 10 * 60e3, keys: 120e3, tms: 60e3, verify: 10e3, followups: 5 * 60e3 };
 
 // ---- the health key: made by an admin in Settings, shown once, stored as a hash
 const hash = (k) => crypto.createHash('sha256').update(`kokal-health:${k}`).digest('hex');

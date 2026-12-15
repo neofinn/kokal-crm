@@ -101,7 +101,7 @@ CREATE TABLE IF NOT EXISTS messages (
   account_id INTEGER REFERENCES mail_accounts(id) ON DELETE SET NULL,
   template_id INTEGER REFERENCES templates(id) ON DELETE SET NULL,
   parent_id INTEGER REFERENCES messages(id) ON DELETE SET NULL,
-  kind TEXT NOT NULL DEFAULT 'initial',   -- initial | referral | return_followup | manual
+  kind TEXT NOT NULL DEFAULT 'initial',   -- initial | referral | return_followup | followup | manual
   to_email TEXT NOT NULL,
   subject TEXT, body TEXT,
   message_id TEXT,                        -- RFC 5322 Message-ID we generated
@@ -258,6 +258,7 @@ addColumn('messages', 'any_time', 'INTEGER NOT NULL DEFAULT 0');      // Send no
 addColumn('companies', 'timezone', 'TEXT');           // IANA zone, e.g. Europe/Berlin
 addColumn('companies', 'timezone_from', 'TEXT');      // city | state | country | website | manual
 addColumn('messages', 'recipient_tz', 'TEXT');
+addColumn('messages', 'step', 'INTEGER NOT NULL DEFAULT 0');        // 0 = the first email, 1-5 = follow-ups (followups.js)
 db.exec(`
 CREATE TABLE IF NOT EXISTS manual_replies (
   id INTEGER PRIMARY KEY,
@@ -299,6 +300,16 @@ CREATE TABLE IF NOT EXISTS domain_checks (
   domain TEXT PRIMARY KEY COLLATE NOCASE,
   catch_all INTEGER,                          -- 1: accepts any address, so addresses can't be confirmed
   mx TEXT, checked_at TEXT
+);
+CREATE TABLE IF NOT EXISTS followup_steps (
+  id INTEGER PRIMARY KEY,
+  campaign_id INTEGER NOT NULL REFERENCES campaigns(id) ON DELETE CASCADE,
+  step INTEGER NOT NULL,                      -- 1 = 1st follow-up … 5 = final reminder
+  template_id INTEGER REFERENCES templates(id) ON DELETE SET NULL,
+  wait_days INTEGER NOT NULL DEFAULT 3,       -- days after the previous email went out
+  audience TEXT NOT NULL DEFAULT 'no_reply',  -- no_reply | opened_no_reply | not_opened
+  active INTEGER NOT NULL DEFAULT 0,
+  UNIQUE (campaign_id, step)
 );
 CREATE TABLE IF NOT EXISTS scout_jobs (
   id INTEGER PRIMARY KEY,

@@ -30,6 +30,7 @@ import { unreadableKeys, renewUnreadableKeys, waitingKeys, checkWaitingKeys } fr
 import { tmsLink, setTmsLink, testTms, pushTms, queueAllActive, queueCompany, tmsCustomerId } from '../tms.js';
 import { config } from '../config.js';
 import { ROLES, STAGES, assignCompany, convertCompany, convertFromContact, setStage, releaseMember, teamOverview, handoverEmail } from '../team.js';
+import { followupView, saveFollowups, followupRound, AUDIENCES } from '../followups.js';
 
 export const api = express.Router();
 placeRoutes(api);
@@ -667,27 +668,49 @@ api.get('/send/estimate', (req, res) => {
 });
 
 api.get('/campaigns', (req, res) => {
-  res.json(all(`SELECT ca.*, t.name template_name, a.from_email,
-      COUNT(m.id) total,
-      SUM(m.status = 'queued') queued,
-      SUM(m.sent_at IS NOT NULL) sent,
-      SUM(m.first_opened_at IS NOT NULL) opened,
-      SUM(m.first_clicked_at IS NOT NULL) clicked,
-      SUM(m.replied_at IS NOT NULL) replied,
-      SUM(m.label = 'auto_reply') auto_reply,
+  // The first emails' numbers per campaign (follow-ups have their own columns: fu1..fu5 sent), and per person:
+  // replied (to any email in the campaign), opened with no reply, no response at all.
+  const rows = all(`SELECT ca.*, t.name template_name, a.from_email,
+      SUM(m.step = 0) total,
+      SUM(m.status = 'queued' AND m.step = 0) queued,
+      SUM(m.sent_at IS NOT NULL AND m.step = 0) sent,
+      SUM(m.first_opened_at IS NOT NULL AND m.step = 0) opened,
+      SUM(m.first_clicked_at IS NOT NULL AND m.step = 0) clicked,
+      SUM(m.label = 'auto_reply' AND m.step = 0) auto_reply,
       SUM(m.label IN ('bounced','blocked')) bounced,
       SUM(m.label = 'unsubscribed') unsubscribed,
-      SUM(m.label = 'ignored') ignored,
-      SUM(m.label = 'opened_no_reply') opened_no_reply,
-      SUM(m.status = 'failed') failed
+      SUM(m.label = 'ignored' AND m.step = 0) ignored,
+      SUM(m.label = 'opened_no_reply' AND m.step = 0) opened_no_reply_first,
+      SUM(m.status = 'failed') failed,
+      SUM(m.step > 0 AND m.status = 'queued') fu_queued,
+      ${[1, 2, 3, 4, 5].map((n) => `SUM(m.step = ${n} AND m.sent_at IS NOT NULL) fu${n}`).join(', ')}
     FROM campaigns ca LEFT JOIN messages m ON m.campaign_id = ca.id LEFT JOIN templates t ON t.id = ca.template_id
-    LEFT JOIN mail_accounts a ON a.id = ca.account_id GROUP BY ca.id ORDER BY ca.id DESC LIMIT 200`));
+    LEFT JOIN mail_accounts a ON a.id = ca.account_id GROUP BY ca.id ORDER BY ca.id DESC LIMIT 200`);
+  const people = new Map(all(`SELECT campaign_id,
+      COUNT(*) people,
+      SUM(replied) replied,
+      SUM(NOT replied AND opened AND sent AND NOT dead) opened_no_reply,
+      SUM(NOT replied AND NOT opened AND sent AND NOT dead) no_response
+    FROM (SELECT m.campaign_id, m.contact_id, MAX(m.replied_at IS NOT NULL) replied, MAX(m.first_opened_at IS NOT NULL) opened,
+        MAX(m.sent_at IS NOT NULL) sent, MAX(m.label IN ('bounced','blocked','unsubscribed','left_company')) dead
+      FROM messages m WHERE m.campaign_id IS NOT NULL GROUP BY m.campaign_id, m.contact_id) GROUP BY campaign_id`).map((r) => [r.campaign_id, r]));
+  const steps = all('SELECT campaign_id, COUNT(*) n FROM followup_steps WHERE active = 1 GROUP BY campaign_id');
+  const on = new Map(steps.map((r) => [r.campaign_id, r.n]));
+  res.json(rows.map((r) => ({ ...r, ...(people.get(r.id) || { replied: 0, opened_no_reply: 0, no_response: 0 }), followups_on: on.get(r.id) || 0 })));
 });
+api.get('/campaigns/:id/followups', (req, res) => res.json({ steps: followupView(int(req.params.id)), audiences: AUDIENCES }));
+api.put('/campaigns/:id/followups', wrap(async (req, res) => {
+  const steps = saveFollowups(int(req.params.id), req.body?.steps);
+  const queued = followupRound();
+  if (queued) processQueue().catch(() => {});
+  res.json({ steps, audiences: AUDIENCES, queued });
+}));
 api.get('/campaigns/:id/messages', (req, res) => {
   const where = ['m.campaign_id = ?'];
   const params = [int(req.params.id)];
   if (req.query.label) { where.push('m.label = ?'); params.push(req.query.label); }
-  res.json(all(`SELECT m.id, m.to_email, m.subject, m.status, m.label, m.kind, m.scheduled_at, m.sent_at, m.first_opened_at, m.open_count,
+  if (req.query.step != null && req.query.step !== '') { where.push('m.step = ?'); params.push(int(req.query.step, 0)); }
+  res.json(all(`SELECT m.id, m.to_email, m.subject, m.status, m.label, m.kind, m.step, m.scheduled_at, m.sent_at, m.first_opened_at, m.open_count,
       m.click_count, m.replied_at, m.error, c.id contact_id, c.full_name, co.name company_name
     FROM messages m LEFT JOIN contacts c ON c.id = m.contact_id LEFT JOIN companies co ON co.id = c.company_id
     WHERE ${where.join(' AND ')} ORDER BY m.id`, ...params));
