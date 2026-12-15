@@ -127,6 +127,7 @@ Fill in **Settings → Your company name** and **Postal address**: anti-spam law
 | Update | By itself every night at 03:30, or **Settings → Updates → Update now** in the CRM (admins). A backup is taken first. By hand: run the install line again without the address. It follows the branch you installed from. | Replace the files, `npm ci --omit=dev`, `systemctl restart kokal-crm` |
 | Logs | `cd deploy && docker compose logs -f kokal` | `journalctl -u kokal-crm -f` |
 | Restart | `cd deploy && docker compose restart` | `systemctl restart kokal-crm` |
+| Its share of the server | 1 CPU and 512 MB by default, so other projects on the server (Kokal TMS, your own apps) keep theirs. `sudo bash deploy/limits.sh` shows every project's use; `sudo bash deploy/limits.sh 2 1g` gives the CRM more. | Set `CPUQuota=` and `MemoryMax=` in the systemd unit |
 
 **Moving to a new server:**
 1. Install there the same way.

@@ -71,7 +71,8 @@ export function serverReport() {
   const workers = config.workers === false ? null : Object.fromEntries(Object.keys(EXPECTED).map((k) => [k, beats.has(k) ? Math.round((Date.now() - beats.get(k)) / 1000) : null]));
   return {
     time: new Date().toISOString(), node: process.version, app_uptime_min: Math.round((Date.now() - started) / 60e3),
-    memory: { free_mb: Math.round(os.freemem() / 1e6), total_mb: Math.round(os.totalmem() / 1e6), app_mb: Math.round(process.memoryUsage().rss / 1e6) },
+    memory: { free_mb: Math.round(os.freemem() / 1e6), total_mb: Math.round(os.totalmem() / 1e6), app_mb: Math.round(process.memoryUsage().rss / 1e6),
+      ...containerShare() },
     load: os.loadavg().map((x) => +x.toFixed(2)), cpus: os.cpus().length, disk,
     workers_seconds_since_last_round: workers,
     dns: lastDns,
@@ -82,7 +83,7 @@ export function serverReport() {
     update: updateStatus(),
     // What the server's watchdog (deploy/watchdog.sh, every 5 minutes) saw and did.
     watchdog: watchdog ? { at: watchdog.at, age_min: watchdog.at ? Math.round((Date.now() - new Date(watchdog.at)) / 60e3) : null,
-      checks: watchdog.checks || {}, caddy: watchdog.caddy || null, actions: Array.isArray(watchdog.actions) ? watchdog.actions.slice(-20) : [] } : null,
+      checks: watchdog.checks || {}, caddy: watchdog.caddy || null, containers: Array.isArray(watchdog.containers) ? watchdog.containers : [], actions: Array.isArray(watchdog.actions) ? watchdog.actions.slice(-20) : [] } : null,
   };
 }
 
@@ -155,6 +156,25 @@ export function companyReport() {
   };
 }
 
+/**
+ * The CRM's own share of the server when it runs in a container with limits (deploy/limits.sh):
+ * { limit_mb, used_mb, cpus }. Read from cgroup v2; empty when there is no limit.
+ */
+export function containerShare(root = process.env.KOKAL_CGROUP_DIR || '/sys/fs/cgroup') {
+  const read = (f) => { try { return fs.readFileSync(path.join(root, f), 'utf8').trim(); } catch { return null; } };
+  const out = {};
+  const max = read('memory.max');
+  if (max && /^\d+$/.test(max)) {
+    out.limit_mb = Math.round(Number(max) / 1048576);
+    const cur = read('memory.current');
+    if (cur && /^\d+$/.test(cur)) out.used_mb = Math.round(Number(cur) / 1048576);
+  }
+  const cpu = read('cpu.max');
+  const [quota, period] = String(cpu || '').split(/\s+/);
+  if (/^\d+$/.test(quota) && /^\d+$/.test(period)) out.cpus = +(Number(quota) / Number(period)).toFixed(2);
+  return out;
+}
+
 /** Plain problems found in a report, worst first: { level: 'urgent' | 'warn', text }. */
 /**
  * The server's own rules for email, checked before anything else: when one is broken, most other alarms
@@ -213,6 +233,10 @@ export function problems(server, co) {
   if (server.disk && server.disk.free_gb < 2) add('urgent', `Only ${server.disk.free_gb} GB of disk left.`);
   else if (server.disk && server.disk.free_gb < 5) add('warn', `${server.disk.free_gb} GB of disk left.`);
   if (server.memory.free_mb < 100) add('warn', `Only ${server.memory.free_mb} MB of memory free.`);
+  const m = server.memory;
+  if (m.limit_mb && m.used_mb != null && m.used_mb / m.limit_mb > 0.9) {
+    add(m.used_mb / m.limit_mb > 0.97 ? 'urgent' : 'warn', `The CRM uses ${m.used_mb} MB of its ${m.limit_mb} MB share. Give it more: sudo bash /opt/kokal-crm/deploy/limits.sh ${m.cpus || 1} ${Math.ceil(m.limit_mb * 1.5 / 128) * 128}m`);
+  }
   for (const [k, sec] of Object.entries(server.workers_seconds_since_last_round || {})) {
     if (sendingBlocked && k === 'queue') continue;   // a slow queue is what a port 25 block looks like
     if (sec != null && EXPECTED[k] && sec * 1000 > EXPECTED[k] * 5 + 60e3) add('urgent', `The ${k} worker hasn't finished a round in ${Math.round(sec / 60)} minutes.`);

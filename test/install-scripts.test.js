@@ -9,7 +9,7 @@ const require_ = createRequire(import.meta.url);
 const read = (f) => fs.readFileSync(new URL(`../${f}`, import.meta.url), 'utf8');
 
 test('the install scripts are valid bash', () => {
-  for (const f of ['get.sh', 'ai-install.sh', 'install.sh', 'deploy/install.sh', 'deploy/update.sh', 'deploy/backup.sh', 'deploy/ports.sh', 'deploy/updater.sh', 'deploy/find-secret.sh', 'deploy/watchdog.sh', 'deploy/offsite.sh', 'deploy/standby.sh', 'deploy/restore.sh']) {
+  for (const f of ['get.sh', 'ai-install.sh', 'install.sh', 'deploy/install.sh', 'deploy/update.sh', 'deploy/backup.sh', 'deploy/ports.sh', 'deploy/updater.sh', 'deploy/find-secret.sh', 'deploy/watchdog.sh', 'deploy/offsite.sh', 'deploy/standby.sh', 'deploy/restore.sh', 'deploy/limits.sh']) {
     execFileSync('bash', ['-n', new URL(`../${f}`, import.meta.url).pathname]);
   }
 });
@@ -202,7 +202,9 @@ test('the watchdog looks after Caddy and every site it serves, and never edits a
   const calls = path.join(tmp, 'calls');
   const stub = (name, body) => fs.writeFileSync(path.join(bin, name), `#!/bin/bash\necho "${name} $*" >> ${calls}\n${body}\n`, { mode: 0o755 });
   // Both containers run. The TMS app doesn't answer Caddy; the CRM's HTTPS is stuck until Caddy reloads.
-  stub('docker', `if [ "$2" = ps ]; then echo kokal; echo caddy; exit 0; fi
+  stub('docker', `if [ "$1" = stats ]; then echo 'kokal-kokal-1|0.50%|120MiB / 512MiB|23.44%'; echo 'kokal-tms-1|0.10%|90MiB / 31.2GiB|0.28%'; exit 0; fi
+if [ "$1" = inspect ]; then case "$*" in *kokal-kokal-1*) echo 1000000000;; *) echo 0;; esac; exit 0; fi
+if [ "$2" = ps ]; then echo kokal; echo caddy; exit 0; fi
 if [ "$2" = exec ]; then
   case "$*" in *"wget"*"kokal-tms"*) echo "wget: can't connect to remote host: Connection refused" >&2; exit 1;;
     *"caddy reload"*) touch ${tmp}/reloaded; exit 0;; *wget*) exit 0;; *validate*) exit 0;; *) echo ok; exit 0;; esac
@@ -218,6 +220,10 @@ fi; exit 0`);
   runWd();
   const out = JSON.parse(fs.readFileSync(path.join(st, 'watchdog.json'), 'utf8'));
   assert.equal(out.caddy.config, 'ok');
+  assert.deepEqual(out.containers, [
+    { name: 'kokal-kokal-1', cpu_pct: '0.50%', mem: '120MiB / 512MiB', mem_pct: '23.44%', cpus: 1 },
+    { name: 'kokal-tms-1', cpu_pct: '0.10%', mem: '90MiB / 31.2GiB', mem_pct: '0.28%', cpus: 0 },
+  ], 'every project on the server, with its share');
   assert.deepEqual(out.caddy.sites.map((x) => [x.host, x.https, x.app]), [['crm.example.test', 'ok', 'ok'], ['tms.example.test', 'down', 'down']]);
   const texts = out.actions.map((a) => a.text).join('\n');
   assert.match(texts, /answered Caddy but not over HTTPS: reloaded Caddy/, 'Caddy alone was stuck: reloaded, the app left alone');
@@ -279,5 +285,32 @@ test('the standby server: backups are copied there, its key reaches one folder o
   assert.match(restore, /still answers\. Switch the main server off first: two CRMs would send the same emails twice/);
   assert.match(restore, /install -m 600 "\$SRC\/env" "\$DIR\/deploy\/\.env"/, 'the main server\'s APP_SECRET comes along');
   assert.doesNotMatch(restore + standby + fs.readFileSync(path.join(dep, 'offsite.sh'), 'utf8'), /down -v|volume rm|ufw (disable|--force)/);
+  fs.rmSync(tmp, { recursive: true, force: true });
+});
+
+test('each project gets its own share of the server: the CRM 1 CPU and 512 MB by default, changeable, never too small', () => {
+  const os = require_('node:os'); const path = require_('node:path');
+  const compose = fs.readFileSync(new URL('../deploy/docker-compose.yml', import.meta.url), 'utf8');
+  assert.match(compose, /cpus: \$\{KOKAL_CPUS:-1\}\n\s+mem_limit: \$\{KOKAL_MEMORY:-512m\}/);
+  assert.match(compose, /cpus: \$\{CADDY_CPUS:-0\.5\}\n\s+mem_limit: \$\{CADDY_MEMORY:-256m\}/);
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'kokal-limits-'));
+  const bin = path.join(tmp, 'bin'); fs.mkdirSync(bin);
+  const calls = path.join(tmp, 'calls');
+  for (const [n, body] of [['docker', 'exit 0'], ['nproc', 'echo 12'], ['free', 'echo "Mem: 32000 1000 31000"']]) {
+    fs.writeFileSync(path.join(bin, n), `#!/bin/bash\necho "${n} $*" >> ${calls}\n${body}\n`, { mode: 0o755 });
+  }
+  fs.writeFileSync(path.join(tmp, '.env'), 'DOMAIN=crm.example.test\nAPP_SECRET=keep\nKOKAL_CPUS=3\n');
+  const run = (...a) => execFileSync('bash', [new URL('../deploy/limits.sh', import.meta.url).pathname, ...a],
+    { env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, KOKAL_DIR: tmp }, encoding: 'utf8' });
+  assert.match(run('1', '512m'), /The CRM now has 1 CPU and 512m memory/);
+  const env = fs.readFileSync(path.join(tmp, '.env'), 'utf8');
+  assert.match(env, /APP_SECRET=keep/, 'the secrets stay');
+  assert.equal(env.match(/^KOKAL_CPUS=/gm).length, 1); assert.match(env, /^KOKAL_CPUS=1$/m); assert.match(env, /^KOKAL_MEMORY=512m$/m);
+  assert.match(fs.readFileSync(calls, 'utf8'), /docker compose up -d kokal/);
+  const no = (a, re) => assert.throws(() => run(...a), (e) => re.test(e.stdout));
+  no(['1', '256m'], /at least 384m/);
+  no(['20', '1g'], /from 0\.25 to 12/);
+  no(['1', 'lots'], /with m or g/);
+  assert.match(run(), /This server: 12 CPUs, 32000 MB memory/);
   fs.rmSync(tmp, { recursive: true, force: true });
 });

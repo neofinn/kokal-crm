@@ -21,11 +21,19 @@ services:
       - "3000"
     ports:
       - "25:2525"
+    # Its share of the server, so other projects on it (Kokal TMS, your own apps) keep theirs.
+    # Change it with: sudo bash deploy/limits.sh <cpus> <memory>   (e.g. 1 512m)
+    cpus: ${KOKAL_CPUS:-1}
+    mem_limit: ${KOKAL_MEMORY:-512m}
+    memswap_limit: ${KOKAL_MEMORY:-512m}
 
   caddy:
     image: caddy:2.8.4-alpine
     restart: unless-stopped
     depends_on: [kokal]
+    # The front door for every site on this server: a small share is plenty.
+    cpus: ${CADDY_CPUS:-0.5}
+    mem_limit: ${CADDY_MEMORY:-256m}
     ports:
       - "80:80"
       - "443:443"

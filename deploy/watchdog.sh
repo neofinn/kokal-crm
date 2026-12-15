@@ -9,6 +9,7 @@
 #     never edits another app's site file;
 #   - frees disk when under 2 GB: old Docker images and build cache, old system logs (never data or volumes);
 #   - takes a backup when the last one is more than 36 hours old;
+#   - reports every project's container on this server: its CPU and memory share, and what it uses;
 #   - restarts Docker (at most once an hour) when the server reaches port 25 but the CRM's container can't.
 # What it only reports: the firewall being off, outgoing port 25 being blocked.
 set -uo pipefail
@@ -181,9 +182,17 @@ if command -v ufw >/dev/null 2>&1; then
   FWR="$(ufw status verbose 2>/dev/null | sed -n 's/.*, \([a-z]*\) (routed).*/\1/p' | head -1)"; [ -n "$FWR" ] || FWR=unknown
 fi
 
+# ---- every project's container on this server: its share (CPU, memory) and what it uses now
+CONTAINERS="$(docker stats --no-stream --format '{{.Name}}|{{.CPUPerc}}|{{.MemUsage}}|{{.MemPerc}}' 2>/dev/null | while IFS='|' read -r n c m p; do
+  [ -n "$n" ] || continue
+  nano="$(docker inspect -f '{{.HostConfig.NanoCpus}}' "$n" 2>/dev/null || echo 0)"
+  cpus="$(awk -v x="${nano:-0}" 'BEGIN {printf (x > 0 ? "%.2f" : "0"), x / 1e9}')"
+  printf '{"name":"%s","cpu_pct":"%s","mem":"%s","mem_pct":"%s","cpus":%s},' "${n//\"/}" "${c//\"/}" "${m//\"/}" "${p//\"/}" "$cpus"
+done)"
+
 # ---- tell the CRM
 touch "$LOG"; tail -n 50 "$LOG" > "$LOG.tmp" && mv "$LOG.tmp" "$LOG"
 ACTIONS="$(tail -n 20 "$LOG" | while IFS='|' read -r at text; do
   text="${text//\\/\\\\}"; text="${text//\"/\\\"}"; printf '{"at":"%s","text":"%s"},' "$at" "$text"; done)"
-printf '{"at":"%s","checks":{"app":"%s","https":"%s","port25_in":"%s","port25_out":"%s","port25_out_app":"%s","firewall":"%s","fw_routed":"%s","disk_free_mb":%s,"backup_age_hours":%s},"caddy":{"config":"%s","error":"%s","sites":[%s]},"actions":[%s]}\n' \
-  "$(now)" "$APP" "$HTTPS" "$P25IN" "$P25OUT" "$P25APP" "$FW" "$FWR" "${FREE_MB:-0}" "$AGE_H" "$CADDY_CONF" "$CADDY_ERR" "${SITES_JSON%,}" "${ACTIONS%,}" > "$ST/watchdog.json.tmp" && mv "$ST/watchdog.json.tmp" "$ST/watchdog.json"
+printf '{"at":"%s","checks":{"app":"%s","https":"%s","port25_in":"%s","port25_out":"%s","port25_out_app":"%s","firewall":"%s","fw_routed":"%s","disk_free_mb":%s,"backup_age_hours":%s},"caddy":{"config":"%s","error":"%s","sites":[%s]},"containers":[%s],"actions":[%s]}\n' \
+  "$(now)" "$APP" "$HTTPS" "$P25IN" "$P25OUT" "$P25APP" "$FW" "$FWR" "${FREE_MB:-0}" "$AGE_H" "$CADDY_CONF" "$CADDY_ERR" "${SITES_JSON%,}" "${CONTAINERS%,}" "${ACTIONS%,}" > "$ST/watchdog.json.tmp" && mv "$ST/watchdog.json.tmp" "$ST/watchdog.json"

@@ -104,5 +104,7 @@ npm run package              # the zip given to companies, in dist/ (packs the l
 * `deploy/`: the installer, Docker Compose, Caddy, backups and updates (`updater.sh`; the CRM side is `src/updates.js`).
   A standby server: `offsite.sh` (main server) copies every backup to it over SSH, `standby.sh` gives that key one folder
   (rrsync), `restore.sh` brings the CRM up there from the newest copy and refuses while the main CRM still answers.
+  Each container has its own share of the server (`cpus`/`mem_limit` in `docker-compose.yml`: the CRM 1 CPU and 512m,
+  Caddy 0.5 and 256m; `limits.sh` changes the CRM's in `deploy/.env`), so several Kokal projects share one server.
 
 Keep tests passing. Add a test with each behaviour change. User-facing text is plain, short and specific.
