@@ -10,7 +10,7 @@ import { parseSpreadsheet } from '../import/parse.js';
 import { detectMapping, FIELDS } from '../import/columns.js';
 import { importRows, upsertContact, mapRow, summarizeImport } from '../import/importer.js';
 import nodemailer from 'nodemailer';
-import { enqueue, sendNow, processQueue, resetPacing, pauseByHand, resumeAccount, estimate, outreachAccounts, isMainAccount, mainAccount, currentShift, officeZone, companyTimeZone } from '../mail/queue.js';
+import { rebalanceQueue, enqueue, sendNow, processQueue, resetPacing, pauseByHand, resumeAccount, estimate, outreachAccounts, isMainAccount, mainAccount, currentShift, officeZone, companyTimeZone } from '../mail/queue.js';
 import { isTimeZone } from '../timezones.js';
 import { emailGuard, lockState, lock, unlock, hideRecordValues } from '../email-lock.js';
 import { makeHealthKey, dropHealthKey, healthKeyView, healthReport } from '../health.js';
@@ -811,6 +811,9 @@ api.post('/setup/renew-keys', wrap(async (req, res) => {
 }));
 api.post('/setup/pace', (req, res) => {
   try { const pace = setPace(req.body || {}); resetPacing(); res.json({ pace, ...setupView() }); } catch (e) { res.status(400).json({ error: e.message }); }
+});
+api.post('/setup/rebalance', (req, res) => {
+  try { const r = rebalanceQueue(); res.json({ ...r, ...setupView() }); } catch (e) { res.status(400).json({ error: e.message }); }
 });
 api.post('/setup/test-inbox', wrap(async (req, res) => { await testInbox(); res.json(setupView()); }));
 api.post('/setup/check', wrap(async (req, res) => { await checkWaitingKeys(); await checkServer({ port25: req.body?.port25 !== false }); res.json(setupView()); }));

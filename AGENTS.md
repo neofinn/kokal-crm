@@ -81,7 +81,9 @@ npm run package              # the zip given to companies, in dist/ (packs the l
 * Port 25 sending takes turns: one email (or one address check) at a time for the whole server, then a gap
   (`send_gap_sec`, Email setup → Sending pace, never under 20 seconds, so under the provider's limit; `TURNS` in
   `src/mail/direct.js`). Subdomains take turns. Replies are forwarded through the main mailbox's own login when it
-  has one, so they don't use port 25.
+  has one, so they don't use port 25. Emails are given a sender when queued; "Rebalance queue" in Email setup (`rebalanceQueue` in
+  `src/mail/queue.js`) spreads queued first emails over all ready subdomains after new ones are added, keeping a
+  company with one sender and follow-ups with theirs.
 * `src/verify.js`: checks addresses with their mail server (RCPT TO, never DATA) before sending; by default only
   confirmed addresses are emailed (`verify_before_send`). `src/scout.js`: the Prospect scout finds a work email from
   a name and company website by trying the usual patterns the same way. Both take port 25 turns.

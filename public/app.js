@@ -1911,7 +1911,7 @@ async function renderSetup() {
         <div id="s-main-out" class="small"></div></details>
     </div>` : ''}
 
-    ${sending.length ? `<div class="card"><h2>Sending today</h2><div class="table-wrap"><table><thead><tr><th>Sender</th><th>DNS</th><th>Sent today</th><th>Queued</th><th>Status</th><th></th></tr></thead><tbody>
+    ${sending.length ? `<div class="card"><div class="card-head"><h2>Sending today</h2><div class="spacer"></div>${sending.length > 1 ? '<button class="btn sm" id="rebalance" title="Spread the queued emails over every sending subdomain, new ones included">Rebalance queue</button>' : ''}</div><div class="table-wrap"><table><thead><tr><th>Sender</th><th>DNS</th><th>Sent today</th><th>Queued</th><th>Status</th><th></th></tr></thead><tbody>
       ${sending.map((d) => `<tr><td><b>${esc(d.mailbox)}</b></td><td>${healthBadge(d.health)}</td>
         <td>${d.account.sent_today} of ${d.account.allowance}${warmupText(d.account.warmup)}<div class="load"><span style="width:${Math.min(100, (d.account.sent_today / Math.max(1, d.account.allowance)) * 100)}%;background:var(--accent)"></span></div></td>
         <td>${d.account.queued}</td>
@@ -1922,6 +1922,13 @@ async function renderSetup() {
     ${ov.pace ? paceCard(ov.pace) : ''}`;
 
   if (ov.lock && !ov.lock.open) $$('#s1 :is(input,select,textarea,button), #s-main :is(input,select,textarea,button), #s-pace :is(input,select,button), #dns-mode input').forEach((el) => { el.disabled = true; });
+  $('#rebalance')?.addEventListener('click', (e) => run(async () => {
+    if (!confirm('Spread the queued emails over all sending subdomains? New subdomains get their share, in proportion to what each may send a day. Everyone at one company stays with one sender.')) return;
+    e.target.disabled = true; e.target.textContent = 'Rebalancing…';
+    const r = await api('POST', '/setup/rebalance');
+    toast(r.moved ? `${r.moved.toLocaleString()} queued emails moved. Every subdomain now has its share.` : 'The queue was already balanced.');
+    renderSetup();
+  }));
   $('#renew-keys')?.addEventListener('click', () => run(async () => {
     if (!confirm('Make new DKIM keys for the sending domains whose keys can\'t be opened? You then add their new DNS records.')) return;
     const r = await api('POST', '/setup/renew-keys'); toast(`New keys for ${r.renewed.length} domain${r.renewed.length === 1 ? '' : 's'}`); renderSetup();
