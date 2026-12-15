@@ -13,6 +13,8 @@ import { sweep } from './mail/lifecycle.js';
 import { startInboundServer } from './mail/inbound-server.js';
 import { retryForwards } from './mail/receive.js';
 import { requeueKeyFailures, requeueUnreachable } from './mail/sender.js';
+import { verifyRound } from './verify.js';
+import { scoutRound } from './scout.js';
 import { checkWaitingKeys, holdUncheckedKeys } from './domains/renew.js';
 import { beat } from './health.js';
 import { technicianRound } from './technician.js';
@@ -75,6 +77,8 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     every(10 * 60e3, () => retryForwards(), 'forward');
     every(2 * 60e3, async () => { holdUncheckedKeys(); requeueUnreachable(); await checkWaitingKeys(); requeueKeyFailures(); }, 'keys', 3000);
     every(60e3, () => pushTms(), 'tms', 10000);
+    // Email verification and the prospect scout: one port 25 turn at a time, alternating with sending.
+    every(10e3, async () => { await verifyRound(); await scoutRound(); }, 'verify', 15000);
     every(5 * 60e3, () => technicianRound(), 'technician', 60e3);   // health, DNS fixes, alerts to admins   // active accounts → Kokal TMS
     // Kokal's reply inbox (replies and bounces for every company's reply domain). Docker maps port 25 to it.
     if (process.env.INBOUND_SMTP_PORT) startInboundServer(Number(process.env.INBOUND_SMTP_PORT));

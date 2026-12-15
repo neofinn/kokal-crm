@@ -66,3 +66,21 @@ test('a worker that stopped is reported', () => {
   assert.deepEqual(p.map((x) => x.level), ['urgent', 'urgent']);
   assert.match(p.map((x) => x.text).join(' '), /1\.5 GB of disk left.*queue worker hasn't finished a round in 15 minutes/s);
 });
+
+test('server rules are checked first; a broken one stands in for the symptoms it causes', () => {
+  const server = { memory: { free_mb: 500 }, disk: { free_gb: 40 }, backup: { age_hours: 2 }, workers_seconds_since_last_round: { queue: 1200 },
+    watchdog: { age_min: 1, checks: { port25_out: 'ok', port25_out_app: 'blocked', port25_in: 'ok', firewall: 'active', fw_routed: 'deny' } } };
+  const co = { queue: { due_now: 300, last_sent_min_ago: 90, sent_last_24h: 0, bounced_last_24h: 0 }, in_sending_hours: true,
+    senders: [{ email: 'a@go.x', paused: false, dkim_waiting: false, sent_today: 0, allowance: 50, in_sending_window: true }],
+    dkim_waiting: [], replies: {}, tms: {}, port25: { gap_sec: 20, timeouts_last_hour: 0, sent_last_hour: 0 } };
+  const rules = health.serverRules(server, co);
+  assert.deepEqual(rules.map((r) => r.rule), ['port25_out', 'port25_out_app', 'port25_in', 'firewall', 'send_gap', 'provider_dropping']);
+  assert.match(rules.find((r) => r.rule === 'send_gap').text, /every 20 seconds.*at most 3 a minute/);
+  const p = health.problems(server, co);
+  assert.match(p[0].text, /^Server rule: The server reaches port 25 but the CRM inside Docker can't.*restart docker/);
+  assert.ok(!p.some((x) => /nothing was sent|queue worker/.test(x.text)), 'not repeated as separate problems');
+  // Receiving servers time out more often than emails go out: the provider is dropping connections.
+  server.watchdog.checks.port25_out_app = 'ok';
+  co.port25 = { gap_sec: 20, timeouts_last_hour: 12, sent_last_hour: 3 };
+  assert.match(health.problems(server, co)[0].text, /provider is probably dropping.*try 40 seconds/);
+});

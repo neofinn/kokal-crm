@@ -22,6 +22,7 @@ function prune() { const cut = Date.now() - 60_000; while (started.length && sta
 export function connectionRoom(extra = 0) { if (!limited()) return true; prune(); return started.length + extra < SERVER_LIMIT.perMinute; }
 export function resetConnectionLimit() { started.length = 0; }
 /** Waits for a free connection slot, up to maxWaitMs; throws KOKAL_BUSY when there is none in time. */
+export async function takeConnection(maxWaitMs) { return takeSlot(maxWaitMs); }
 async function takeSlot(maxWaitMs) {
   if (!limited()) return;
   const until = Date.now() + maxWaitMs;
@@ -33,6 +34,37 @@ async function takeSlot(maxWaitMs) {
     await new Promise((r) => setTimeout(r, wait));
   }
 }
+
+// One email (or one address check) at a time for the whole server, taking turns: the next port 25 turn
+// comes `gapSec` later (Email setup → Sending pace; never under 20 seconds, so at most 3 a minute, under
+// what VPS providers allow). Sends and address checks alternate when both are waiting.
+export const MIN_GAP_SEC = 20;
+export const TURNS = { gapSec: MIN_GAP_SEC, nextAt: 0, last: null, wants: {} };
+export const sendGapSec = (v) => Math.max(MIN_GAP_SEC, Math.round(Number(v) || MIN_GAP_SEC));
+/** Is it `who`'s turn ('send' or 'verify')? Marks that it is waiting, so the other side lets it go next. */
+export function myTurn(who) {
+  if (process.env.KOKAL_TEST_NO_GAP) return true;   // the test suite only, so tests needn't wait 20 seconds per email
+  TURNS.wants[who] = Date.now();
+  if (Date.now() < TURNS.nextAt) return false;
+  const other = who === 'send' ? 'verify' : 'send';
+  return !(TURNS.last === who && (TURNS.wants[other] || 0) > Date.now() - 2 * TURNS.gapSec * 1000);
+}
+export function takeTurn(who, gapSec = TURNS.gapSec) {
+  TURNS.gapSec = sendGapSec(gapSec);
+  TURNS.last = who;
+  TURNS.nextAt = Date.now() + TURNS.gapSec * 1000;
+  delete TURNS.wants[who];
+}
+/** Wait (up to maxMs) for a port 25 turn, then take it. For the odd email outside the queue (forwards, tests). */
+export async function waitTurn(who, maxMs = 120_000, gapSec) {
+  const until = Date.now() + maxMs;
+  while (!myTurn(who)) {
+    if (Date.now() > until) break;   // don't hold a forward forever: the connection limit still applies
+    await new Promise((r) => setTimeout(r, 1000));
+  }
+  takeTurn(who, gapSec);
+}
+export function resetTurns() { Object.assign(TURNS, { nextAt: 0, last: null, wants: {} }); }
 
 /** Rejects after ms with a connection-style timeout (so the next MX is tried). */
 function deadline(promise, ms, onTimeout) {

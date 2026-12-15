@@ -2,7 +2,8 @@ import { all, get, run, tx, logEvent, getSettings, wsKey, sqlTime } from '../db.
 import { token } from '../crypto.js';
 import { FREE_DOMAINS } from '../util.js';
 import { sendQueued, isSuppressed } from './sender.js';
-import { connectionRoom } from './direct.js';
+import { connectionRoom, myTurn, takeTurn } from './direct.js';
+import { sendGate, verifyMode } from '../verify.js';
 import { markContactStatus } from './lifecycle.js';
 import { recipientProvider } from './mx.js';
 import { capBucket, dailyAllowance, nextDelayMs, providerCap, simulate, shiftFrom, inShift, scheduleInShift } from './pacing.js';
@@ -188,9 +189,10 @@ export function enqueue({
 // recipient provider (Microsoft / Google / other). Throttle answers pause the account.
 
 const nextAt = new Map();      // `${workspace}:${account}` → earliest next send
+const lastTurn = new Map();    // `${workspace}:${account}` → when it last sent (subdomains take turns, longest-waiting first)
 const running = new Set();     // workspaces whose queue is being processed
 
-export function resetPacing() { nextAt.clear(); }
+export function resetPacing() { nextAt.clear(); lastTurn.clear(); }
 
 function hourlyByBucket(accountId) {
   const out = { microsoft: 0, google: 0, other: 0 };
@@ -267,6 +269,7 @@ export async function processQueue({ maxPerTick = 50 } = {}) {
     }
 
     const shift = currentShift(st);
+    const vmode = verifyMode(st);
     const recipientTz = (m) => {
       const contact = m.contact_id ? get('SELECT id, email, company_id, city, state, country, location FROM contacts WHERE id = ?', m.contact_id) : null;
       const tz = contact ? recipientTimeZone(contact, shift) : shift.tz;
@@ -277,13 +280,17 @@ export async function processQueue({ maxPerTick = 50 } = {}) {
     let progress = true;
     while (progress && sent < maxPerTick) {
       progress = false;
-      // Each subdomain hands over at most one email per pass, all at the same time: a slow receiving
-      // server holds up only the subdomain that is sending to it.
+      // Port 25 (Kokal's own mail server): one subdomain at a time, in turn, one email per gap for the whole
+      // server (direct.js TURNS). Mailboxes at a provider (SMTP login) send side by side at their own pace.
       const batch = [];
-      for (const acc of all("SELECT * FROM mail_accounts WHERE active = 1 AND (paused_until IS NULL OR paused_until <= datetime('now'))")) {
+      let directTurn = false;
+      const accs = all("SELECT * FROM mail_accounts WHERE active = 1 AND (paused_until IS NULL OR paused_until <= datetime('now'))")
+        .sort((a, b) => (lastTurn.get(`${ws}:${a.id}`) || 0) - (lastTurn.get(`${ws}:${b.id}`) || 0));
+      for (const acc of accs) {
         if (sent + batch.length >= maxPerTick) break;
         if ((nextAt.get(`${ws}:${acc.id}`) || 0) > Date.now()) continue;
-        if (acc.transport === 'direct' && !connectionRoom(batch.length)) break;   // the server's mail connections a minute
+        const direct = acc.transport === 'direct';
+        if (direct && (directTurn || !connectionRoom(batch.length))) continue;   // the server's mail connections a minute
         const today = get("SELECT COUNT(*) n FROM messages WHERE account_id = ? AND sent_at >= datetime('now', '-1 day')", acc.id).n;
         if (today >= dailyAllowance(acc)) continue;
         if (checkBounceRate(acc)) continue;
@@ -293,6 +300,11 @@ export async function processQueue({ maxPerTick = 50 } = {}) {
                                 ORDER BY scheduled_at, id LIMIT 40`, acc.id);
         let msg = null;
         for (const c of candidates) {
+          // Email verification: only addresses that exist (or, by choice, only confirmed ones) are emailed.
+          const gate = sendGate(c.to_email, vmode);
+          if (gate === 'wait') { run("UPDATE messages SET scheduled_at = datetime('now', '+5 minutes') WHERE id = ?", c.id); continue; }
+          if (gate.cancel) { run("UPDATE messages SET status = 'cancelled', label = 'cancelled', error = ? WHERE id = ?", gate.cancel, c.id); continue; }
+          if (gate.hold) { run("UPDATE messages SET status = 'held', label = 'held', error = ? WHERE id = ?", gate.hold, c.id); continue; }
           // Sending hours: an email whose recipient is outside their office hours waits for the next opening.
           const tz = !shift.byRecipient ? shift.tz : c.recipient_tz || recipientTz(c);
           if (!c.any_time && !inShift(shift, tz)) {
@@ -304,6 +316,12 @@ export async function processQueue({ maxPerTick = 50 } = {}) {
           if (hourly[capBucket(provider)] < providerCap(acc, provider)) { msg = { ...c, provider }; break; }
         }
         if (!msg) continue;
+        if (direct) {
+          if (!myTurn('send')) continue;    // not yet: another email (or an address check) went out less than the gap ago
+          takeTurn('send', st.send_gap_sec);
+          directTurn = true;
+        }
+        lastTurn.set(`${ws}:${acc.id}`, Date.now());
 
         if (!acc.warmup_started_at) run("UPDATE mail_accounts SET warmup_started_at = datetime('now') WHERE id = ?", acc.id);
         nextAt.set(`${ws}:${acc.id}`, Date.now() + nextDelayMs(acc));

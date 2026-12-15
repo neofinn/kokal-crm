@@ -82,11 +82,16 @@ fi
 
 # ---- firewall
 FW=unknown
-if command -v ufw >/dev/null 2>&1; then ufw status 2>/dev/null | grep -q 'Status: active' && FW=active || FW=inactive; fi
+FWR=unknown
+if command -v ufw >/dev/null 2>&1; then
+  ufw status 2>/dev/null | grep -q 'Status: active' && FW=active || FW=inactive
+  # "deny (routed)" can cut the CRM's container off from the internet; "allow (routed)" can't.
+  FWR="$(ufw status verbose 2>/dev/null | sed -n 's/.*, \([a-z]*\) (routed).*/\1/p' | head -1)"; [ -n "$FWR" ] || FWR=unknown
+fi
 
 # ---- tell the CRM
 touch "$LOG"; tail -n 50 "$LOG" > "$LOG.tmp" && mv "$LOG.tmp" "$LOG"
 ACTIONS="$(tail -n 20 "$LOG" | while IFS='|' read -r at text; do
   text="${text//\\/\\\\}"; text="${text//\"/\\\"}"; printf '{"at":"%s","text":"%s"},' "$at" "$text"; done)"
-printf '{"at":"%s","checks":{"app":"%s","https":"%s","port25_in":"%s","port25_out":"%s","port25_out_app":"%s","firewall":"%s","disk_free_mb":%s,"backup_age_hours":%s},"actions":[%s]}\n' \
-  "$(now)" "$APP" "$HTTPS" "$P25IN" "$P25OUT" "$P25APP" "$FW" "${FREE_MB:-0}" "$AGE_H" "${ACTIONS%,}" > "$ST/watchdog.json.tmp" && mv "$ST/watchdog.json.tmp" "$ST/watchdog.json"
+printf '{"at":"%s","checks":{"app":"%s","https":"%s","port25_in":"%s","port25_out":"%s","port25_out_app":"%s","firewall":"%s","fw_routed":"%s","disk_free_mb":%s,"backup_age_hours":%s},"actions":[%s]}\n' \
+  "$(now)" "$APP" "$HTTPS" "$P25IN" "$P25OUT" "$P25APP" "$FW" "$FWR" "${FREE_MB:-0}" "$AGE_H" "${ACTIONS%,}" > "$ST/watchdog.json.tmp" && mv "$ST/watchdog.json.tmp" "$ST/watchdog.json"

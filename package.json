@@ -6,7 +6,7 @@
   "scripts": {
     "start": "node --disable-warning=ExperimentalWarning src/server.js",
     "dev": "node --disable-warning=ExperimentalWarning --watch src/server.js",
-    "test": "node --disable-warning=ExperimentalWarning --test \"test/**/*.test.js\"",
+    "test": "KOKAL_VERIFY_DEFAULT=off KOKAL_TEST_NO_GAP=1 node --disable-warning=ExperimentalWarning --test \"test/**/*.test.js\"",
     "build:testbench": "node testbench/build.mjs",
     "build:demo": "node demo/build.mjs",
     "package": "bash scripts/package.sh"

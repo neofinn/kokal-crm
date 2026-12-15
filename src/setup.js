@@ -13,7 +13,7 @@ import { suggestSubdomains, normaliseDomain, isValidDomain } from './domains/pla
 import { SPEED_PRESETS, dailyAllowance, speedWarnings } from './mail/pacing.js';
 import { isMainAccount, resumeAfterMinutes } from './mail/queue.js';
 import { inboxAccount } from './mail/receive.js';
-import { createDirectTransport } from './mail/direct.js';
+import { createDirectTransport, MIN_GAP_SEC, sendGapSec } from './mail/direct.js';
 import { config } from './config.js';
 import { forwardAddress } from './mail/receive.js';
 import { currentWorkspace } from './db.js';
@@ -288,6 +288,7 @@ export function paceView() {
     senders: accs.length, today: accs.filter((x) => x.active).reduce((n, x) => n + dailyAllowance(x), 0),
     full: accs.filter((x) => x.active).reduce((n, x) => n + (Number(x.daily_limit) || 0), 0),
     warnings: speedWarnings(a), resume_after_minutes: resumeAfterMinutes(), resume_choices: RESUME_CHOICES,
+    send_gap_sec: sendGapSec(getSettings().send_gap_sec), min_gap_sec: MIN_GAP_SEC,
     presets: Object.fromEntries(PACE_PRESETS.map((k) => [k, { label: SPEED_PRESETS[k].label, daily_limit: SPEED_PRESETS[k].daily_limit, min_delay_sec: SPEED_PRESETS[k].min_delay_sec, max_delay_sec: SPEED_PRESETS[k].max_delay_sec }])),
   };
 }
@@ -298,7 +299,13 @@ export function paceView() {
  */
 export const RESUME_CHOICES = [5, 15, 60, 360, 1440];
 
-export function setPace({ preset = 'outlook-safe', daily_limit, min_delay_sec, max_delay_sec, warmup_enabled, resume_after_minutes } = {}) {
+export function setPace({ preset = 'outlook-safe', daily_limit, min_delay_sec, max_delay_sec, warmup_enabled, resume_after_minutes, send_gap_sec } = {}) {
+  if (send_gap_sec !== undefined && send_gap_sec !== '') {
+    const g = Math.round(Number(send_gap_sec));
+    if (!Number.isFinite(g) || g > 3600) throw new Error('The gap between emails must be a number of seconds, at most 3600');
+    if (g < MIN_GAP_SEC) throw new Error(`The gap between emails can't be under ${MIN_GAP_SEC} seconds: your server's provider limits outgoing email`);
+    setSettings({ send_gap_sec: String(g) });
+  }
   if (resume_after_minutes !== undefined) {
     const r = Math.round(Number(resume_after_minutes));
     if (!RESUME_CHOICES.includes(r)) throw new Error(`Resume after must be one of ${RESUME_CHOICES.join(', ')} minutes`);

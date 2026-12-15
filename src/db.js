@@ -281,6 +281,40 @@ CREATE TABLE IF NOT EXISTS tms_outbox (
 );
 CREATE INDEX IF NOT EXISTS idx_tms_outbox_wait ON tms_outbox(sent_at, next_try_at);
 `);
+// Email verification (src/verify.js) and the prospect scout (src/scout.js).
+db.exec(`
+CREATE TABLE IF NOT EXISTS email_checks (
+  email TEXT PRIMARY KEY COLLATE NOCASE,
+  status TEXT NOT NULL DEFAULT 'pending',     -- pending | valid | invalid | catch_all | unknown
+  reason TEXT,                                -- e.g. mailbox_missing, no_mail_server, disposable, greylisted
+  mx TEXT, role INTEGER NOT NULL DEFAULT 0, free INTEGER NOT NULL DEFAULT 0,
+  tries INTEGER NOT NULL DEFAULT 0,
+  next_try_at TEXT NOT NULL DEFAULT (datetime('now')),
+  send_anyway INTEGER NOT NULL DEFAULT 0,     -- a person chose to send although it isn't confirmed
+  checked_at TEXT,
+  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS idx_email_checks_due ON email_checks(status, next_try_at);
+CREATE TABLE IF NOT EXISTS domain_checks (
+  domain TEXT PRIMARY KEY COLLATE NOCASE,
+  catch_all INTEGER,                          -- 1: accepts any address, so addresses can't be confirmed
+  mx TEXT, checked_at TEXT
+);
+CREATE TABLE IF NOT EXISTS scout_jobs (
+  id INTEGER PRIMARY KEY,
+  first_name TEXT, last_name TEXT, domain TEXT,
+  input TEXT NOT NULL DEFAULT '{}',           -- the row as given (title, company, location, linkedin...)
+  status TEXT NOT NULL DEFAULT 'queued',      -- queued | found | guessed | not_found | failed
+  email TEXT, detail TEXT, tried TEXT,
+  tries INTEGER NOT NULL DEFAULT 0,
+  next_try_at TEXT NOT NULL DEFAULT (datetime('now')),
+  list_id INTEGER, contact_id INTEGER,
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  done_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_scout_jobs_due ON scout_jobs(status, next_try_at);
+`);
+addColumn('contacts', 'email_status', 'TEXT');   // the last verification result (email_checks.status)
 }
 
 const opened = new Map();
@@ -363,6 +397,8 @@ const DEFAULT_SETTINGS = {
   health_key_hash: '',             // GET /api/health with this key (Settings → Health checks); stored hashed
   health_key_made_at: '',
   health_last_read_at: '',
+  send_gap_sec: '20',              // seconds between port 25 emails for the whole server, one subdomain at a time (20 at least)
+  verify_before_send: '',          // verified ('' too): send only to confirmed addresses | not_invalid: skip ones that don't exist | off
   tech_state: '',                  // the technician's last round, problems and actions (JSON)
   hostinger_api_token: '',         // optional: lets the technician add missing DNS records at Hostinger       // an automatic pause (bounces, "slow down") ends after this many minutes       // auto-pause an account when >8% of its last 50 emails bounced
   notify_account_manager: '1',     // email the account manager a handover when an account is assigned to them
