@@ -562,3 +562,16 @@ label.check > span { flex: 1; }
 .lock-card.locked { border-left: 4px solid var(--accent); }
 .lock-card form input { min-width: 200px; }
 .row-actions{display:flex;gap:6px;flex-wrap:wrap}
+
+/* Email verification */
+.b-e-valid { background: var(--green-bg); color: var(--green); }
+.b-e-invalid { background: var(--red-bg); color: var(--red); }
+.b-e-catch_all, .b-e-unknown, .b-held { background: var(--amber-bg); color: var(--amber); }
+.b-e-pending, .b-scout-queued { background: var(--purple-bg); color: var(--purple); }
+.b-scout-found { background: var(--green-bg); color: var(--green); }
+.b-scout-guessed { background: var(--amber-bg); color: var(--amber); }
+.b-scout-not_found, .b-scout-failed { background: var(--red-bg); color: var(--red); }
+.verify-line { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin: -4px 0 12px; }
+.grid2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 16px; }
+.grid2 > .card { margin-top: 0; }
+.grid2 + .card { margin-top: 16px; }

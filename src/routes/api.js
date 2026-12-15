@@ -15,6 +15,8 @@ import { isTimeZone } from '../timezones.js';
 import { emailGuard, lockState, lock, unlock, hideRecordValues } from '../email-lock.js';
 import { makeHealthKey, dropHealthKey, healthKeyView, healthReport } from '../health.js';
 import { technicianRound, technicianView } from '../technician.js';
+import { requestChecks, verifySummary, sendHeldAnyway, STATUS_TEXT as VERIFY_TEXT, REASON_TEXT as VERIFY_REASONS } from '../verify.js';
+import { addScoutJobs, scoutView } from '../scout.js';
 import { overview as setupOverview, setupDomain, connectMainMailbox, checkServer, sendTest, dnsText, MAIL_HOSTS, setPace, testInbox, setWarmup } from '../setup.js';
 import { SPEED_PRESETS, simulate, speedWarnings, dailyAllowance, inShift, nextShiftOpening } from '../mail/pacing.js';
 import { createDomain, getDomain, listDomains, checkDomain, availability, pushToCloudflare } from '../domains/domains.js';
@@ -115,6 +117,8 @@ function contactFilter(q) {
     params.push(...statuses);
   }
   if (q.company_id) { where.push('c.company_id = ?'); params.push(int(q.company_id)); }
+  if (q.email_status === 'unchecked') where.push("(c.email_status IS NULL OR c.email_status = 'pending')");
+  else if (q.email_status) { where.push('c.email_status = ?'); params.push(String(q.email_status)); }
   if (q.list_id) { where.push('c.id IN (SELECT contact_id FROM list_contacts WHERE list_id = ?)'); params.push(int(q.list_id)); }
   if (q.never_contacted === '1' || q.never_contacted === true) where.push("c.id NOT IN (SELECT contact_id FROM messages WHERE status IN ('queued','sending','sent') AND contact_id IS NOT NULL)");
   return { sql: where.length ? `WHERE ${where.join(' AND ')}` : '', params };
@@ -134,12 +138,48 @@ api.get('/contacts', (req, res) => {
   res.json({ items, total });
 });
 
+// ---------------------------------------------------------------- email verification
+api.get('/verify', (req, res) => res.json({ ...verifySummary(), text: VERIFY_TEXT, reasons: VERIFY_REASONS }));
+/** Check these contacts' addresses: { contact_ids } or { filter }, recheck to ask again. */
+api.post('/verify', (req, res) => {
+  const b = req.body || {};
+  let emails;
+  if (Array.isArray(b.contact_ids) && b.contact_ids.length) {
+    const ids = b.contact_ids.map(int).filter(Boolean);
+    emails = all(`SELECT email FROM contacts WHERE id IN (${ids.map(() => '?').join(',')})`, ...ids).map((r) => r.email);
+  } else {
+    const { sql, params } = contactFilter(b.filter || {});
+    emails = all(`SELECT c.email FROM contacts c LEFT JOIN companies co ON co.id = c.company_id ${sql}`, ...params).map((r) => r.email);
+  }
+  const added = requestChecks(emails, { recheck: !!b.recheck });
+  run("UPDATE contacts SET email_status = 'pending' WHERE email IN (SELECT email FROM email_checks WHERE status = 'pending')");
+  res.json({ asked: emails.length, added, ...verifySummary() });
+});
+/** Send the emails held back only because their address couldn't be confirmed (all, or these addresses). */
+api.post('/verify/send-held', (req, res) => res.json({ released: sendHeldAnyway(req.body?.emails), ...verifySummary() }));
+
+// ---------------------------------------------------------------- prospect scout
+api.get('/scout', (req, res) => res.json(scoutView()));
+/** Find emails: { rows: [{ 'First Name': .., 'Last Name': .., Company: .., Website: .., Title: .. }], list_name } */
+api.post('/scout', (req, res) => {
+  const rows = Array.isArray(req.body?.rows) ? req.body.rows.slice(0, 5000) : [];
+  if (!rows.length) return res.status(400).json({ error: 'Add at least one person: first and last name, and their company website' });
+  res.json({ ...addScoutJobs(rows, { listName: String(req.body.list_name || '').trim() || null }), ...scoutView() });
+});
+/** The same from a CSV or Excel file (columns like Apollo's: First Name, Last Name, Company, Website, Title ...). */
+api.post('/scout/file', upload.single('file'), wrap(async (req, res) => {
+  if (!req.file) return res.status(400).json({ error: 'Choose a CSV or Excel file' });
+  const { rows } = await parseSpreadsheet(req.file.buffer, req.file.originalname);
+  res.json({ ...addScoutJobs(rows.slice(0, 5000), { listName: String(req.body?.list_name || '').trim() || `Scout: ${req.file.originalname}` }), ...scoutView() });
+}));
+api.delete('/scout/finished', (req, res) => { run("DELETE FROM scout_jobs WHERE status != 'queued'"); res.json(scoutView()); });
+
 api.get('/contacts.csv', (req, res) => {
   const { sql, params } = contactFilter(req.query);
   const rows = all(`SELECT c.first_name, c.last_name, c.email, c.title, c.phone, c.mobile, c.linkedin, c.city, c.country,
-      co.name company, co.domain company_domain, c.status, c.last_contacted_at
+      co.name company, co.domain company_domain, c.status, c.email_status, c.last_contacted_at
     FROM contacts c LEFT JOIN companies co ON co.id = c.company_id ${sql} ORDER BY c.id`, ...params);
-  const cols = ['first_name', 'last_name', 'email', 'title', 'phone', 'mobile', 'linkedin', 'city', 'country', 'company', 'company_domain', 'status', 'last_contacted_at'];
+  const cols = ['first_name', 'last_name', 'email', 'title', 'phone', 'mobile', 'linkedin', 'city', 'country', 'company', 'company_domain', 'status', 'email_status', 'last_contacted_at'];
   const esc = (v) => {
     let s = String(v ?? '');
     if (/^[=+\-@]/.test(s)) s = `'${s}`; // spreadsheet formula injection

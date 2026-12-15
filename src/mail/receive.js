@@ -4,10 +4,10 @@
 import { simpleParser } from 'mailparser';
 import { all, get, run, getSettings, setSettings, wsKey } from '../db.js';
 import { handleInbound } from './inbox.js';
-import { createDirectTransport } from './direct.js';
+import { createDirectTransport, waitTurn } from './direct.js';
 import { decrypt } from '../crypto.js';
 import { brandName } from '../brand.js';
-import { quoteText } from './sender.js';
+import { quoteText, transportFor } from './sender.js';
 import { htmlToText } from '../util.js';
 
 /** The mail_accounts row that stands for the reply inbox (inbound mail is filed under it). */
@@ -36,6 +36,28 @@ export function ourMailDomains() {
 }
 
 const forwarders = new Map();
+
+/**
+ * How a forward leaves. Through the company's main mailbox when it has a login (its provider's SMTP, port
+ * 465/587): no port 25 needed, and it doesn't take a turn from outreach. Otherwise Kokal delivers it on
+ * port 25 itself, waiting for a turn like any outreach email (one at a time for the whole server).
+ */
+function forwardRoute(s, fromName) {
+  const main = get("SELECT * FROM mail_accounts WHERE role = 'main' AND transport = 'smtp' AND smtp_host IS NOT NULL AND smtp_pass IS NOT NULL ORDER BY id LIMIT 1");
+  if (main) {
+    return { mailbox: true, transport: transportFor(main), from: { name: fromName, address: main.from_email }, envelope: (to) => ({ from: main.from_email, to: [to] }) };
+  }
+  const reply = s.reply_domain;
+  const dom = reply && get("SELECT * FROM sending_domains WHERE domain = ? AND dkim_private IS NOT NULL", reply);
+  const dkim = dom ? { domainName: dom.domain, keySelector: dom.dkim_selector, privateKey: decrypt(dom.dkim_private) } : undefined;
+  const key = `${wsKey()}:${s.mail_host}:${dom?.domain}:${dom?.dkim_selector}`;
+  if (!forwarders.has(key)) forwarders.set(key, createDirectTransport({ heloName: s.mail_host || undefined, dkim }));
+  return { mailbox: false, transport: forwarders.get(key), from: { name: fromName, address: s.reply_to_address || `replies@${reply}` }, envelope: (to) => ({ from: `bounce@${reply}`, to: [to] }) };
+}
+async function sendForward(route, mail) {
+  if (!route.mailbox) await waitTurn('send', 120_000, getSettings().send_gap_sec);
+  return route.transport.sendMail(mail);
+}
 /** Where replies that need a person go: the address set in Email setup, else the main mailbox. */
 export function forwardAddress(s = getSettings()) {
   const set = String(s.forward_replies_to || '').trim();
@@ -57,12 +79,8 @@ export async function forwardReply(inboundId) {
   if (!to) return null;
   const i = get('SELECT * FROM inbound WHERE id = ?', inboundId);
   if (!i || !i.needs_response) return null;
-  const reply = s.reply_domain;
-  const dom = reply && get("SELECT * FROM sending_domains WHERE domain = ? AND dkim_private IS NOT NULL", reply);
-  const dkim = dom ? { domainName: dom.domain, keySelector: dom.dkim_selector, privateKey: decrypt(dom.dkim_private) } : undefined;
-  const key = `${wsKey()}:${s.mail_host}:${dom?.domain}:${dom?.dkim_selector}`;
-  if (!forwarders.has(key)) forwarders.set(key, createDirectTransport({ heloName: s.mail_host || undefined, dkim }));
   const who = i.from_name || i.from_email;
+  const route = forwardRoute(s, `${who} via ${brandName()}`);
   // The email they answered, quoted under their reply the way a mail app does.
   const sent = i.message_id ? get('SELECT m.subject, m.body, m.sent_at, a.from_name, a.from_email FROM messages m LEFT JOIN mail_accounts a ON a.id = m.account_id WHERE m.id = ?', i.message_id) : null;
   const when = (t) => { const d = new Date(`${String(t || '').replace(' ', 'T')}Z`); return isNaN(d) ? 'earlier' : d.toUTCString(); };
@@ -70,15 +88,15 @@ export async function forwardReply(inboundId) {
   const quoted = sentText ? `\n\n${quoteText(sentText, sent.from_name ? `${sent.from_name} <${sent.from_email}>` : sent.from_email, when(sent.sent_at))}` : '';
   const refs = [...String(i.references_hdr || '').split(/\s+/).filter(Boolean), i.rfc_message_id].filter(Boolean);
   const subject = i.subject || (sent?.subject ? `Re: ${sent.subject}` : '(no subject)');
-  await forwarders.get(key).sendMail({
-    from: { name: `${who} via ${brandName()}`, address: s.reply_to_address || `replies@${reply}` },
+  await sendForward(route, {
+    from: route.from,
     to,
     replyTo: i.from_name ? { name: i.from_name, address: i.from_email } : i.from_email,
     subject,
     text: `${(i.body || i.snippet || '').trim()}${quoted}`,
     ...(i.rfc_message_id ? { inReplyTo: i.rfc_message_id, references: refs } : {}),
     headers: { 'X-Kokal-Needs-Reply': String(i.response_reason || 'yes').replace(/[\r\n]+/g, ' ').slice(0, 200) },
-    envelope: { from: `bounce@${reply}`, to: [to] },
+    envelope: route.envelope(to),
   });
   run("UPDATE inbound SET forwarded_to = ?, forwarded_at = datetime('now') WHERE id = ?", to, i.id);
   return to;
@@ -110,14 +128,12 @@ async function inboxTestArrived(token) {
   const to = forwardAddress(s);
   if (!to) { save({ state: 'done', forward: null }); return { ignored: 'inbox test' }; }
   try {
-    const reply = s.reply_domain;
-    const dom = reply && get('SELECT * FROM sending_domains WHERE domain = ? AND dkim_private IS NOT NULL', reply);
-    const dkim = dom ? { domainName: dom.domain, keySelector: dom.dkim_selector, privateKey: decrypt(dom.dkim_private) } : undefined;
-    const info = await createDirectTransport({ heloName: s.mail_host || undefined, dkim }).sendMail({
-      from: { name: `${brandName()} inbox test`, address: s.reply_to_address || `replies@${reply}` }, to,
+    const route = forwardRoute(s, `${brandName()} inbox test`);
+    const info = await sendForward(route, {
+      from: route.from, to,
       subject: `${brandName()} inbox test: replies that need you arrive here`,
       text: `Your reply inbox works. Replies that need you are forwarded to ${to} like this one, in the same email chain as the prospect's reply.`,
-      envelope: { from: `bounce@${reply}`, to: [to] },
+      envelope: route.envelope(to),
     });
     save({ state: 'done', forward: { to, ok: true, response: String(info.response || '').slice(0, 200) } });
   } catch (e) {

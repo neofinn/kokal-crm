@@ -72,11 +72,19 @@ npm run package              # the zip given to companies, in dist/ (packs the l
 * `src/setup.js`: Email setup (domain in, DNS records out, checks).
 * `src/health.js`: the health report (server, queue, senders, replies, backups) at `GET /api/health`, read with the
   health key an admin makes in Settings → Health checks (`Authorization: Bearer <key>`). It only reads.
-* `src/technician.js`: runs in the app every 5 minutes. Reads the health report, checks DNS every 30 minutes and adds
+* `src/technician.js`: runs in the app every 5 minutes. Reads the health report, server rules first (`serverRules` in
+  `src/health.js`: port 25 out from the server and the container, port 25 in, the firewall, the send gap, timeouts), checks DNS every 30 minutes and adds
   missing records at Hostinger when an admin gave it a token (never edits or deletes one), and emails admins new urgent
   problems. `deploy/watchdog.sh` (systemd `kokal-watchdog.timer`, every 5 minutes) is its server side: starts or
   restarts the app, frees disk (old images and logs only), takes missed backups, and reports the firewall and port 25.
   Neither changes sending speed, warm-up, pauses or settings.
+* Port 25 sending takes turns: one email (or one address check) at a time for the whole server, then a gap
+  (`send_gap_sec`, Email setup → Sending pace, never under 20 seconds, so under the provider's limit; `TURNS` in
+  `src/mail/direct.js`). Subdomains take turns. Replies are forwarded through the main mailbox's own login when it
+  has one, so they don't use port 25.
+* `src/verify.js`: checks addresses with their mail server (RCPT TO, never DATA) before sending; by default only
+  confirmed addresses are emailed (`verify_before_send`). `src/scout.js`: the Prospect scout finds a work email from
+  a name and company website by trying the usual patterns the same way. Both take port 25 turns.
 * `src/email-lock.js`: Email setup is for admins only; "Lock now" freezes it until an admin unlocks it with their password.
 * `src/mail/*`: direct sending (`direct.js`), the reply inbox (`inbound-server.js`, `receive.js`), reply
   classification and pacing.

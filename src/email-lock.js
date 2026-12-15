@@ -12,7 +12,7 @@ export const UNLOCK_MINUTES = 15;
 export const EMAIL_SETTINGS = ['primary_domain', 'mail_provider', 'setup_mailbox', 'server_ip', 'mail_host', 'reply_domain', 'dns_mode',
   'reply_to_address', 'forward_replies_to', 'cloudflare_api_token', 'bounce_pause_rate', 'dns_check', 'server_check'];
 // The lock's own settings: changed only through lock() and unlock().
-export const LOCK_SETTINGS = ['email_locked', 'email_locked_by', 'email_locked_at', 'email_unlocked_until', 'email_unlocked_by'];
+export const LOCK_SETTINGS = ['email_locked', 'email_locked_by', 'email_locked_at', 'email_unlocked_until', 'email_unlocked_by', 'send_gap_sec'];
 
 const isAdmin = (user) => config.noAuth || user?.role === 'admin';
 const who = (user) => user?.name || user?.email || '';

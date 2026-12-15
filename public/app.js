@@ -10,7 +10,7 @@ const LABEL_TEXT = {
   interested: 'Interested', not_interested: 'Not interested', meeting_booked: 'Meeting booked', customer: 'Customer',
   auto_reply: 'Auto-reply', out_of_office: 'Out of office', left_company: 'Left company', opened_no_reply: 'Opened, no reply',
   ignored: 'Ignored', bounced: 'Bounced', bounce: 'Bounced', blocked: 'Blocked', unsubscribed: 'Unsubscribed', unsubscribe: 'Unsubscribe',
-  failed: 'Failed', cancelled: 'Cancelled', do_not_contact: 'Do not contact', reply: 'Reply', delayed: 'Delayed',
+  failed: 'Failed', cancelled: 'Cancelled', held: 'Held: address not confirmed', do_not_contact: 'Do not contact', reply: 'Reply', delayed: 'Delayed',
   lead: 'Lead', active: 'Active account', churned: 'Churned',
   initial: 'Outreach', referral: 'Referral', return_followup: 'Back-in-office follow-up', manual: 'Manual',
 };
@@ -21,6 +21,8 @@ const COLORS = { sent: '#93c5fd', opened: '#2563eb', clicked: '#1d4ed8', replied
   opened_no_reply: '#fbbf24', ignored: '#d1d5db', bounced: '#dc2626', blocked: '#991b1b', unsubscribed: '#f87171', failed: '#6b7280', queued: '#c4b5fd' };
 
 const badge = (s) => s ? `<span class="badge b-${esc(s)}">${esc(LABEL_TEXT[s] || s)}</span>` : '';
+const EMAIL_STATUS = { valid: 'Verified', invalid: "Doesn't exist", catch_all: "Can't confirm", unknown: "Couldn't check", pending: 'Checking' };
+const emailBadge = (s) => (s && EMAIL_STATUS[s] ? `<span class="badge b-e-${esc(s)}" title="Email check">${esc(EMAIL_STATUS[s])}</span>` : '');
 const fmtDate = (s) => {
   if (!s) return '';
   const d = new Date(/Z|[+-]\d\d:?\d\d$/.test(s) ? s : `${s.replace(' ', 'T')}Z`);
@@ -365,6 +367,7 @@ const routes = [
   [/^\/company\/(\d+)$/, 'companies', renderCompany],
   [/^\/lists$/, 'lists', renderLists],
   [/^\/import$/, 'import', renderImport],
+  [/^\/scout$/, 'scout', renderScout],
   [/^\/templates$/, 'templates', renderTemplates],
   [/^\/templates\/(new|\d+)$/, 'templates', renderTemplateEditor],
   [/^\/campaigns$/, 'campaigns', renderCampaigns],
@@ -377,7 +380,7 @@ const routes = [
   [/^\/team$/, 'team', renderTeam],
   [/^\/setup$/, 'setup', renderSetup],
 ];
-const NAV_TITLES = { users: 'Users', platform: 'All companies', dashboard: 'Dashboard', contacts: 'Contacts', companies: 'Companies', lists: 'Lists', import: 'Import', templates: 'Templates',
+const NAV_TITLES = { users: 'Users', platform: 'All companies', dashboard: 'Dashboard', contacts: 'Contacts', companies: 'Companies', lists: 'Lists', import: 'Import', scout: 'Prospect scout', templates: 'Templates',
   campaigns: 'Campaigns', inbox: 'Inbox', settings: 'Settings', domains: 'Domains', team: 'Team', setup: 'Email setup' };
 actions['open-side'] = () => $('#shell').classList.add('nav-open');
 actions['close-side'] = () => $('#shell').classList.remove('nav-open');
@@ -709,18 +712,36 @@ async function renderContacts(query) {
     <div class="toolbar">
       <input class="search" id="f-q" placeholder="Search name, email, title, company…" value="${esc(q.q)}">
       <select id="f-status"><option value="">All statuses</option>${CONTACT_STATUSES.map((s) => `<option value="${s}" ${q.status === s ? 'selected' : ''}>${LABEL_TEXT[s]}</option>`).join('')}</select>
+      <select id="f-email"><option value="">Any email check</option>${Object.entries({ valid: 'Verified', invalid: "Doesn't exist", catch_all: "Can't confirm", unknown: "Couldn't check", unchecked: 'Not checked yet' }).map(([k, v]) => `<option value="${k}" ${q.email_status === k ? 'selected' : ''}>Email: ${v}</option>`).join('')}</select>
       <select id="f-list"><option value="">All lists</option>${lsts.map((l) => `<option value="${l.id}" ${String(q.list_id) === String(l.id) ? 'selected' : ''}>${esc(l.name)}</option>`).join('')}</select>
       <select id="f-sort">${Object.entries({ recent: 'Newest', name: 'Name', company: 'Company', status: 'Status', last_contacted: 'Last contacted' }).map(([k, v]) => `<option value="${k}" ${q.sort === k ? 'selected' : ''}>Sort: ${v}</option>`).join('')}</select>
       <div class="spacer" style="flex:1"></div>
       <span class="muted small" id="sel-count"></span>
       <button class="btn primary" id="send-btn">Send email</button>
+      <button class="btn" id="verify-btn">Verify emails</button>
       <button class="btn" id="export-btn">Export</button>
       <button class="btn danger hidden" id="del-btn">Delete</button>
     </div>
+    <div class="verify-line small" id="verify-line"></div>
     <div class="table-wrap" id="tbl"></div>`;
   const selected = new Set();
   let data = { items: [], total: 0 };
-  const filter = () => ({ q: $('#f-q').value.trim(), status: $('#f-status').value, list_id: $('#f-list').value });
+  const filter = () => ({ q: $('#f-q').value.trim(), status: $('#f-status').value, list_id: $('#f-list').value, email_status: $('#f-email').value });
+  const showVerify = (v) => {
+    const MODE = { verified: 'Only verified addresses are emailed', not_invalid: "Addresses that don't exist are skipped", off: 'Addresses are not checked before sending' };
+    $('#verify-line').innerHTML = `<span class="muted">${MODE[v.mode]}.</span>
+      ${v.valid ? `<span class="badge b-e-valid">${v.valid.toLocaleString()} verified</span>` : ''}
+      ${v.invalid ? `<span class="badge b-e-invalid">${v.invalid.toLocaleString()} don't exist</span>` : ''}
+      ${v.catch_all + v.unknown ? `<span class="badge b-e-catch_all">${(v.catch_all + v.unknown).toLocaleString()} can't be confirmed</span>` : ''}
+      ${v.pending ? `<span class="badge b-e-pending">${v.pending.toLocaleString()} being checked</span>` : ''}
+      ${v.held ? `<span class="muted">${v.held.toLocaleString()} emails held back for unconfirmed addresses.</span> <button class="btn sm" id="send-held">Send them anyway</button>` : ''}`;
+    $('#send-held')?.addEventListener('click', () => run(async () => {
+      if (!confirm(`Send the ${v.held} held emails? Their addresses couldn't be confirmed, so some may bounce.`)) return;
+      const r = await api('POST', '/verify/send-held');
+      toast(`${r.released} addresses released`); showVerify(r);
+    }));
+  };
+  GET('/verify').then(showVerify).catch(() => {});
   const updateSel = () => {
     $('#sel-count').textContent = selected.size ? `${selected.size} selected` : '';
     $('#send-btn').textContent = selected.size ? `Send to ${selected.size} selected` : `Send to all ${data.total.toLocaleString()}`;
@@ -736,7 +757,7 @@ async function renderContacts(query) {
       <thead><tr><th style="width:30px"><input type="checkbox" id="sel-all"></th><th>Name</th><th>Title</th><th>Company</th><th>Status</th><th>Last email</th><th>Last contacted</th></tr></thead>
       <tbody>${data.items.map((c) => `<tr class="click" data-id="${c.id}">
         <td><input type="checkbox" class="sel" value="${c.id}" ${selected.has(c.id) ? 'checked' : ''}></td>
-        <td><div class="who">${avatar(name(c))}<div><b>${esc(name(c))}</b><div class="sub">${esc(c.email)}</div></div></div></td>
+        <td><div class="who">${avatar(name(c))}<div><b>${esc(name(c))}</b><div class="sub">${esc(c.email)} ${emailBadge(c.email_status)}</div></div></div></td>
         <td>${esc(c.title || '')}</td>
         <td>${c.company_id ? `<a href="#/company/${c.company_id}">${esc(c.company_name)}</a><div class="sub">${c.managed ? `Active account${c.manager_name ? ` · ${esc(c.manager_name)}` : ''}` : esc(c.company_domain || '')}</div>` : '<span class="muted">—</span>'}</td>
         <td>${badge(c.status)}</td><td>${badge(c.last_label)}</td>
@@ -754,7 +775,7 @@ async function renderContacts(query) {
   });
   let t;
   $('#f-q').addEventListener('input', () => { clearTimeout(t); t = setTimeout(() => { q.offset = 0; load(); }, 250); });
-  ['#f-status', '#f-list', '#f-sort'].forEach((s) => $(s).addEventListener('change', () => { q.offset = 0; selected.clear(); load(); }));
+  ['#f-status', '#f-list', '#f-sort', '#f-email'].forEach((s) => $(s).addEventListener('change', () => { q.offset = 0; selected.clear(); load(); }));
   $('#send-btn').addEventListener('click', () => {
     if (selected.size) return openSendModal({ contact_ids: [...selected] }, selected.size, 'Selected contacts');
     if (!data.total) return toast('No contacts to send to', true);
@@ -762,6 +783,14 @@ async function renderContacts(query) {
     const desc = [f.status && `status “${LABEL_TEXT[f.status]}”`, f.list_id && `list “${lsts.find((l) => String(l.id) === f.list_id)?.name}”`, f.q && `matching “${f.q}”`].filter(Boolean).join(', ');
     openSendModal({ filter: f }, data.total, desc ? `All contacts with ${desc}` : 'Every contact in the CRM');
   });
+  $('#verify-btn').addEventListener('click', () => run(async () => {
+    const body = selected.size ? { contact_ids: [...selected], recheck: true } : { filter: filter() };
+    const n = selected.size || data.total;
+    if (!n) return toast('No contacts to check', true);
+    if (!selected.size && !confirm(`Check the email addresses of all ${n.toLocaleString()} contacts shown? It runs in the background, one address at a time.`)) return;
+    const r = await api('POST', '/verify', body);
+    toast(`${r.added.toLocaleString()} addresses will be checked`); showVerify(r); load();
+  }));
   $('#export-btn').addEventListener('click', () => { location.href = `/api/contacts.csv?${new URLSearchParams(filter())}`; });
   $('#del-btn').addEventListener('click', () => run(async () => {
     if (!confirm(`Delete ${selected.size} contacts and their email history?`)) return;
@@ -827,7 +856,7 @@ async function renderContact(id) {
       <div>
         <div class="card"><h2>Details</h2>
           <dl class="kv">
-            <dt>Email</dt><dd>${esc(c.email)}</dd>
+            <dt>Email</dt><dd>${esc(c.email)} ${emailBadge(c.email_status)} <button class="link small" id="verify-one">Check address</button></dd>
             <dt>Title</dt><dd>${esc(c.title || '—')}</dd>
             ${c.department ? `<dt>Department</dt><dd>${esc(c.department)}</dd>` : ''}
             ${c.seniority ? `<dt>Seniority</dt><dd>${esc(c.seniority)}</dd>` : ''}
@@ -849,6 +878,7 @@ async function renderContact(id) {
       </div>
     </div>`;
   $('#send-one')?.addEventListener('click', () => openSendModal({ contact_ids: [c.id] }, 1, `${name(c)} <${c.email}>`));
+  $('#verify-one')?.addEventListener('click', () => run(async () => { await api('POST', '/verify', { contact_ids: [c.id], recheck: true }); toast('Checking this address in the background'); }));
   $('#status-sel').addEventListener('change', (e) => run(async () => { if (!e.target.value) return; const r = await api('PATCH', `/contacts/${c.id}`, { status: e.target.value });
     toast(r.account?.converted ? `${r.account.company} is now an active account${r.account.cancelled ? `; ${r.account.cancelled} queued email${r.account.cancelled === 1 ? '' : 's'} cancelled` : ''}` : 'Status updated'); route(); }));
   $('#notes').addEventListener('change', (e) => run(async () => { await api('PATCH', `/contacts/${c.id}`, { notes: e.target.value }); toast('Notes saved'); }));
@@ -1305,6 +1335,76 @@ async function preview(file) {
 }
 
 // ------------------------------------------------------------------ templates
+// ------------------------------------------------------------------ prospect scout
+const SCOUT_TEXT = { queued: 'Searching', found: 'Found', guessed: 'Best guess', not_found: 'Not found', failed: "Couldn't check" };
+const SCOUT_FIELDS = [['First Name', 'First name', true], ['Last Name', 'Last name', true], ['Company', 'Company'], ['Website', 'Company website', true],
+  ['Title', 'Title'], ['Seniority', 'Seniority'], ['Department', 'Department'], ['Industry', 'Industry'], ['Employees', 'Employees'],
+  ['City', 'City'], ['State', 'State'], ['Country', 'Country'], ['LinkedIn', 'LinkedIn URL'], ['Phone', 'Phone']];
+/** "First Name,Last Name,Website\nJane,Doe,acme.com" (or tab-separated, pasted from a sheet) → rows. */
+function parsePasted(text) {
+  const lines = String(text).split(/\r?\n/).filter((l) => l.trim());
+  if (!lines.length) return [];
+  const sep = lines[0].includes('\t') ? '\t' : ',';
+  const split = (l) => l.split(sep).map((x) => x.trim().replace(/^"|"$/g, ''));
+  const first = split(lines[0]);
+  const hasHeader = first.some((h) => /name|company|website|domain|title/i.test(h));
+  const headers = hasHeader ? first : ['First Name', 'Last Name', 'Website', 'Title', 'Company'].slice(0, first.length);
+  return (hasHeader ? lines.slice(1) : lines).map((l) => Object.fromEntries(split(l).map((v, i) => [headers[i] || `Column ${i + 1}`, v])));
+}
+
+async function renderScout() {
+  const data = await GET('/scout');
+  const c = data.counts || {};
+  view.innerHTML = `<div class="head"><div><h1>Prospect scout</h1><p class="muted">Give a name and the company's website: the scout tries the usual address patterns (first.last@, flast@, first@…) with the company's mail server and keeps the one it confirms. Found people are saved as contacts.</p></div></div>
+    <div class="grid2">
+      <div class="card"><h2>One person</h2>
+        <form class="form" id="sc-one"><div class="row">${SCOUT_FIELDS.slice(0, 4).map(([k, l, req]) => `<label>${l}${req ? ' *' : ''}<input name="${k}" ${req && k !== 'Last Name' ? 'required' : ''} ${k === 'Website' ? 'placeholder="acme.com"' : ''}></label>`).join('')}</div>
+          <details><summary class="small">More fields (like Apollo's)</summary><div class="row">${SCOUT_FIELDS.slice(4).map(([k, l]) => `<label>${l}<input name="${k}"></label>`).join('')}</div></details>
+          <div><button class="btn primary">Find email</button></div></form></div>
+      <div class="card"><h2>Many people</h2>
+        <form class="form" id="sc-many">
+          <label>Paste from a sheet <span class="muted small">(first row: column names such as First Name, Last Name, Company, Website, Title, Seniority, City, LinkedIn)</span>
+            <textarea name="text" rows="6" placeholder="First Name,Last Name,Company,Website,Title&#10;Jane,Doe,Acme Steel,acmesteel.com,VP Operations"></textarea></label>
+          <label>Or upload a CSV / Excel file<input type="file" name="file" accept=".csv,.tsv,.txt,.xlsx,.xls"></label>
+          <label>Save found people to the list<input name="list_name" placeholder="e.g. Texas manufacturers, December"></label>
+          <div><button class="btn primary">Find emails</button></div></form></div>
+    </div>
+    <div class="card"><div class="card-head"><h2>Results</h2>
+      <span class="muted small">${['found', 'guessed', 'not_found', 'failed', 'queued'].filter((k) => c[k]).map((k) => `${c[k]} ${SCOUT_TEXT[k].toLowerCase()}`).join(' · ')}</span>
+      <div class="spacer"></div>${Object.keys(c).some((k) => k !== 'queued') ? '<button class="btn sm" id="sc-clear">Clear finished</button>' : ''}</div>
+      <p class="small muted">Each address check takes a sending turn (one every 20 seconds or more, for the whole server), so a long list takes a while. A best guess means the company's mail server accepts every address, so it can't be confirmed; the guess follows colleagues' addresses when ${APP} knows some.</p>
+      ${data.jobs.length ? `<div class="table-wrap"><table><thead><tr><th>Person</th><th>Company</th><th>Email</th><th>Result</th></tr></thead><tbody>
+        ${data.jobs.map((j) => `<tr><td><b>${esc(`${j.first_name || ''} ${j.last_name || ''}`.trim())}</b><div class="sub">${esc(j.title)}</div></td>
+          <td>${esc(j.company || '')}<div class="sub">${esc(j.domain || '')}</div></td>
+          <td>${j.email ? (j.contact_id ? `<a href="#/contact/${j.contact_id}">${esc(j.email)}</a>` : esc(j.email)) : '<span class="muted">—</span>'}</td>
+          <td><span class="badge b-scout-${esc(j.status)}">${esc(SCOUT_TEXT[j.status] || j.status)}</span><div class="sub">${esc(j.detail || '')}</div></td></tr>`).join('')}
+      </tbody></table></div>` : '<div class="empty">No searches yet.</div>'}</div>`;
+  labelTables(view);
+  $('#sc-one').addEventListener('submit', (e) => run(async () => {
+    e.preventDefault();
+    const row = Object.fromEntries([...new FormData(e.target)].filter(([, v]) => String(v).trim()));
+    const r = await api('POST', '/scout', { rows: [row] });
+    if (!r.added) return toast('Add a first name and the company website (or company name)', true);
+    toast('Searching. The result appears below.'); route();
+  }));
+  $('#sc-many').addEventListener('submit', (e) => run(async () => {
+    e.preventDefault();
+    const f = e.target;
+    let r;
+    if (f.file.files[0]) {
+      const fd = new FormData(); fd.append('file', f.file.files[0]); fd.append('list_name', f.list_name.value);
+      r = await api('POST', '/scout/file', fd);
+    } else {
+      const rows = parsePasted(f.text.value);
+      if (!rows.length) return toast('Paste some rows or choose a file', true);
+      r = await api('POST', '/scout', { rows, list_name: f.list_name.value });
+    }
+    toast(`${r.added} people queued${r.skipped ? `; ${r.skipped} skipped (no first name, or no company website or name)` : ''}`); route();
+  }));
+  $('#sc-clear')?.addEventListener('click', () => run(async () => { await api('DELETE', '/scout/finished'); route(); }));
+  if (c.queued) { clearTimeout(renderScout.t); renderScout.t = setTimeout(() => { if (location.hash.startsWith('#/scout')) route(); }, 10000); }
+}
+
 async function renderTemplates() {
   const tpls = await templates(true);
   view.innerHTML = `<div class="head"><h1>Email templates</h1><div class="spacer"></div><a class="btn primary" href="#/templates/new">New template</a></div>
@@ -1678,6 +1778,8 @@ function paceCard(p) {
       <label>Longest gap (seconds)<input name="max_delay_sec" type="number" min="10" max="7200" value="${p.max_delay_sec}"></label>
     </div>
     <label class="check"><input type="checkbox" name="warmup_enabled" ${p.warmup_enabled ? 'checked' : ''}> Warm up: start low and add a few more each day</label>
+    <div class="row"><label>Gap between emails, whole server (seconds)<input name="send_gap_sec" type="number" min="${p.min_gap_sec || 20}" max="3600" value="${p.send_gap_sec || 20}"></label></div>
+    <p class="small muted">One subdomain sends at a time, in turn, then waits this long before the next one, so the server never sends more than your provider allows (Hostinger: 5 a minute). ${p.min_gap_sec || 20} seconds is the lowest. Checking an address with its mail server takes a turn too.</p>
     <div class="row"><label>When a subdomain is paused for bounces or a “slow down” answer, send again after<select name="resume_after_minutes">${(p.resume_choices || [5]).map((m) => `<option value="${m}" ${m === p.resume_after_minutes ? 'selected' : ''}>${RESUME_TEXT[m] || `${m} minutes`}</option>`).join('')}</select></label></div>
     <p class="small muted">Short pauses keep emails moving. Longer ones protect a subdomain better when Outlook or Gmail starts refusing it. A subdomain you pause yourself stays paused until you press Resume.</p>
     ${p.warnings.length ? `<ul class="small err">${p.warnings.map((w) => `<li>${esc(w)}</li>`).join('')}</ul>` : ''}
@@ -1898,7 +2000,7 @@ async function renderSetup() {
     pf.addEventListener('submit', (e) => run(async () => {
       e.preventDefault();
       const f = pf.elements;
-      const body = { preset: f.preset.value, resume_after_minutes: Number(f.resume_after_minutes.value) };
+      const body = { preset: f.preset.value, resume_after_minutes: Number(f.resume_after_minutes.value), send_gap_sec: Number(f.send_gap_sec.value) };
       if (body.preset === 'custom') Object.assign(body, { daily_limit: f.daily_limit.value, min_delay_sec: f.min_delay_sec.value, max_delay_sec: f.max_delay_sec.value, warmup_enabled: f.warmup_enabled.checked });
       if (body.preset === 'custom' && !f.warmup_enabled.checked && !confirm('Turn off warm-up? New subdomains that send at full speed from day one often land in spam.')) return;
       await api('POST', '/setup/pace', body);
@@ -1981,9 +2083,10 @@ async function renderHealthCard(newKey = '', rep = null) {
   const list = rep?.problems || [];
   const wd = rep?.server?.watchdog;
   box.innerHTML = `<div class="card"><h2>Technician</h2>
-    <p class="small muted">It runs on your server every 5 minutes. It checks the app, disk, memory, backups, the send queue, paused senders, bounces, DNS records and the reply inbox. It fixes what is safe to fix and emails your admins about the rest. It never changes your sending speed, warm-up or settings.</p>
+    <p class="small muted">It runs on your server every 5 minutes. It checks the server's rules first (port 25 out from the server and from the CRM, port 25 in, the firewall, the gap between emails), then the app, disk, memory, backups, the send queue, paused senders, bounces, DNS records and the reply inbox. It fixes what is safe to fix and emails your admins about the rest. It never changes your sending speed, warm-up or settings.</p>
     <p class="small">Last check: <b>${when(t.last_round)}</b>. Server watchdog: ${wd ? `last ran ${when(wd.at)}` : '<span class="err">not seen yet. It is installed with the next update.</span>'}</p>
-    ${list.length ? `<ul class="small">${list.map((p) => `<li class="${p.level === 'urgent' ? 'err' : ''}">${esc(p.text)}</li>`).join('')}</ul>` : rep ? '<p class="small"><span class="badge b-replied">all well</span></p>' : ''}
+    ${rep?.server_rules?.length ? `<h3 class="small">Server rules (checked first)</h3><ul class="small">${rep.server_rules.map((r) => `<li class="${r.ok ? '' : 'err'}">${r.ok ? '<span class="badge b-replied">ok</span>' : '<span class="badge b-bounced">broken</span>'} ${esc(r.text)}</li>`).join('')}</ul>` : ''}
+    ${list.filter((p) => !p.text.startsWith('Server rule: ')).length ? `<h3 class="small">Other problems</h3><ul class="small">${list.filter((p) => !p.text.startsWith('Server rule: ')).map((p) => `<li class="${p.level === 'urgent' ? 'err' : ''}">${esc(p.text)}</li>`).join('')}</ul>` : rep && !list.length ? '<p class="small"><span class="badge b-replied">all well</span></p>' : ''}
     ${t.actions.length ? `<details class="sd"><summary class="small muted">What it did (${t.actions.length})</summary><ul class="small">${t.actions.map((a) => `<li>${esc(when(a.at))}: ${a.fixed ? '<span class="badge b-replied">fixed</span> ' : ''}${esc(a.text)}</li>`).join('')}</ul></details>` : ''}
     <div class="toolbar"><button class="btn" id="tech-now">Check now</button></div>
     <h3 class="small">Fix DNS records by itself</h3>
@@ -2034,6 +2137,15 @@ async function renderSettings() {
       <form class="form" id="pwf"><div class="row"><label>Current password<input type="password" name="current" autocomplete="current-password" required></label>
         <label>New password<input type="password" name="password" autocomplete="new-password" minlength="8" required></label></div>
         <div><button class="btn">Change password</button></div></form></div>` : ''}
+    <div class="card"><h2>Email checks before sending</h2>
+      <p class="small muted">${APP} asks each recipient's mail server whether the address exists before emailing it, without sending anything. Fewer bounces keep your sending subdomains out of spam.</p>
+      <form class="form" id="vf"><label>Who gets emailed<select name="verify_before_send">${Object.entries({
+        verified: 'Only addresses their mail server confirmed (fewest bounces)',
+        not_invalid: "Everyone except addresses that don't exist",
+        off: "Everyone: don't check",
+      }).map(([k, v]) => `<option value="${k}" ${(s.verify_before_send || 'verified') === k ? 'selected' : ''}>${esc(v)}</option>`).join('')}</select></label>
+      <p class="small muted">Some companies (often on Microsoft 365) accept every address, so theirs can't be confirmed. With the first choice those emails wait until you press <b>Send them anyway</b> on Contacts.</p>
+      <div><button class="btn">Save</button></div></form></div>
     <div class="card" id="hours"><div class="card-head"><h2>Sending hours</h2><span class="muted small">Your team's working hours</span></div>
       <p class="small muted">Outreach goes out only inside these hours and days, in your office's time zone. ${APP} picks the time zone from your office location, so replies come in while your team is at work.</p>
       <form class="form" id="shf">
@@ -2152,6 +2264,11 @@ async function renderTmsLink() {
 /** Settings → Sending hours: a live summary while editing, your office's time zone, and where your companies are. */
 const OFFICE_FROM = { manual: 'set by hand', office: 'found from your office location', address: 'found from the postal address in your emails', mailbox: 'from the browser used for Email setup', default: 'no office location yet' };
 function wireShift() {
+  $('#vf')?.addEventListener('submit', (e) => run(async () => {
+    e.preventDefault();
+    await api('PUT', '/settings', { verify_before_send: e.target.verify_before_send.value });
+    toast('Saved');
+  }));
   const f = $('#shf');
   let office = { office_tz: BROWSER_TZ };
   const cur = () => {

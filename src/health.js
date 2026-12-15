@@ -11,6 +11,8 @@ import { currentShift, isMainAccount } from './mail/queue.js';
 import { waitingKeys } from './domains/renew.js';
 import { updateStatus } from './updates.js';
 import { inFlight } from './mail/sender.js';
+import { sendGapSec, MIN_GAP_SEC } from './mail/direct.js';
+import { verifySummary } from './verify.js';
 import dns from 'node:dns/promises';
 
 // ---- can the app look up mail servers? (recipients' MX records). Probed by the technician and /api/health.
@@ -30,7 +32,7 @@ export async function dnsProbe(domains = ['gmail.com', 'outlook.com', 'yahoo.com
 const beats = new Map();
 const started = Date.now();
 export function beat(label) { beats.set(label, Date.now()); }
-const EXPECTED = { technician: 5 * 60e3, queue: 2e3, inbox: 120e3, sweep: 15 * 60e3, forward: 10 * 60e3, keys: 120e3, tms: 60e3 };
+const EXPECTED = { technician: 5 * 60e3, queue: 2e3, inbox: 120e3, sweep: 15 * 60e3, forward: 10 * 60e3, keys: 120e3, tms: 60e3, verify: 10e3 };
 
 // ---- the health key: made by an admin in Settings, shown once, stored as a hash
 const hash = (k) => crypto.createHash('sha256').update(`kokal-health:${k}`).digest('hex');
@@ -137,19 +139,64 @@ export function companyReport() {
       main_mailbox_needs_password: !!(mainBox && mainBox.transport !== 'direct' && !mainBox.smtp_pass),
     },
     dkim_waiting: waitingKeys().map((k) => k.domain),
+    port25: {
+      gap_sec: sendGapSec(s.send_gap_sec),
+      // Receiving mail servers that didn't answer in the last hour, against emails that went out: many
+      // timeouts mean the server's provider is dropping outgoing mail connections (too fast), not the receivers.
+      timeouts_last_hour: n(`SELECT COUNT(*) n FROM events WHERE type IN ('send_failed', 'send_retry') AND detail LIKE 'Could not reach the mail server%'
+        AND created_at >= datetime('now', '-1 hour')`),
+      sent_last_hour: n("SELECT COUNT(*) n FROM messages WHERE sent_at >= datetime('now', '-1 hour')"),
+    },
+    verify: verifySummary(),
     tms: { waiting: n('SELECT COUNT(*) n FROM tms_outbox WHERE sent_at IS NULL'), failing: n("SELECT COUNT(*) n FROM tms_outbox WHERE sent_at IS NULL AND tries >= 3") },
   };
 }
 
 /** Plain problems found in a report, worst first: { level: 'urgent' | 'warn', text }. */
+/**
+ * The server's own rules for email, checked before anything else: when one is broken, most other alarms
+ * (nothing sent, timeouts, a slow queue) are only its consequences. Returns [{ rule, ok, text }].
+ */
+export function serverRules(server, co) {
+  const wd = server.watchdog?.checks || {};
+  const rules = [];
+  const rule = (name, ok, text) => rules.push({ rule: name, ok, text });
+  if (wd.port25_out) rule('port25_out', wd.port25_out !== 'blocked', wd.port25_out === 'blocked'
+    ? "The server can't reach other mail servers on port 25: emails can't go out. Ask your VPS provider to open outgoing port 25."
+    : 'The server reaches other mail servers on port 25.');
+  if (wd.port25_out_app && wd.port25_out_app !== 'unknown') rule('port25_out_app', wd.port25_out_app !== 'blocked' || wd.port25_out === 'blocked', wd.port25_out_app === 'blocked' && wd.port25_out !== 'blocked'
+    ? (wd.firewall === 'active'
+      ? "The server reaches port 25 but the CRM inside Docker can't. First run: sudo systemctl restart docker. If that doesn't help: sudo ufw default allow routed && sudo ufw reload"
+      : "The server reaches port 25 but the CRM inside Docker can't. On the server run: sudo systemctl restart docker")
+    : 'The CRM reaches other mail servers on port 25.');
+  if (wd.port25_in) rule('port25_in', wd.port25_in !== 'closed', wd.port25_in === 'closed' ? "Port 25 isn't listening: replies and bounces can't come in." : 'Port 25 is open for replies and bounces.');
+  if (wd.firewall) rule('firewall', wd.firewall !== 'inactive', wd.firewall === 'inactive'
+    ? 'The firewall (ufw) is off. On the server run: sudo ufw allow 22/tcp && sudo ufw allow 80/tcp && sudo ufw allow 443/tcp && sudo ufw allow 25/tcp && sudo ufw --force enable'
+    : `The firewall is on${wd.fw_routed ? ` (Docker traffic: ${wd.fw_routed})` : ''}.`);
+  if (co?.port25) {
+    const p = co.port25;
+    rule('send_gap', p.gap_sec >= MIN_GAP_SEC, `One email (or address check) every ${p.gap_sec} seconds for the whole server: at most ${Math.floor(60 / p.gap_sec * 10) / 10} a minute, under the provider's limit (Hostinger: 5).`);
+    const dropping = p.timeouts_last_hour >= 5 && p.timeouts_last_hour > p.sent_last_hour;
+    rule('provider_dropping', !dropping, dropping
+      ? `${p.timeouts_last_hour} receiving mail servers didn't answer in the last hour, more than the ${p.sent_last_hour} emails that went out: the server's provider is probably dropping outgoing mail connections. Raise the gap between emails in Email setup → Sending pace (try ${Math.min(120, p.gap_sec * 2)} seconds).`
+      : 'Receiving mail servers are answering.');
+  }
+  return rules;
+}
+
 export function problems(server, co) {
   const out = [];
   const add = (level, text) => out.push({ level, text });
+  // Server rules first: a broken one is the cause, so the symptoms it explains aren't repeated below.
+  const broken = serverRules(server, co).filter((r) => !r.ok);
+  for (const r of broken) add('urgent', `Server rule: ${r.text}`);
+  const sendingBlocked = broken.some((r) => ['port25_out', 'port25_out_app', 'provider_dropping'].includes(r.rule));
   if (server.disk && server.disk.free_gb < 2) add('urgent', `Only ${server.disk.free_gb} GB of disk left.`);
   else if (server.disk && server.disk.free_gb < 5) add('warn', `${server.disk.free_gb} GB of disk left.`);
   if (server.memory.free_mb < 100) add('warn', `Only ${server.memory.free_mb} MB of memory free.`);
   for (const [k, sec] of Object.entries(server.workers_seconds_since_last_round || {})) {
-    if (sec != null && sec * 1000 > EXPECTED[k] * 5 + 60e3) add('urgent', `The ${k} worker hasn't finished a round in ${Math.round(sec / 60)} minutes.`);
+    if (sendingBlocked && k === 'queue') continue;   // a slow queue is what a port 25 block looks like
+    if (sec != null && EXPECTED[k] && sec * 1000 > EXPECTED[k] * 5 + 60e3) add('urgent', `The ${k} worker hasn't finished a round in ${Math.round(sec / 60)} minutes.`);
   }
   if (server.dns && !server.dns.ok) add('urgent', `The server can't look up mail servers (${server.dns.failed.join(', ')}): emails can't go out. Check the server's DNS.`);
   else if (server.dns && server.dns.ms > 3000) add('warn', `Looking up mail servers is slow (${Math.round(server.dns.ms / 1000)} s).`);
@@ -157,20 +204,13 @@ export function problems(server, co) {
   else if (server.backup.age_hours > 36) add('urgent', `The last backup is ${server.backup.age_hours} hours old.`);
   const wd = server.watchdog;
   if (wd && wd.age_min > 20) add('warn', `The server's watchdog last ran ${wd.age_min} minutes ago.`);
-  if (wd?.checks?.firewall === 'inactive') add('warn', 'The firewall (ufw) is off. On the server run: sudo ufw allow 22/tcp && sudo ufw allow 80/tcp && sudo ufw allow 443/tcp && sudo ufw allow 25/tcp && sudo ufw --force enable');
-  if (wd?.checks?.port25_out === 'blocked') add('urgent', 'The server can\'t reach other mail servers on port 25: emails can\'t go out. Ask your VPS provider to open outgoing port 25.');
-  else if (wd?.checks?.port25_out_app === 'blocked') {
-    add('urgent', wd.checks.firewall === 'active'
-      ? 'The server reaches port 25 but the CRM inside Docker can\'t: the firewall (ufw) is dropping Docker\'s outgoing traffic. On the server run: sudo ufw default allow routed && sudo ufw reload'
-      : 'The server reaches port 25 but the CRM inside Docker can\'t. On the server run: sudo systemctl restart docker');
-  }
   if (wd?.checks?.https === 'down') add('urgent', 'The CRM doesn\'t answer over HTTPS, even after a restart.');
   if (server.update?.state === 'failed') add('warn', `The last update failed: ${server.update.message}`);
   if (co) {
     const q = co.queue;
     for (const x of co.sending_now || []) if (x.seconds > 300) add('urgent', `An email from ${x.from} to ${x.to_domain} has been sending for ${Math.round(x.seconds / 60)} minutes.`);
     const able = co.senders.filter((x) => !x.paused && !x.dkim_waiting && x.sent_today < x.allowance && x.in_sending_window);
-    if (co.in_sending_hours && q.due_now > 0 && able.length && (q.last_sent_min_ago == null || q.last_sent_min_ago > 30)) {
+    if (!sendingBlocked && co.in_sending_hours && q.due_now > 0 && able.length && (q.last_sent_min_ago == null || q.last_sent_min_ago > 30)) {
       add('urgent', `${q.due_now} emails are due and senders have room, but nothing was sent for ${q.last_sent_min_ago ?? 'ever'} minutes.`);
     }
     for (const x of co.senders) {
@@ -195,5 +235,5 @@ export function healthReport({ mark = false } = {}) {
   const company = companyReport();
   if (mark) setSettings({ health_last_read_at: new Date().toISOString() });
   const list = problems(server, company);
-  return { ok: !list.some((p) => p.level === 'urgent'), problems: list, server, company };
+  return { ok: !list.some((p) => p.level === 'urgent'), problems: list, server_rules: serverRules(server, company), server, company };
 }

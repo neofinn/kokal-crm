@@ -298,3 +298,36 @@ test('a receiving server that doesn\'t answer: the email is tried again for abou
     if (saved === undefined) delete process.env.KOKAL_MX_OVERRIDE; else process.env.KOKAL_MX_OVERRIDE = saved;
   }
 });
+
+test('port 25: one subdomain sends at a time, in turn, one email per gap for the whole server (20 s at least)', async () => {
+  const { TURNS, resetTurns, sendGapSec } = await import('../src/mail/direct.js');
+  assert.equal(sendGapSec(5), 20, 'never under 20 seconds');
+  assert.equal(sendGapSec(45), 45);
+  for (const x of db.all('SELECT id FROM mail_accounts')) db.run('UPDATE mail_accounts SET active = 0 WHERE id = ?', x.id);
+  const a = addAccount('t1@go5.kokal.test', { transport: 'direct', smtp_host: 'kokal' });
+  const b = addAccount('t2@go6.kokal.test', { transport: 'direct', smtp_host: 'kokal' });
+  const tpl = Number(db.run("INSERT INTO templates (name, subject, body) VALUES ('t5','s','b')").lastInsertRowid);
+  queue.enqueue({ contactIds: [contact('r1@turns.test'), contact('r2@turns.test')], templateId: tpl, accountId: a });
+  queue.enqueue({ contactIds: [contact('r3@turns.test')], templateId: tpl, accountId: b });
+  const savedEnv = { gap: process.env.KOKAL_TEST_NO_GAP, mx: process.env.KOKAL_MX_OVERRIDE };
+  delete process.env.KOKAL_TEST_NO_GAP;
+  process.env.KOKAL_MX_OVERRIDE = `127.0.0.1:${smtp.server.address().port}`;
+  const sentTo = () => db.all("SELECT to_email, account_id FROM messages WHERE to_email LIKE '%@turns.test' AND status = 'sent' ORDER BY sent_at, id");
+  try {
+    resetTurns(); queue.resetPacing();
+    await queue.processQueue();
+    assert.equal(sentTo().length, 1, 'one email, then the gap');
+    await queue.processQueue();
+    assert.equal(sentTo().length, 1, 'nothing more inside the gap');
+    assert.ok(TURNS.nextAt - Date.now() > 15_000, 'the next turn is about 20 seconds away');
+    TURNS.nextAt = 0;   // the gap has passed
+    await queue.processQueue();
+    const s = sentTo();
+    assert.equal(s.length, 2);
+    assert.notEqual(s[0].account_id, s[1].account_id, 'the other subdomain went next');
+  } finally {
+    if (savedEnv.gap !== undefined) process.env.KOKAL_TEST_NO_GAP = savedEnv.gap;
+    if (savedEnv.mx === undefined) delete process.env.KOKAL_MX_OVERRIDE; else process.env.KOKAL_MX_OVERRIDE = savedEnv.mx;
+    resetTurns();
+  }
+});
