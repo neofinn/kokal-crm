@@ -4,6 +4,9 @@
 # /var/lib/kokal-update/watchdog.json (Settings → Health checks shows it).
 # What it does by itself:
 #   - starts the app or Caddy when they aren't running, and restarts the app when it stops answering;
+#   - looks after Caddy and every site it serves (the CRM and other Kokal apps): HTTPS answers, the app behind
+#     each site answers Caddy, certificates renew, settings load. Reloads Caddy when it alone is stuck (once an hour);
+#     never edits another app's site file;
 #   - frees disk when under 2 GB: old Docker images and build cache, old system logs (never data or volumes);
 #   - takes a backup when the last one is more than 36 hours old;
 #   - restarts Docker (at most once an hour) when the server reaches port 25 but the CRM's container can't.
@@ -35,12 +38,84 @@ done
 running kokal || APP=down
 if ! answers; then
   sleep 20
+  if ! answers && running caddy && running kokal && docker compose exec -T caddy wget -q -T 5 -O /dev/null http://kokal:3000/api/brand >/dev/null 2>&1; then
+    # The app answers Caddy, so Caddy is the one stuck: reload it rather than restart the app.
+    docker compose exec -T caddy caddy reload --config /etc/caddy/Caddyfile --adapter caddyfile >/dev/null 2>&1 || docker compose restart caddy >/dev/null 2>&1
+    sleep 5
+    answers && did "The CRM answered Caddy but not over HTTPS: reloaded Caddy, and it answers again."
+  fi
   if ! answers; then
     docker compose restart kokal >/dev/null 2>&1 && did "Restarted the app: it didn't answer over HTTPS."
     sleep 30
     answers || { HTTPS=down; did "The app still doesn't answer over HTTPS after a restart. Look at: cd $DIR && docker compose logs --tail 100 kokal caddy"; }
   fi
 fi
+
+# ---- Caddy and every site it serves (the CRM, and other Kokal apps such as Kokal TMS in /etc/kokal/caddy-sites).
+# Caddy is the front door: each site must answer over HTTPS, reach its app, and keep a valid certificate.
+# The watchdog never edits another app's site file and never restarts Caddy while its settings don't load
+# (a running Caddy keeps its last good settings; a restart would take every site down).
+SITES_DIR="${KOKAL_CADDY_SITES:-/etc/kokal/caddy-sites}"
+CADDY_CONF=unknown; CADDY_ERR=""; SITES_JSON=""
+hourly() { local f="$ST/said-${1//[^a-zA-Z0-9.-]/_}"; [ -n "$(find "$f" -mmin -60 2>/dev/null)" ] && return 1; touch "$f"; }   # say it once an hour
+fixed_caddy() { [ -z "$(find "$ST/caddy-fixed" -mmin -60 2>/dev/null)" ]; }   # one Caddy fix an hour
+reach() {   # can Caddy reach this app? (an HTTP error still means it answered)
+  local out; out="$(docker compose exec -T caddy wget -q -T 5 -O /dev/null "http://$1/" 2>&1)" && return 0
+  printf '%s' "$out" | grep -qi 'server returned error'
+}
+site_ok() {   # the site answers over HTTPS on this server (5xx from Caddy means the app behind it doesn't)
+  local code; code="$(curl -ksS -m 10 -o /dev/null -w '%{http_code}' --resolve "$1:443:127.0.0.1" "https://$1/" 2>/dev/null)" || return 1
+  ! [[ "$code" =~ ^(000|502|503|504)$ ]]
+}
+cert_days() {
+  local end; end="$(timeout 10 openssl s_client -connect 127.0.0.1:443 -servername "$1" </dev/null 2>/dev/null | openssl x509 -noout -enddate 2>/dev/null | cut -d= -f2)"
+  [ -n "$end" ] && echo $(( ( $(date -d "$end" +%s) - $(date +%s) ) / 86400 ))
+}
+if running caddy; then
+  if docker compose exec -T caddy caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile >"$ST/caddy-validate.log" 2>&1; then CADDY_CONF=ok
+  else
+    CADDY_CONF=invalid
+    CADDY_ERR="$(grep -iv '^\s*$' "$ST/caddy-validate.log" | grep -i 'error\|invalid\|unrecognized' | tail -1 | cut -c1-200)"
+    hourly caddy-conf && did "Caddy's settings don't load: ${CADDY_ERR:-see docker compose exec caddy caddy validate --config /etc/caddy/Caddyfile}. Caddy keeps its last good settings; fix the site file in $SITES_DIR before restarting it."
+  fi
+  # Every site: the CRM first, then each site file's hosts with the app it proxies to.
+  LIST="$DOMAIN kokal:3000"
+  for f in "$SITES_DIR"/*.caddy; do
+    [ -f "$f" ] || continue
+    up="$(sed -n 's/^\s*reverse_proxy\s\+\([^ {]*\).*/\1/p' "$f" | head -1)"
+    for h in $(grep -E '^[^#[:space:]][^{]*\{' "$f" | sed 's/{.*//; s/,/ /g'); do
+      [[ "$h" == *'$'* || "$h" == *'('* ]] && continue
+      LIST="$LIST
+${h#https://} ${up:-none}"
+    done
+  done
+  while read -r host up; do
+    [ -n "$host" ] || continue
+    HS=ok; US=ok; DAYS=""
+    site_ok "$host" || HS=down
+    if [ "$up" != none ]; then reach "$up" || US=down; fi
+    if [ "$HS" = down ]; then
+      if [ "$US" = down ]; then
+        # The app behind the site doesn't answer. The CRM is ours to restart; another app is reported only.
+        [ "$host" = "$DOMAIN" ] || ! hourly "app-$host" || did "$host: Caddy can't reach its app ($up). That app's own server needs a look."
+      elif [ "$CADDY_CONF" = ok ] && fixed_caddy; then
+        touch "$ST/caddy-fixed"
+        docker compose exec -T caddy caddy reload --config /etc/caddy/Caddyfile --adapter caddyfile >/dev/null 2>&1 || docker compose restart caddy >/dev/null 2>&1
+        sleep 5
+        if site_ok "$host"; then HS=ok; did "$host didn't answer over HTTPS though its app did: reloaded Caddy, and it answers again."
+        else did "$host doesn't answer over HTTPS though its app does, even after reloading Caddy. Look at: cd $DIR && docker compose logs --tail 100 caddy"; fi
+      fi
+    fi
+    DAYS="$(cert_days "$host")"
+    if [ -n "$DAYS" ] && [ "$DAYS" -lt 7 ] && [ "$CADDY_CONF" = ok ] && [ -z "$(find "$ST/caddy-renew" -mmin -1440 2>/dev/null)" ]; then
+      touch "$ST/caddy-renew"
+      docker compose exec -T caddy caddy reload --config /etc/caddy/Caddyfile --adapter caddyfile --force >/dev/null 2>&1
+      did "The HTTPS certificate of $host runs out in $DAYS days: reloaded Caddy so it renews. Renewal needs ports 80 and 443 open and the name pointing at this server."
+    fi
+    SITES_JSON="$SITES_JSON{\"host\":\"$host\",\"https\":\"$HS\",\"app\":\"$US\",\"cert_days\":${DAYS:-null}},"
+  done <<< "$LIST"
+fi
+CADDY_ERR="${CADDY_ERR//\\/\\\\}"; CADDY_ERR="${CADDY_ERR//\"/\\\"}"
 
 # ---- port 25 in (replies) and out (sending)
 P25IN=ok; ss -ltn 2>/dev/null | grep -q ':25 ' || P25IN=closed
@@ -110,5 +185,5 @@ fi
 touch "$LOG"; tail -n 50 "$LOG" > "$LOG.tmp" && mv "$LOG.tmp" "$LOG"
 ACTIONS="$(tail -n 20 "$LOG" | while IFS='|' read -r at text; do
   text="${text//\\/\\\\}"; text="${text//\"/\\\"}"; printf '{"at":"%s","text":"%s"},' "$at" "$text"; done)"
-printf '{"at":"%s","checks":{"app":"%s","https":"%s","port25_in":"%s","port25_out":"%s","port25_out_app":"%s","firewall":"%s","fw_routed":"%s","disk_free_mb":%s,"backup_age_hours":%s},"actions":[%s]}\n' \
-  "$(now)" "$APP" "$HTTPS" "$P25IN" "$P25OUT" "$P25APP" "$FW" "$FWR" "${FREE_MB:-0}" "$AGE_H" "${ACTIONS%,}" > "$ST/watchdog.json.tmp" && mv "$ST/watchdog.json.tmp" "$ST/watchdog.json"
+printf '{"at":"%s","checks":{"app":"%s","https":"%s","port25_in":"%s","port25_out":"%s","port25_out_app":"%s","firewall":"%s","fw_routed":"%s","disk_free_mb":%s,"backup_age_hours":%s},"caddy":{"config":"%s","error":"%s","sites":[%s]},"actions":[%s]}\n' \
+  "$(now)" "$APP" "$HTTPS" "$P25IN" "$P25OUT" "$P25APP" "$FW" "$FWR" "${FREE_MB:-0}" "$AGE_H" "$CADDY_CONF" "$CADDY_ERR" "${SITES_JSON%,}" "${ACTIONS%,}" > "$ST/watchdog.json.tmp" && mv "$ST/watchdog.json.tmp" "$ST/watchdog.json"

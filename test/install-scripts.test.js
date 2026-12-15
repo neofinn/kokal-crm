@@ -190,3 +190,44 @@ if [ "$2" = up ]; then touch ${tmp}/up; fi; exit 0`);
   assert.doesNotMatch(log, /volume|down -v|ufw (disable|--force|enable)/, 'never removes data or changes the firewall');
   fs.rmSync(tmp, { recursive: true, force: true });
 });
+
+test('the watchdog looks after Caddy and every site it serves, and never edits another app\'s site', () => {
+  const os = require_('node:os'); const path = require_('node:path');
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'kokal-caddy-'));
+  const bin = path.join(tmp, 'bin'); const st = path.join(tmp, 'state'); const dep = path.join(tmp, 'app', 'deploy'); const sites = path.join(tmp, 'sites');
+  for (const d of [bin, st, dep, sites]) fs.mkdirSync(d, { recursive: true });
+  fs.writeFileSync(path.join(dep, '.env'), 'DOMAIN=crm.example.test\n');
+  const tms = 'tms.example.test {\n\treverse_proxy kokal-tms:3100\n}\n';
+  fs.writeFileSync(path.join(sites, 'tms.caddy'), tms);
+  const calls = path.join(tmp, 'calls');
+  const stub = (name, body) => fs.writeFileSync(path.join(bin, name), `#!/bin/bash\necho "${name} $*" >> ${calls}\n${body}\n`, { mode: 0o755 });
+  // Both containers run. The TMS app doesn't answer Caddy; the CRM's HTTPS is stuck until Caddy reloads.
+  stub('docker', `if [ "$2" = ps ]; then echo kokal; echo caddy; exit 0; fi
+if [ "$2" = exec ]; then
+  case "$*" in *"wget"*"kokal-tms"*) echo "wget: can't connect to remote host: Connection refused" >&2; exit 1;;
+    *"caddy reload"*) touch ${tmp}/reloaded; exit 0;; *wget*) exit 0;; *validate*) exit 0;; *) echo ok; exit 0;; esac
+fi; exit 0`);
+  stub('curl', `case "$*" in *crm.example.test*) [ -f ${tmp}/reloaded ] && { printf 200; exit 0; }; exit 7;; *tms.example.test*) printf 502; exit 0;; esac; exit 0`);
+  stub('ss', 'echo "LISTEN 0 4096 0.0.0.0:25 0.0.0.0:*"');
+  stub('timeout', 'exit 0'); stub('sleep', 'exit 0'); stub('systemctl', 'exit 0'); stub('journalctl', 'exit 0');
+  stub('df', 'echo "Filesystem 1M-blocks Used Available Use% Mounted"; echo "/dev/sda1 50000 9000 41000 18% /"');
+  stub('ufw', 'echo "Status: active"');
+  const runWd = () => execFileSync('bash', [new URL('../deploy/watchdog.sh', import.meta.url).pathname], {
+    env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, KOKAL_DIR: path.join(tmp, 'app'), KOKAL_UPDATE_DIR: st, KOKAL_CADDY_SITES: sites },
+  });
+  runWd();
+  const out = JSON.parse(fs.readFileSync(path.join(st, 'watchdog.json'), 'utf8'));
+  assert.equal(out.caddy.config, 'ok');
+  assert.deepEqual(out.caddy.sites.map((x) => [x.host, x.https, x.app]), [['crm.example.test', 'ok', 'ok'], ['tms.example.test', 'down', 'down']]);
+  const texts = out.actions.map((a) => a.text).join('\n');
+  assert.match(texts, /answered Caddy but not over HTTPS: reloaded Caddy/, 'Caddy alone was stuck: reloaded, the app left alone');
+  assert.match(texts, /tms\.example\.test: Caddy can't reach its app \(kokal-tms:3100\)/);
+  const log = fs.readFileSync(calls, 'utf8');
+  assert.doesNotMatch(log, /restart kokal/, 'the CRM answered Caddy, so it wasn\'t restarted');
+  assert.doesNotMatch(log, /kokal-tms (restart|up|stop)|docker (restart|stop|start) /, 'another app is only reported');
+  assert.equal(fs.readFileSync(path.join(sites, 'tms.caddy'), 'utf8'), tms, 'another app\'s site file is never edited');
+  runWd();
+  const again = JSON.parse(fs.readFileSync(path.join(st, 'watchdog.json'), 'utf8')).actions.map((a) => a.text).join('\n');
+  assert.equal(again.match(/Caddy can't reach its app/g).length, 1, 'said once an hour, not every 5 minutes');
+  fs.rmSync(tmp, { recursive: true, force: true });
+});

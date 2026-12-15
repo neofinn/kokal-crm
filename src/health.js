@@ -79,7 +79,7 @@ export function serverReport() {
     update: updateStatus(),
     // What the server's watchdog (deploy/watchdog.sh, every 5 minutes) saw and did.
     watchdog: watchdog ? { at: watchdog.at, age_min: watchdog.at ? Math.round((Date.now() - new Date(watchdog.at)) / 60e3) : null,
-      checks: watchdog.checks || {}, actions: Array.isArray(watchdog.actions) ? watchdog.actions.slice(-20) : [] } : null,
+      checks: watchdog.checks || {}, caddy: watchdog.caddy || null, actions: Array.isArray(watchdog.actions) ? watchdog.actions.slice(-20) : [] } : null,
   };
 }
 
@@ -184,6 +184,22 @@ export function serverRules(server, co) {
   return rules;
 }
 
+/** Caddy, the front door, and every site it serves (the CRM and other Kokal apps), as the watchdog saw them. */
+export function caddyProblems(server) {
+  const c = server.watchdog?.caddy;
+  const out = [];
+  if (!c) return out;
+  if (c.config === 'invalid') out.push({ level: 'urgent', text: `Caddy's settings don't load${c.error ? ` (${c.error})` : ''}. Caddy keeps running on its last good settings, but don't restart it until the site file in /etc/kokal/caddy-sites is fixed.` });
+  for (const x of c.sites || []) {
+    if (x.https === 'down') out.push({ level: 'urgent', text: x.app === 'down'
+      ? `${x.host} is down: Caddy can't reach the app behind it.`
+      : `${x.host} doesn't answer over HTTPS, though the app behind it does. Look at Caddy's log: docker compose logs --tail 100 caddy` });
+    if (x.cert_days != null && x.cert_days < 7) out.push({ level: 'urgent', text: `The HTTPS certificate of ${x.host} runs out in ${x.cert_days} days. Caddy renews it when ports 80 and 443 are open and the name points at this server.` });
+    else if (x.cert_days != null && x.cert_days < 14) out.push({ level: 'warn', text: `The HTTPS certificate of ${x.host} runs out in ${x.cert_days} days; Caddy should renew it soon.` });
+  }
+  return out;
+}
+
 export function problems(server, co) {
   const out = [];
   const add = (level, text) => out.push({ level, text });
@@ -202,6 +218,7 @@ export function problems(server, co) {
   else if (server.dns && server.dns.ms > 3000) add('warn', `Looking up mail servers is slow (${Math.round(server.dns.ms / 1000)} s).`);
   if (!server.backup) add('warn', 'No backup record found yet.');
   else if (server.backup.age_hours > 36) add('urgent', `The last backup is ${server.backup.age_hours} hours old.`);
+  for (const t of caddyProblems(server)) add(t.level, t.text);
   const wd = server.watchdog;
   if (wd && wd.age_min > 20) add('warn', `The server's watchdog last ran ${wd.age_min} minutes ago.`);
   if (wd?.checks?.https === 'down') add('urgent', 'The CRM doesn\'t answer over HTTPS, even after a restart.');

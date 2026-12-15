@@ -84,3 +84,20 @@ test('server rules are checked first; a broken one stands in for the symptoms it
   co.port25 = { gap_sec: 20, timeouts_last_hour: 12, sent_last_hour: 3 };
   assert.match(health.problems(server, co)[0].text, /provider is probably dropping.*try 40 seconds/);
 });
+
+test('Caddy and every site it serves: settings, HTTPS, the app behind each site, certificates', () => {
+  const server = { memory: { free_mb: 500 }, disk: { free_gb: 40 }, backup: { age_hours: 2 }, workers_seconds_since_last_round: {},
+    watchdog: { age_min: 1, checks: {}, caddy: { config: 'invalid', error: 'unrecognized directive: revers_proxy', sites: [
+      { host: 'crm.x.test', https: 'ok', app: 'ok', cert_days: 60 },
+      { host: 'tms.x.test', https: 'down', app: 'down', cert_days: 50 },
+      { host: 'track.x.test', https: 'down', app: 'ok', cert_days: 10 },
+      { host: 'old.x.test', https: 'ok', app: 'ok', cert_days: 3 },
+    ] } } };
+  const t = health.problems(server, null).map((x) => `${x.level}: ${x.text}`).join('\n');
+  assert.match(t, /urgent: Caddy's settings don't load \(unrecognized directive: revers_proxy\)\. .*don't restart it/);
+  assert.match(t, /urgent: tms\.x\.test is down: Caddy can't reach the app behind it/);
+  assert.match(t, /urgent: track\.x\.test doesn't answer over HTTPS, though the app behind it does/);
+  assert.match(t, /warn: The HTTPS certificate of track\.x\.test runs out in 10 days/);
+  assert.match(t, /urgent: The HTTPS certificate of old\.x\.test runs out in 3 days/);
+  assert.doesNotMatch(t, /crm\.x\.test/, 'a healthy site raises nothing');
+});

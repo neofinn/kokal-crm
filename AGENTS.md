@@ -76,7 +76,9 @@ npm run package              # the zip given to companies, in dist/ (packs the l
   `src/health.js`: port 25 out from the server and the container, port 25 in, the firewall, the send gap, timeouts), checks DNS every 30 minutes and adds
   missing records at Hostinger when an admin gave it a token (never edits or deletes one), and emails admins new urgent
   problems. `deploy/watchdog.sh` (systemd `kokal-watchdog.timer`, every 5 minutes) is its server side: starts or
-  restarts the app, restarts Docker (at most hourly) when the server reaches port 25 but the container can't, frees disk
+  restarts the app, looks after Caddy and every site it serves (CRM and other Kokal apps in `/etc/kokal/caddy-sites`:
+  HTTPS, the app behind each site, certificates, settings; reloads Caddy when only Caddy is stuck, never edits another
+  app's site file or restarts Caddy on settings that don't load), restarts Docker (at most hourly) when the server reaches port 25 but the container can't, frees disk
   (old images and logs only), takes missed backups, and reports the firewall and port 25.
   Neither changes sending speed, warm-up, pauses or settings.
 * Port 25 sending takes turns: one email (or one address check) at a time for the whole server, then a gap

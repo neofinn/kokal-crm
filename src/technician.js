@@ -3,7 +3,10 @@
 // What it may do by itself:
 //   - check every sending subdomain's DNS records (every 30 minutes);
 //   - add missing DNS records at Hostinger, when an admin gave it a Hostinger API token (never edits or deletes one);
-//   - read what the server's watchdog (deploy/watchdog.sh) did: restarts, disk clean-ups, backups.
+//   - read what the server's watchdog (deploy/watchdog.sh) did: restarts, disk clean-ups, backups;
+//   - keep Caddy and every site it serves healthy (the CRM and other Kokal apps such as Kokal TMS): the watchdog
+//     checks HTTPS, the app behind each site, certificates and Caddy's settings, reloads Caddy when only Caddy is
+//     stuck, and the technician emails admins when a site is down or a certificate is close to running out.
 // It never changes sending speed, warm-up, pauses or any setting.
 import { all, get, getSettings, setSettings, currentWorkspace } from './db.js';
 import { checkDomain, recordsFor } from './domains/domains.js';
