@@ -3,7 +3,7 @@ import { refreshDns } from '../dns/live.js';
 import express from 'express';
 import multer from 'multer';
 import { ImapFlow } from 'imapflow';
-import { all, get, run, tx, getSettings, setSettings, logEvent, wsKey } from '../db.js';
+import { all, get, run, tx, getSettings, setSettings, logEvent, wsKey, liveVersion } from '../db.js';
 import { brandName } from '../brand.js';
 import { encrypt, decrypt, token } from '../crypto.js';
 import { parseSpreadsheet } from '../import/parse.js';
@@ -666,6 +666,9 @@ api.get('/send/estimate', (req, res) => {
   const ids = !req.query.account_id || req.query.account_id === 'rotate' ? outreachAccounts().map((x) => x.id) : [int(req.query.account_id) || outreachAccounts()[0]?.id].filter(Boolean);
   res.json({ estimate: estimate(int(req.query.count, 0), ids), accounts: ids.length });
 });
+
+// Open pages ask every few seconds; they refresh in place only when this changes.
+api.get('/live', (req, res) => { res.set('Cache-Control', 'no-store'); res.json({ v: liveVersion() }); });
 
 api.get('/campaigns', (req, res) => {
   // The first emails' numbers per campaign (follow-ups have their own columns: fu1..fu5 sent), and per person:

@@ -353,7 +353,25 @@ export const wsKey = () => als.getStore()?.ws?.id ?? 0;
 
 export const all = (sql, ...p) => cur().prepare(sql).all(...p);
 export const get = (sql, ...p) => cur().prepare(sql).get(...p);
-export const run = (sql, ...p) => cur().prepare(sql).run(...p);
+export const run = (sql, ...p) => {
+  const r = cur().prepare(sql).run(...p);
+  if (r.changes) noteChange(sql);
+  return r;
+};
+
+// Live pages: a counter per database that moves when something people see changes (a contact, an email, a reply…),
+// so open pages refresh themselves only when there is something new. Settings, caches and checks don't count.
+const LIVE_TABLES = new Set(['companies', 'contacts', 'lists', 'list_contacts', 'templates', 'campaigns', 'messages', 'inbound',
+  'suppressions', 'assignments', 'manual_replies', 'followup_steps', 'scout_jobs', 'team_members']);
+const WRITE = /^\s*(?:INSERT|UPDATE|DELETE|REPLACE)\s+(?:OR\s+\w+\s+)?(?:INTO\s+|FROM\s+)?["`]?(\w+)/i;
+const changes = new Map();
+const BOOT = Date.now().toString(36);
+function noteChange(sql) {
+  const t = WRITE.exec(sql)?.[1]?.toLowerCase();
+  if (t && LIVE_TABLES.has(t)) { const d = cur(); changes.set(d, (changes.get(d) || 0) + 1); }
+}
+/** Changes when anything a page shows has changed (and after a restart). */
+export const liveVersion = () => `${BOOT}.${changes.get(cur()) || 0}`;
 
 const depth = new Map();
 /** Run fn inside a transaction (nesting-safe; fn must be synchronous). */

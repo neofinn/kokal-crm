@@ -418,7 +418,8 @@ function parseHash() {
   const [p, qs] = h.split('?');
   return { path: p, query: Object.fromEntries(new URLSearchParams(qs || '')) };
 }
-async function route() {
+async function route(opts = {}) {
+  const soft = opts?.soft === true;
   const { path, query } = parseHash();
   if (ME.install_required) return installScreen();
   if (AUTH_PATHS.includes(path) || !$('#login').classList.contains('hidden')) {
@@ -431,11 +432,15 @@ async function route() {
     if (m) {
       $$('[data-nav]').forEach((a) => a.classList.toggle('active', a.dataset.nav === nav));
       document.title = `${NAV_TITLES[nav] || '' + APP + ''} · ${APP}`;
+      if (soft) return liveRender(() => fn(...m.slice(1), query));
       $('#shell').classList.remove('nav-open');
       if (!$('#modal').classList.contains('hidden')) closeModal();
       window.scrollTo(0, 0);
+      LIVE.dirty = false;
+      const lv = GET('/live').then((r) => r.v, () => null);   // taken before the page's data, so nothing is missed
       view.innerHTML = '<div class="empty">Loading…</div>';
       try { await fn(...m.slice(1), query); } catch (e) { view.innerHTML = `<div class="card err">${esc(e.message)}</div>`; }
+      LIVE.v = (await lv) ?? LIVE.v;
       refreshNeeds();
       return;
     }
@@ -451,6 +456,49 @@ async function refreshNeeds() {
   } catch { /* not signed in yet */ }
 }
 setInterval(refreshNeeds, 60000);
+
+// ---------------------------------------------------------------- live pages
+// Pages update in place when their data changes: no reload, no "Loading…", the scroll stays where it is.
+// The server's /live number moves whenever a contact, email, reply or campaign changes; the open page is then
+// drawn again quietly. Never while you type, pick rows, select text or have a window open.
+const LIVE_PAGES = new Set(['dashboard', 'contacts', 'companies', 'lists', 'scout', 'campaigns', 'inbox', 'team']);
+const LIVE = { v: null, dirty: false, soft: false, pane: null, busy: false };
+const livePage = () => { const { path } = parseHash(); const r = routes.find(([re]) => re.test(path)); return r && LIVE_PAGES.has(r[1]) ? r[1] : null; };
+function userBusy() {
+  if (!$('#modal').classList.contains('hidden') || LIVE.dirty) return true;
+  const a = document.activeElement;
+  if (a && view.contains(a) && a.matches('input, textarea, select, [contenteditable]')) return true;
+  const sel = getSelection();
+  if (sel && !sel.isCollapsed && view.contains(sel.anchorNode)) return true;
+  return $$('input[type=checkbox]:checked', view).some((x) => !x.closest('form'));   // rows picked for an action
+}
+// Typing in a form on the page holds live updates until you save it or leave the page.
+view.addEventListener('input', (e) => { if (e.target.closest('form') || e.target.matches('textarea')) LIVE.dirty = true; });
+view.addEventListener('change', (e) => { if (e.target.closest('form')) LIVE.dirty = true; });
+view.addEventListener('submit', () => { LIVE.dirty = false; });
+async function liveRender(draw) {
+  const scrolls = $$('.table-wrap, .inbox-list', view).map((el) => [el.scrollLeft, el.scrollTop]);
+  const y = window.scrollY;
+  LIVE.pane = $('#pane');
+  view.style.minHeight = `${view.offsetHeight}px`;   // no jump while the new copy is drawn
+  LIVE.soft = true;
+  try { await draw(); } catch { /* keep what is on screen */ } finally { LIVE.soft = false; LIVE.pane = null; }
+  $$('.table-wrap, .inbox-list', view).forEach((el, i) => { if (scrolls[i]) [el.scrollLeft, el.scrollTop] = scrolls[i]; });
+  window.scrollTo(0, y);
+  view.style.minHeight = '';
+  refreshNeeds();
+}
+async function liveTick() {
+  if (document.hidden || LIVE.busy || !$('#login').classList.contains('hidden') || ME.install_required) return;
+  LIVE.busy = true;
+  try {
+    const { v } = await GET('/live');
+    if (LIVE.v === null) LIVE.v = v;
+    if (v !== LIVE.v && livePage() && !userBusy()) { LIVE.v = v; await route({ soft: true }); }
+  } catch { /* offline for a moment, or signed out */ } finally { LIVE.busy = false; }
+}
+setInterval(liveTick, 5000);
+document.addEventListener('visibilitychange', () => { if (!document.hidden) liveTick(); });
 const go = (h) => { location.hash = h; };
 const setQuery = (q) => {
   const { path } = parseHash();
@@ -1414,7 +1462,6 @@ async function renderScout() {
     toast(`${r.added} people queued${r.skipped ? `; ${r.skipped} skipped (no first name, or no company website or name)` : ''}`); route();
   }));
   $('#sc-clear')?.addEventListener('click', () => run(async () => { await api('DELETE', '/scout/finished'); route(); }));
-  if (c.queued) { clearTimeout(renderScout.t); renderScout.t = setTimeout(() => { if (location.hash.startsWith('#/scout')) route(); }, 10000); }
 }
 
 async function renderTemplates() {
@@ -1542,7 +1589,6 @@ async function renderCampaign(id, query) {
     toast(`Sending ${r.sending} now`); route();
   }));
   $('#cancel')?.addEventListener('click', () => run(async () => { if (!confirm('Cancel all emails that have not been sent yet?')) return; const r = await api('POST', `/campaigns/${id}/cancel`); toast(`Cancelled ${r.cancelled}`); route(); }));
-  if (c.queued) { clearTimeout(renderCampaign.t); renderCampaign.t = setTimeout(() => { if (location.hash.startsWith(`#/campaign/${id}`)) route(); }, 8000); }
 }
 
 // ------------------------------------------------------------------ inbox
@@ -1590,7 +1636,9 @@ async function renderInbox(query) {
         : `<div class="empty">${query.needs === '1' ? 'Nothing waiting for you. Replies with a question will show up here.' : `Nothing here yet. ${APP} files replies here as they arrive.`}</div>`}</section>
       <article class="inbox-pane card" id="pane">${sel ? '<p class="muted">Loading…</p>' : items.length ? '<p class="muted">Choose a reply to read it.</p>' : ''}</article>
     </div>`;
-  if (sel) loadInboxPane(sel.id, qs);
+  const keep = LIVE.soft && sel && LIVE.pane?.dataset.id === String(sel.id) ? LIVE.pane : null;
+  if (keep) $('#pane').replaceWith(keep);   // a live refresh keeps the open reply as it is
+  else if (sel) loadInboxPane(sel.id, qs);
   else if (!items.length) $('#pane').remove();
   // Wide screens: open a reply beside the list without reloading the list.
   $('.inbox-list').addEventListener('click', (e) => {
@@ -1614,6 +1662,7 @@ async function renderInbox(query) {
 async function loadInboxPane(id, qs) {
   const pane = $('#pane');
   if (!pane) return;
+  pane.dataset.id = String(id);
   const i = await GET(`/inbound/${id}`);
   const open = i.needs_response && !i.handled_at;
   const why = i.handled_at ? `${HOW_TEXT[i.handled_how] || 'Answered'}, ${fmtDate(i.handled_at)}.` : i.needs_response ? (i.response_reason || 'A person replied and may expect an answer.') : (INBOX_WHY[i.classification]?.(i) || '');

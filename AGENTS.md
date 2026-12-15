@@ -102,7 +102,8 @@ npm run package              # the zip given to companies, in dist/ (packs the l
 * `src/import/*`: CSV and Excel import.
 * `src/places.js`: 34,000 real cities with their time zones (`src/data/places.js`, generated from GeoNames by
   `scripts/build-places.mjs`). `src/timezones.js`: a company's time zone from its office location or website; `src/mail/pacing.js` has the sending-hours rules.
-* `public/app.js`: the whole UI. `public/dnspdf.js` builds the DNS settings PDF.
+* `public/app.js`: the whole UI. Pages are live: every 5 s the page asks `GET /api/live` (`liveVersion` in `src/db.js`, a
+  counter that moves on writes to the tables pages show) and redraws in place when it changed, never while someone types, picks rows or has a window open. `public/dnspdf.js` builds the DNS settings PDF.
 * `src/tms.js`: the link to Kokal TMS (github.com/neofinn/kokal-tms). Active accounts are queued in `tms_outbox` and
   sent, signed, to the TMS, which creates the customer profile. Keep its signature format in step with the TMS's `src/crm.js`.
 * `src/dns/`: the CRM's own DNS server, authoritative only for the sending subdomains and reply domain
