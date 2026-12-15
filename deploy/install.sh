@@ -184,6 +184,32 @@ systemctl enable --now kokal-update.path kokal-update.timer >/dev/null 2>&1 || w
 KOKAL_DIR="$(dirname "$HERE")" /usr/local/lib/kokal/updater.sh check >/dev/null 2>&1 || true
 ok "Updates every night at 03:30, or from the CRM: Settings, Updates"
 
+# ---- 10b. Server commands: a fixed list the CRM's technician or an admin may run (see commands.sh), never a shell
+install -m 755 "$HERE/commands.sh" /usr/local/lib/kokal/commands.sh
+cat > /etc/systemd/system/kokal-command.service <<UNIT
+[Unit]
+Description=Run a server command the Kokal CRM asked for (a fixed list)
+After=docker.service
+
+[Service]
+Type=oneshot
+Environment=KOKAL_DIR=$(dirname "$HERE")
+ExecStart=/usr/local/lib/kokal/commands.sh
+UNIT
+cat > /etc/systemd/system/kokal-command.path <<'UNIT'
+[Unit]
+Description=Run server commands the Kokal CRM asks for
+
+[Path]
+PathExists=/var/lib/kokal-update/command
+Unit=kokal-command.service
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+systemctl daemon-reload
+systemctl enable --now kokal-command.path >/dev/null 2>&1 && ok "Server commands from the CRM (Settings, Health checks): a fixed list, never a shell" || warn "Couldn't switch on server commands (systemd)."
+
 # ---- 11. Watchdog: every 5 minutes, keeps the CRM running and tells its technician what it saw (see watchdog.sh)
 install -m 755 "$HERE/watchdog.sh" /usr/local/lib/kokal/watchdog.sh
 cat > /etc/systemd/system/kokal-watchdog.service <<UNIT

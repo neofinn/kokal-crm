@@ -81,6 +81,9 @@ npm run package              # the zip given to companies, in dist/ (packs the l
   app's site file or restarts Caddy on settings that don't load), restarts Docker (at most hourly) when the server reaches port 25 but the container can't, frees disk
   (old images and logs only), takes missed backups, and reports the firewall and port 25.
   Neither changes sending speed, warm-up, pauses or settings.
+  Server commands (`src/server-commands.js`, `deploy/commands.sh`, systemd `kokal-command.path`): a fixed list the technician
+  runs by itself (Docker's routed traffic once a day when the firewall drops it, a port 25 test when sending is blocked)
+  and admins run in Settings → Health checks. Never a free shell: keep both lists in step, and check arguments on both sides.
 * Port 25 sending takes turns: one email (or one address check) at a time for the whole server, then a gap
   (`send_gap_sec`, Email setup → Sending pace, never under 20 seconds, so under the provider's limit; `TURNS` in
   `src/mail/direct.js`). Subdomains take turns. Replies are forwarded through the main mailbox's own login when it

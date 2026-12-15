@@ -12,6 +12,7 @@ import { all, get, getSettings, setSettings, currentWorkspace } from './db.js';
 import { checkDomain, recordsFor } from './domains/domains.js';
 import { normaliseDomain } from './domains/plan.js';
 import { healthReport, dnsProbe } from './health.js';
+import { requestCommand } from './server-commands.js';
 
 const DNS_EVERY_MS = 30 * 60e3;
 const ALERT_AGAIN_MS = 12 * 3600e3;
@@ -86,6 +87,29 @@ async function alertAdmins(list, { send } = {}) {
   return admins.length;
 }
 
+/**
+ * Server commands the technician runs by itself (from the fixed list in server-commands.js), each at most so often:
+ *   - the CRM can't reach port 25 though the server can, and the firewall drops Docker's routed traffic:
+ *     allow routed traffic (the firewall stays on, no port opens) and restart Docker, once a day;
+ *   - sending is blocked: test port 25 against Gmail, Outlook and Proofpoint, every 6 hours, so admins see which.
+ */
+export function serverCommands(report, st, now = Date.now(), note = () => {}) {
+  const broken = new Set((report.server_rules || []).filter((r) => !r.ok).map((r) => r.rule));
+  const wd = report.server?.watchdog?.checks || {};
+  st.cmd_at = st.cmd_at || {};
+  const asked = [];
+  const ask = (name, everyMs, why) => {
+    if (st.cmd_at[name] && now - st.cmd_at[name] < everyMs) return;
+    try { requestCommand(name, [], 'technician'); st.cmd_at[name] = now; asked.push(name); note(why, true); } catch { /* not installed, or busy: next round */ }
+  };
+  if (broken.has('port25_out_app') && wd.firewall === 'active' && wd.fw_routed === 'deny') {
+    ask('fix-docker-network', 864e5, 'The CRM couldn\'t reach port 25 because the firewall drops Docker\'s traffic: allowed it (the firewall stays on) and restarted Docker.');
+  } else if (['port25_out', 'port25_out_app', 'provider_dropping'].some((r) => broken.has(r))) {
+    ask('port25-test', 6 * 3600e3, 'Sending is blocked: tested port 25 against Gmail, Outlook and Proofpoint. The result is under Server commands.');
+  }
+  return asked;
+}
+
 /** One round: DNS (every 30 minutes), the health report, then an email for new urgent problems. */
 export async function technicianRound({ now = Date.now(), fetchImpl, send } = {}) {
   const st = state();
@@ -101,6 +125,7 @@ export async function technicianRound({ now = Date.now(), fetchImpl, send } = {}
     const key = `${a.at} ${a.text}`;
     if (!actions.some((x) => `${x.at} ${x.text}` === key)) actions.unshift({ at: a.at, text: `Server: ${a.text}`, fixed: true });
   }
+  serverCommands(report, st, now, note);
   const alerted = st.alerted || {};
   const fresh = report.problems.filter((p) => p.level === 'urgent' && !(alerted[p.text] && now - alerted[p.text] < ALERT_AGAIN_MS));
   if (fresh.length) {

@@ -9,7 +9,7 @@ const require_ = createRequire(import.meta.url);
 const read = (f) => fs.readFileSync(new URL(`../${f}`, import.meta.url), 'utf8');
 
 test('the install scripts are valid bash', () => {
-  for (const f of ['get.sh', 'ai-install.sh', 'install.sh', 'deploy/install.sh', 'deploy/update.sh', 'deploy/backup.sh', 'deploy/ports.sh', 'deploy/updater.sh', 'deploy/find-secret.sh', 'deploy/watchdog.sh', 'deploy/offsite.sh', 'deploy/standby.sh', 'deploy/restore.sh', 'deploy/limits.sh']) {
+  for (const f of ['get.sh', 'ai-install.sh', 'install.sh', 'deploy/install.sh', 'deploy/update.sh', 'deploy/backup.sh', 'deploy/ports.sh', 'deploy/updater.sh', 'deploy/find-secret.sh', 'deploy/watchdog.sh', 'deploy/offsite.sh', 'deploy/standby.sh', 'deploy/restore.sh', 'deploy/limits.sh', 'deploy/commands.sh']) {
     execFileSync('bash', ['-n', new URL(`../${f}`, import.meta.url).pathname]);
   }
 });
@@ -312,5 +312,44 @@ test('each project gets its own share of the server: the CRM 1 CPU and 512 MB by
   no(['20', '1g'], /from 0\.25 to 12/);
   no(['1', 'lots'], /with m or g/);
   assert.match(run(), /This server: 12 CPUs, 32000 MB memory/);
+  fs.rmSync(tmp, { recursive: true, force: true });
+});
+
+test('server commands on the server: only the fixed list, output kept safely, newest first', () => {
+  const os = require_('node:os'); const path = require_('node:path');
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'kokal-cmd-'));
+  const bin = path.join(tmp, 'bin'); const dep = path.join(tmp, 'app', 'deploy'); const st = path.join(tmp, 'st');
+  for (const d of [bin, dep, st]) fs.mkdirSync(d, { recursive: true });
+  const calls = path.join(tmp, 'calls');
+  const stub = (n, body = 'exit 0') => fs.writeFileSync(path.join(bin, n), `#!/bin/bash\necho "${n} $*" >> ${calls}\n${body}\n`, { mode: 0o755 });
+  stub('docker', 'echo \'line with "quotes" and a \\ backslash\'; printf "tab\\there\\n"');
+  stub('systemctl'); stub('ufw', 'echo "Status: active"');
+  fs.writeFileSync(path.join(dep, 'limits.sh'), `echo "limits $*" >> ${calls}`);
+  const run = (line) => {
+    fs.writeFileSync(path.join(st, 'command'), `${line}\n`);
+    execFileSync('bash', [new URL('../deploy/commands.sh', import.meta.url).pathname],
+      { env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, KOKAL_DIR: path.join(tmp, 'app'), KOKAL_UPDATE_DIR: st } });
+    assert.ok(!fs.existsSync(path.join(st, 'command')), 'the request is taken');
+    return fs.readFileSync(path.join(st, 'commands.jsonl'), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l));
+  };
+  let r = run('abc123 restart-app');
+  assert.equal(r[0].command, 'restart-app'); assert.equal(r[0].ok, true);
+  assert.match(r[0].output, /line with "quotes" and a \\ backslash/, 'output is JSON-safe');
+  r = run('abc124 reboot-now');
+  assert.equal(r[0].ok, false); assert.match(r[0].output, /Not a command the CRM may run: reboot-now/);
+  assert.equal(r.length, 2, 'newest first, the older one kept');
+  r = run('abc125 set-share 2 1g');
+  assert.match(fs.readFileSync(calls, 'utf8'), /^limits 2 1g$/m, 'set-share goes through limits.sh and its checks');
+  r = run('abc126 logs /etc/shadow');
+  assert.equal(r[0].ok, false); assert.match(r[0].output, /Logs of: kokal or caddy/);
+  run('abc127 fix-docker-network');
+  const log = fs.readFileSync(calls, 'utf8');
+  assert.match(log, /ufw default allow routed/); assert.doesNotMatch(log, /ufw (disable|allow [0-9])/, 'the firewall stays on, no port opened');
+  const before = fs.readFileSync(path.join(st, 'commands.jsonl'), 'utf8');
+  fs.writeFileSync(path.join(st, 'command'), 'BAD ID restart-app\n');
+  execFileSync('bash', [new URL('../deploy/commands.sh', import.meta.url).pathname], { env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, KOKAL_DIR: path.join(tmp, 'app'), KOKAL_UPDATE_DIR: st } });
+  assert.equal(fs.readFileSync(path.join(st, 'commands.jsonl'), 'utf8'), before, 'a malformed request is dropped');
+  for (let i = 0; i < 25; i++) run(`id${String(i).padStart(4, '0')} shares`);
+  assert.equal(fs.readFileSync(path.join(st, 'commands.jsonl'), 'utf8').split('\n').filter(Boolean).length, 20, 'last 20 kept');
   fs.rmSync(tmp, { recursive: true, force: true });
 });

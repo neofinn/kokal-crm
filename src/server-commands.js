@@ -1,0 +1,60 @@
+// Server commands from inside the CRM: a fixed list the technician or an admin may run on the server, never a
+// free shell. The CRM writes one request to UPDATE_DIR/command; the server's deploy/commands.sh (systemd
+// kokal-command.path, as root) checks it against the same list, runs it and writes the result to commands.jsonl.
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import { logEvent } from './db.js';
+
+export const COMMANDS = {
+  'port25-test': { label: 'Test port 25', text: 'Checks Gmail, Outlook and Proofpoint mail servers from the server and from inside the CRM.' },
+  'restart-app': { label: 'Restart the CRM', text: 'About 10 seconds. Sending picks up where it stopped.' },
+  'reload-caddy': { label: 'Reload Caddy', text: 'Only when its settings load. Every website stays up.' },
+  'restart-docker': { label: 'Restart Docker', text: 'Puts back Docker\'s network rules when the CRM can\'t reach port 25 but the server can. About 30 seconds.' },
+  'fix-docker-network': { label: 'Let the CRM reach the internet', text: 'Allows Docker\'s routed traffic in the firewall (it stays on, no port is opened), then restarts Docker.' },
+  'backup-now': { label: 'Back up now', text: 'And copies it to the standby server, when one is set up.' },
+  'free-disk': { label: 'Free disk space', text: 'Removes old Docker images, build cache and old system logs. Never data.' },
+  shares: { label: 'Show each project\'s share', text: 'CPU and memory every container on the server uses.' },
+  'set-share': { label: 'Change the CRM\'s share', text: 'CPUs and memory, e.g. 1 and 512m.', args: true },
+  logs: { label: 'Show logs', text: 'The last 80 lines of the CRM (kokal) or Caddy.', args: true },
+};
+
+const dir = () => process.env.UPDATE_DIR || '';
+const file = (n) => path.join(dir(), n);
+
+/** Checks a command and its arguments; returns the line for the server, or throws a plain error. */
+export function commandLine(name, args = []) {
+  const c = COMMANDS[name];
+  if (!c) throw Object.assign(new Error('That isn\'t a command the CRM may run on the server.'), { status: 400 });
+  const a = (Array.isArray(args) ? args : String(args || '').split(/\s+/)).map((x) => String(x).trim()).filter(Boolean);
+  if (name === 'set-share') {
+    if (a.length !== 2 || !/^\d+(\.\d+)?$/.test(a[0]) || !/^\d+[mMgG]$/.test(a[1])) throw Object.assign(new Error('Give CPUs and memory, e.g. 1 and 512m.'), { status: 400 });
+  } else if (name === 'logs') {
+    if (a.length !== 1 || !['kokal', 'caddy'].includes(a[0])) throw Object.assign(new Error('Logs of: kokal or caddy.'), { status: 400 });
+  } else if (a.length) throw Object.assign(new Error(`${c.label} takes no arguments.`), { status: 400 });
+  return [name, ...a].join(' ');
+}
+
+/** What the server ran lately (newest first) and whether a request is still waiting. */
+export function commandStatus() {
+  if (!dir() || !fs.existsSync(dir())) return { available: false, commands: COMMANDS, results: [] };
+  let results = [];
+  try {
+    results = fs.readFileSync(file('commands.jsonl'), 'utf8').split('\n').filter(Boolean)
+      .map((l) => { try { return JSON.parse(l); } catch { return null; } }).filter(Boolean).slice(0, 20);
+  } catch { /* none yet */ }
+  let waiting = null;
+  try { waiting = fs.readFileSync(file('command'), 'utf8').trim() || null; } catch { /* none */ }
+  return { available: true, commands: COMMANDS, waiting, results };
+}
+
+/** Asks the server to run one command. by: who asked (an admin's email, or 'technician'). */
+export function requestCommand(name, args = [], by = 'admin') {
+  const line = commandLine(name, args);
+  if (!dir() || !fs.existsSync(dir())) throw Object.assign(new Error('Server commands need the installer\'s helper. Run the install line again on the server once.'), { status: 400 });
+  if (fs.existsSync(file('command'))) throw Object.assign(new Error('The server is still running the last command. Try again in a minute.'), { status: 409 });
+  const id = crypto.randomBytes(6).toString('hex');
+  fs.writeFileSync(file('command'), `${id} ${line}\n`);
+  logEvent('server_command', { detail: `${by}: ${line}` });
+  return { id, ...commandStatus() };
+}

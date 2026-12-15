@@ -2086,6 +2086,33 @@ function renderUpdatesSoon() {
 }
 
 /** Settings → Technician: lives on the server, checks every 5 minutes, fixes what is safe, emails admins the rest. */
+/** Server commands (Settings → Health checks): a fixed list the technician or an admin may run on the server. */
+async function renderCommands(after) {
+  const box = $('#cmd-card');
+  if (!box) return;
+  let c;
+  try { c = await GET('/server/commands'); } catch { box.innerHTML = ''; return; }
+  if (!c.available) { box.innerHTML = '<h3 class="small">Server commands</h3><p class="small muted">Run the install line on the server once to switch these on.</p>'; return; }
+  const when = (t) => (t ? new Date(t).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' }) : '');
+  const label = (n) => c.commands[n]?.label || n;
+  box.innerHTML = `<h3 class="small">Server commands</h3>
+    <p class="small muted">A fixed list the technician runs by itself when needed, and you can run here. Never a free terminal: nothing here deletes data, turns the firewall off, opens ports or changes sending speed.</p>
+    ${c.waiting ? '<p class="small"><span class="badge b-queued">running</span> The server is running a command. Results show here in a few seconds.</p>' : ''}
+    <div class="toolbar" style="flex-wrap:wrap">${Object.entries(c.commands).filter(([, v]) => !v.args).map(([k, v]) => `<button class="btn sm" data-cmd="${k}" title="${esc(v.text)}" ${c.waiting ? 'disabled' : ''}>${esc(v.label)}</button>`).join('')}</div>
+    <form class="form" id="cmd-share"><div class="row"><label>CRM's CPUs<input name="cpus" value="1" inputmode="decimal"></label><label>Memory<input name="mem" value="512m"></label></div><div><button class="btn sm" ${c.waiting ? 'disabled' : ''}>Change the CRM's share</button>
+      <button class="btn sm" type="button" data-cmd="logs" data-args="kokal" ${c.waiting ? 'disabled' : ''}>CRM logs</button> <button class="btn sm" type="button" data-cmd="logs" data-args="caddy" ${c.waiting ? 'disabled' : ''}>Caddy logs</button></div></form>
+    ${c.results.length ? `<ul class="small">${c.results.slice(0, 8).map((r) => `<li><details><summary>${r.ok ? '<span class="badge b-replied">done</span>' : '<span class="badge b-bounced">failed</span>'} ${esc(label(r.command))}${r.args.trim() ? ` ${esc(r.args.trim())}` : ''} · ${esc(when(r.done_at))}</summary><pre class="small" style="white-space:pre-wrap;max-height:260px;overflow:auto">${esc(r.output || '')}</pre></details></li>`).join('')}</ul>` : ''}`;
+  const ask = (command, args = []) => run(async () => {
+    await api('POST', '/server/commands', { command, args });
+    toast(`${label(command)}: sent to the server.`);
+    await renderCommands();
+    setTimeout(() => renderCommands(), 6000);
+  });
+  $$('#cmd-card [data-cmd]').forEach((b) => b.addEventListener('click', () => ask(b.dataset.cmd, b.dataset.args ? [b.dataset.args] : [])));
+  $('#cmd-share').addEventListener('submit', (e) => { e.preventDefault(); ask('set-share', [e.target.elements.cpus.value, e.target.elements.mem.value]); });
+  if (after) after();
+}
+
 async function renderHealthCard(newKey = '', rep = null) {
   const box = $('#health-card');
   if (!box) return;
@@ -2104,6 +2131,7 @@ async function renderHealthCard(newKey = '', rep = null) {
     ${list.filter((p) => !p.text.startsWith('Server rule: ')).length ? `<h3 class="small">Other problems</h3><ul class="small">${list.filter((p) => !p.text.startsWith('Server rule: ')).map((p) => `<li class="${p.level === 'urgent' ? 'err' : ''}">${esc(p.text)}</li>`).join('')}</ul>` : rep && !list.length ? '<p class="small"><span class="badge b-replied">all well</span></p>' : ''}
     ${t.actions.length ? `<details class="sd"><summary class="small muted">What it did (${t.actions.length})</summary><ul class="small">${t.actions.map((a) => `<li>${esc(when(a.at))}: ${a.fixed ? '<span class="badge b-replied">fixed</span> ' : ''}${esc(a.text)}</li>`).join('')}</ul></details>` : ''}
     <div class="toolbar"><button class="btn" id="tech-now">Check now</button></div>
+    <div id="cmd-card"></div>
     <h3 class="small">Fix DNS records by itself</h3>
     ${t.dns_fix ? `<p class="small">It adds missing DNS records at Hostinger for your sending subdomains. It never edits or deletes a record. <button class="link" id="tech-dns-off">Stop</button></p>`
     : `<p class="small muted">Give it a Hostinger API token (hPanel → Account → API) and it adds missing records at Hostinger by itself. Without one, it tells you which records are missing.</p>
@@ -2114,6 +2142,7 @@ async function renderHealthCard(newKey = '', rep = null) {
         <div><button class="btn sm" data-action="copy" data-v="${esc(newKey)}">Copy</button></div>
         Send it as <code>Authorization: Bearer &lt;key&gt;</code> to <code>${esc(location.origin)}/api/health</code>.</div>` : ''}
       <div class="toolbar"><button class="btn sm" id="hk-make">${h.on ? 'Make a new key' : 'Make a health key'}</button>${h.on ? '<button class="btn sm" id="hk-drop">Turn off</button>' : ''}</div></details></div>`;
+  renderCommands();
   $('#tech-now').addEventListener('click', (e) => run(async () => {
     e.target.disabled = true; e.target.textContent = 'Checking…';
     renderHealthCard('', await api('POST', '/technician/round'));
