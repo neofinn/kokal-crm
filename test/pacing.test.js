@@ -331,3 +331,30 @@ test('port 25: one subdomain sends at a time, in turn, one email per gap for the
     resetTurns();
   }
 });
+
+test('Rebalance queue: emails queued on old subdomains are spread over new ones; companies and threads stay together', () => {
+  for (const x of db.all('SELECT id FROM mail_accounts')) db.run('UPDATE mail_accounts SET active = 0 WHERE id = ?', x.id);
+  db.run("UPDATE messages SET status = 'cancelled' WHERE status IN ('queued', 'held')");
+  const old = addAccount('r@old.kokal.test', { role: 'outreach', daily_limit: 50 });
+  const tpl = Number(db.run("INSERT INTO templates (name, subject, body) VALUES ('rb','s','b')").lastInsertRowid);
+  const emails = [];
+  for (let i = 0; i < 12; i++) emails.push(`p${i}@co${i}.rb.test`);
+  emails.push('second@co0.rb.test');   // same company as p0
+  queue.enqueue({ contactIds: emails.map(contact), templateId: tpl, accountId: old });
+  // co1 already heard from the old subdomain: it stays there.
+  db.run("INSERT INTO messages (token, contact_id, account_id, to_email, status) SELECT 'rb-prior', contact_id, account_id, to_email, 'sent' FROM messages WHERE to_email = 'p1@co1.rb.test'");
+  db.run("UPDATE messages SET sent_at = datetime('now', '-1 day') WHERE token = 'rb-prior'");
+  const parent = db.get("SELECT id FROM messages WHERE to_email = 'p2@co2.rb.test'").id;
+  db.run("INSERT INTO messages (token, account_id, to_email, parent_id, kind, status) VALUES ('rb-thread', ?, 'p2@co2.rb.test', ?, 'return_followup', 'queued')", old, parent);
+  const n1 = addAccount('r@new1.kokal.test', { role: 'outreach', daily_limit: 50 });
+  const n2 = addAccount('r@new2.kokal.test', { role: 'outreach', daily_limit: 50 });
+  const r = queue.rebalanceQueue();
+  const on = (id) => db.get("SELECT COUNT(*) n FROM messages WHERE status = 'queued' AND parent_id IS NULL AND account_id = ? AND to_email LIKE '%.rb.test'", id).n;
+  assert.ok(r.moved >= 7, `moved ${r.moved}`);
+  for (const id of [old, n1, n2]) assert.ok(on(id) >= 4 && on(id) <= 5, `each subdomain has its share (${on(id)})`);
+  const acc = (e) => db.get("SELECT account_id FROM messages WHERE to_email = ? AND status = 'queued' AND parent_id IS NULL", e).account_id;
+  assert.equal(acc('p0@co0.rb.test'), acc('second@co0.rb.test'), 'one company, one sender');
+  assert.equal(acc('p1@co1.rb.test'), old, 'a company that already heard from a sender keeps it');
+  assert.equal(db.get("SELECT account_id FROM messages WHERE token = 'rb-thread'").account_id, old, 'a follow-up in a thread stays with its sender');
+  assert.equal(r.senders.find((x) => x.email === 'r@new1.kokal.test').before, 0);
+});

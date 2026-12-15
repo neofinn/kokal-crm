@@ -102,6 +102,57 @@ function mailboxLoad(pool) {
 }
 
 /**
+ * Spread the queued emails over every sending subdomain that can send, e.g. after new subdomains were added:
+ * emails queued earlier were all given to the old ones. Each subdomain gets a share in proportion to what it
+ * may send a day (warm-up included), so all of them finish about together. Everyone at one company stays with
+ * one sender, and a company that already heard from a sender stays with it. Follow-ups in a thread stay put.
+ * Returns { moved, senders: [{ email, before, after }] }.
+ */
+export function rebalanceQueue() {
+  const ready = (a) => !(a.pause_manual && isPaused(a))
+    && !get("SELECT 1 FROM sending_domains WHERE domain = ? AND dkim_waiting = 1", String(a.from_email).split('@')[1] || '');
+  const pool = outreachAccounts().filter(ready);
+  if (!pool.length) throw new Error('No sending subdomain can send right now');
+  const inPool = new Set(pool.map((a) => a.id));
+  const msgs = all("SELECT id, account_id, to_email FROM messages WHERE status IN ('queued', 'held') AND parent_id IS NULL ORDER BY scheduled_at, id");
+  const before = new Map(pool.map((a) => [a.id, 0]));
+  for (const m of msgs) if (before.has(m.account_id)) before.set(m.account_id, before.get(m.account_id) + 1);
+  const keyOf = (email) => { const e = String(email).toLowerCase(); const d = e.split('@')[1] || e; return FREE_DOMAINS.has(d) ? e : d; };
+  const groups = new Map();
+  for (const m of msgs) { const k = keyOf(m.to_email); if (!groups.has(k)) groups.set(k, []); groups.get(k).push(m); }
+  const allowance = new Map(pool.map((a) => [a.id, Math.max(1, dailyAllowance(a))]));
+  const load = new Map(pool.map((a) => [a.id, 0]));
+  const target = new Map();
+  const free = [];
+  for (const [k, list] of groups) {
+    // A company that already got an email keeps its sender (if that sender can still send).
+    const prior = get(`SELECT account_id FROM messages WHERE sent_at IS NOT NULL AND (lower(to_email) = ? OR lower(to_email) LIKE ?)
+      ORDER BY sent_at DESC LIMIT 1`, k, k.includes('@') ? k : `%@${k}`);
+    if (prior && inPool.has(prior.account_id)) { target.set(k, prior.account_id); load.set(prior.account_id, load.get(prior.account_id) + list.length); } else free.push([k, list]);
+  }
+  free.sort((a, b) => b[1].length - a[1].length);
+  for (const [k, list] of free) {
+    let best = null;
+    for (const a of pool) {
+      const score = (load.get(a.id) + list.length) / allowance.get(a.id);
+      if (!best || score < best.score || (score === best.score && list.some((m) => m.account_id === a.id))) best = { id: a.id, score };
+    }
+    target.set(k, best.id);
+    load.set(best.id, load.get(best.id) + list.length);
+  }
+  let moved = 0;
+  tx(() => {
+    for (const [k, list] of groups) {
+      const to = target.get(k);
+      for (const m of list) if (m.account_id !== to) { run('UPDATE messages SET account_id = ? WHERE id = ?', to, m.id); moved++; }
+    }
+  });
+  resetPacing();
+  logEvent('queue_rebalanced', { detail: `${moved} emails moved over ${pool.length} subdomains` });
+  return { moved, senders: pool.map((a) => ({ email: a.from_email, before: before.get(a.id), after: load.get(a.id) })) };
+}
+
+/**
  * Queue a template to many contacts in one go ("one click send").
  * accountId: an account id, 'rotate' (spread over all outreach accounts), or null (default account).
  * Skips suppressed (bounced / unsubscribed / blocked) addresses and, unless allowRepeat,
