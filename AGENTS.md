@@ -76,7 +76,8 @@ npm run package              # the zip given to companies, in dist/ (packs the l
   `src/health.js`: port 25 out from the server and the container, port 25 in, the firewall, the send gap, timeouts), checks DNS every 30 minutes and adds
   missing records at Hostinger when an admin gave it a token (never edits or deletes one), and emails admins new urgent
   problems. `deploy/watchdog.sh` (systemd `kokal-watchdog.timer`, every 5 minutes) is its server side: starts or
-  restarts the app, frees disk (old images and logs only), takes missed backups, and reports the firewall and port 25.
+  restarts the app, restarts Docker (at most hourly) when the server reaches port 25 but the container can't, frees disk
+  (old images and logs only), takes missed backups, and reports the firewall and port 25.
   Neither changes sending speed, warm-up, pauses or settings.
 * Port 25 sending takes turns: one email (or one address check) at a time for the whole server, then a gap
   (`send_gap_sec`, Email setup → Sending pace, never under 20 seconds, so under the provider's limit; `TURNS` in
