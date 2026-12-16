@@ -2325,8 +2325,8 @@ async function renderSettings() {
         <button class="link" data-action="resume-acc" data-id="${a.id}">Resume now</button></div>`).join('')}
       ${accs.length ? `<div class="table-wrap"><table><thead><tr><th>Account</th><th>SMTP</th><th>Inbox (IMAP)</th><th>Speed</th><th></th></tr></thead><tbody>
       ${accs.map((a) => `<tr><td><b>${esc(a.from_name || a.name)}</b><div class="sub">${esc(a.from_email)}</div>${a.main ? '<span class="badge b-lead">Main domain · your replies only</span>' : a.inbox ? '<span class="badge b-replied">Reply inbox</span>' : '<span class="badge b-active">Outreach</span>'}${a.active ? '' : ' <span class="badge">inactive</span>'}${a.paused ? ' <span class="badge b-bounced">paused</span>' : ''}</td>
-        <td class="small">${a.direct || a.inbox ? '' + APP + ' mail server' : `${esc(a.smtp_host)}:${a.smtp_port}`}</td>
-        <td class="small">${a.imap_host ? `${esc(a.imap_host)}<div class="sub">${a.imap_error ? `<span class="err">${esc(a.imap_error)}</span>` : a.imap_last_check ? `checked ${fmtDate(a.imap_last_check)}` : 'not checked yet'}</div>` : a.direct || a.inbox ? '<span class="sub">' + APP + ' reply inbox</span>' : a.main ? '<span class="sub">not read</span>' : '<span class="err">not set — no reply detection</span>'}</td>
+        <td class="small">${a.direct || a.inbox ? '' + APP + ' mail server' : a.connector ? `<b>${esc(a.connector)}</b><div class="sub">${a.transport === 'smtpprovider' ? 'HTTPS API' : `${esc(a.smtp_host)}:${a.smtp_port}`}${a.bounce_sync_error ? ` · <span class="err">bounces: ${esc(a.bounce_sync_error)}</span>` : a.bounce_sync_at ? ` · bounces read ${fmtDate(a.bounce_sync_at)}` : ''}</div>` : `${esc(a.smtp_host)}:${a.smtp_port}`}</td>
+        <td class="small">${a.imap_host ? `${esc(a.imap_host)}<div class="sub">${a.imap_error ? `<span class="err">${esc(a.imap_error)}</span>` : a.imap_last_check ? `checked ${fmtDate(a.imap_last_check)}` : 'not checked yet'}</div>` : a.direct || a.inbox ? '<span class="sub">' + APP + ' reply inbox</span>' : a.main ? '<span class="sub">not read</span>' : a.connector ? '<span class="sub">replies come to your reply address</span>' : '<span class="err">not set — no reply detection</span>'}</td>
         <td class="small">${a.min_delay_sec}–${a.max_delay_sec}s gaps · ${a.allowance_today}/day today${Number(a.warmup_enabled) && a.allowance_today < a.daily_limit ? ` (warming up to ${a.daily_limit})` : ''}
 ${a.warnings.length ? `<div class="sub err">${a.warnings.length} speed warning${a.warnings.length > 1 ? 's' : ''}</div>` : ''}</td>
         <td class="nowrap" style="text-align:right"><button class="btn sm" data-action="test-acc" data-id="${a.id}">Test</button>
@@ -2334,6 +2334,13 @@ ${a.warnings.length ? `<div class="sub err">${a.warnings.length} speed warning${
           <button class="btn sm" data-action="edit-acc" data-id="${a.id}">Edit</button>
           <button class="btn sm danger" data-action="del-acc" data-id="${a.id}">Delete</button></td></tr>`).join('')}</tbody></table></div>`
     : `<p class="muted">No senders yet. Open <a href="#/setup">Email setup</a>, type your main domain and ${APP} creates them on its own mail server.</p>`}
+    </div>
+    <div class="card" id="conn-card"><h2>Connectors: email services</h2>
+      <p class="small muted">Send through a third-party email service instead of ${APP}'s own mail server. They use port 587 or 2525, never port 25, and send side by side with your other senders, each at its own pace and warm-up. Replies still come to your reply address.
+        Check that the service allows cold outreach and add its SPF and DKIM records to your From domain (its dashboard shows them).</p>
+      <div class="conn-grid">${(await connectors()).map((c) => `<div class="conn"><b>${esc(c.name)}</b><span class="small muted">${c.kind === 'api' ? 'HTTPS API' : `SMTP · ${esc(c.smtp_host)}:${c.smtp_port}`}</span>
+        <span class="small">${accs.filter((a) => a.provider === c.key).length ? `${accs.filter((a) => a.provider === c.key).length} connected` : ''}</span>
+        <button class="btn sm" data-action="connect" data-key="${c.key}">Connect</button></div>`).join('')}</div>
     </div>
     <div class="card"><h2>Tracking & automation</h2>
       <form class="form" id="sf">
@@ -2473,6 +2480,7 @@ function wireShift() {
 }
 actions['to-hours'] = () => { closeModal(); go('#/settings?hours=1'); };
 actions.unsup = (el) => run(async () => { await api('DELETE', `/suppressions/${encodeURIComponent(el.dataset.email)}`); route(); });
+actions.connect = (el) => run(() => accountForm({ provider: el.dataset.key }));
 actions['edit-acc'] = async (el) => accountForm((await accounts()).find((a) => String(a.id) === el.dataset.id));
 actions['del-acc'] = (el) => run(async () => { if (confirm('Delete this account? Queued emails will move to another account.')) { await api('DELETE', `/accounts/${el.dataset.id}`); route(); } });
 actions['test-acc'] = (el) => run(async () => {
@@ -2493,6 +2501,8 @@ const SPEED_FIELDS = ['min_delay_sec', 'max_delay_sec', 'per_minute', 'daily_lim
 const DAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 const guessImap = (smtp) => (smtp || '').replace(/^smtp(-mail)?\./i, 'imap.').replace(/^mail\./i, 'mail.');
 
+let connectorsCache = null;
+async function connectors() { connectorsCache ||= await GET('/connectors'); return connectorsCache; }
 async function accountForm(a) {
   const isNew = !a.id;
   const speeds = await GET('/pacing/presets');
@@ -2501,27 +2511,34 @@ async function accountForm(a) {
   const sp = isNew ? { ...speeds['outlook-safe'], speed_preset: 'outlook-safe' } : a;
   const days = String(sp.send_days ?? '1,2,3,4,5').split(',');
   const sameLogin = isNew || !a.imap_user;
+  const conns = await connectors();
+  const pickable = isNew || (!a.direct && !a.inbox);
+  const startWith = a.provider || 'custom';
   modal(`<h2>${isNew ? 'Add' : 'Edit'} sending account</h2>
     <form class="form" id="af" autocomplete="off">
-      ${isNew ? `<label>Provider<select id="preset"><option value="custom">Custom SMTP / IMAP</option><option value="hostinger">Hostinger Email</option><option value="outlook">Outlook / Microsoft 365</option><option value="gmail">Gmail / Google Workspace</option><option value="zoho">Zoho Mail</option></select></label>` : ''}
+      ${pickable ? `<label>Provider<select id="preset">
+        <optgroup label="Mailbox"><option value="custom" ${startWith === 'custom' ? 'selected' : ''}>Custom SMTP / IMAP</option>${isNew ? '<option value="hostinger">Hostinger Email</option><option value="outlook">Outlook / Microsoft 365</option><option value="gmail">Gmail / Google Workspace</option><option value="zoho">Zoho Mail</option>' : ''}</optgroup>
+        <optgroup label="Email service (connector)">${conns.map((c) => `<option value="${c.key}" ${startWith === c.key ? 'selected' : ''}>${esc(c.name)}${c.kind === 'api' ? ' (HTTPS)' : ''}</option>`).join('')}</optgroup></select></label>` : ''}
       <p class="small muted" id="preset-note"></p>
       <div class="row"><label>From name<input name="from_name" value="${esc(a.from_name || '')}" placeholder="Your Name"></label>
         <label>From email *<input name="from_email" type="email" required value="${esc(a.from_email || '')}"></label></div>
       <label>Reply-to (optional)<input name="reply_to" type="email" value="${esc(a.reply_to || '')}"></label>
 
-      <h3>SMTP: sending</h3>
+      <div id="api-part" class="hidden"><h3>API token</h3>
+        <label><span id="api-label">API token</span><input name="api_token" type="password" value="${esc(a.api_token || '')}" autocomplete="new-password"></label></div>
+      <div id="smtp-part"><h3>SMTP: sending</h3>
       <div class="row"><label>SMTP host *<input name="smtp_host" required value="${esc(a.smtp_host || '')}" placeholder="smtp.example.com"></label><label>Port<input name="smtp_port" type="number" value="${esc(a.smtp_port || 587)}"></label>
         <label class="check" style="align-self:end"><input type="checkbox" name="smtp_secure" ${a.smtp_secure ? 'checked' : ''}> SSL/TLS (port 465)</label></div>
       <div class="row"><label>Username<input name="smtp_user" value="${esc(a.smtp_user || '')}" placeholder="usually the email address"></label><label>Password / app password<input name="smtp_pass" type="password" value="${esc(a.smtp_pass || '')}" autocomplete="new-password"></label></div>
 
-      <h3>IMAP: reading replies, auto-replies and bounces</h3>
+      </div><div id="imap-part"><h3>IMAP: reading replies, auto-replies and bounces</h3>
       <div class="row"><label>IMAP host<input name="imap_host" value="${esc(a.imap_host || '')}" placeholder="imap.example.com"></label><label>Port<input name="imap_port" type="number" value="${esc(a.imap_port || 993)}"></label>
         <label class="check" style="align-self:end"><input type="checkbox" name="imap_secure" ${a.imap_secure ?? 1 ? 'checked' : ''}> SSL/TLS</label></div>
       <label class="check"><input type="checkbox" id="imap-same" ${sameLogin ? 'checked' : ''}> Same username and password as SMTP</label>
       <div class="row ${sameLogin ? 'hidden' : ''}" id="imap-login"><label>IMAP username<input name="imap_user" value="${esc(a.imap_user || '')}"></label>
         <label>IMAP password<input name="imap_pass" type="password" value="${esc(a.imap_pass || '')}" autocomplete="new-password"></label></div>
-      <div class="row"><label>Folder to watch<input name="imap_mailbox" value="${esc(a.imap_mailbox || 'INBOX')}"></label></div>
-      <div class="toolbar"><button type="button" class="btn" id="test-now">Test SMTP + IMAP now</button><span id="test-out" class="small"></span></div>
+      <div class="row"><label>Folder to watch<input name="imap_mailbox" value="${esc(a.imap_mailbox || 'INBOX')}"></label></div></div>
+      <div class="toolbar"><button type="button" class="btn" id="test-now">Test connection now</button><span id="test-out" class="small"></span></div>
 
       <h3>Sending speed: stay under Outlook's and Gmail's radar</h3>
       <label>Preset<select name="speed_preset" id="speed-preset">${Object.entries(speeds).map(([k, v]) => `<option value="${k}" ${sp.speed_preset === k ? 'selected' : ''}>${esc(v.label)}</option>`).join('')}<option value="custom" ${!speeds[sp.speed_preset] ? 'selected' : ''}>Custom</option></select></label>
@@ -2567,14 +2584,39 @@ async function accountForm(a) {
       body.provider_caps = { microsoft: Number($('#cap-ms', box).value), google: Number($('#cap-g', box).value), other: Number($('#cap-o', box).value) };
       if ($('#imap-same', box).checked) { body.imap_same_as_smtp = true; delete body.imap_user; delete body.imap_pass; }
       if (a.id) body.id = a.id;
+      if (pickable) body.provider = CONN(f) ? $('#preset', box).value : '';
       return body;
     };
+    // A connector: its server and login hint, and an API token for SMTPProvider (to send, or to read its bounces).
+    const CONN = () => conns.find((c) => c.key === $('#preset', box)?.value);
+    const showConn = () => {
+      const c = CONN();
+      $('#api-part', box).classList.toggle('hidden', !c?.bounces);
+      $('#smtp-part', box).classList.toggle('hidden', c?.kind === 'api');
+      $('#imap-part', box).classList.toggle('hidden', !!c);
+      $('#api-label', box).textContent = c?.kind === 'api' ? 'API token (SMTPProvider profile page) *' : 'API token (optional: marks bounces reported by SMTPProvider)';
+      f.elements.api_token.required = c?.kind === 'api' && !a.api_token;
+      if (c) $('#preset-note', box).innerHTML = `${esc(c.note)} <a href="${esc(c.site)}" target="_blank" rel="noopener">Open ${esc(c.name.split(' ')[0])}</a>`;
+    };
+    const applyConn = (c) => {
+      for (const k of ['smtp_host', 'smtp_port']) f.elements[k].value = c[k];
+      f.elements.smtp_secure.checked = !!c.smtp_secure;
+      f.elements.smtp_user.value = c.smtp_user || (c.kind === 'api' ? '' : f.elements.smtp_user.value);
+      f.elements.smtp_user.placeholder = c.user || 'usually the email address';
+      f.elements.imap_host.value = '';
+      if (c.kind === 'api') f.elements.smtp_pass.value = '';
+    };
     $('#preset', box)?.addEventListener('change', (e) => {
+      const c = CONN();
+      if (c) { applyConn(c); showConn(); return; }
+      showConn();
       const p = PRESETS[e.target.value];
       for (const [k, v] of Object.entries(p)) { if (k === 'note' || k === 'speed') continue; const el = f.elements[k]; if (el.type === 'checkbox') el.checked = v; else el.value = v; }
       $('#preset-note', box).textContent = p.note;
       if (p.speed) { $('#speed-preset', box).value = p.speed; applySpeed(p.speed); }
     });
+    if (isNew && CONN()) applyConn(CONN());
+    showConn();
     f.elements.smtp_host.addEventListener('change', () => { if (!f.elements.imap_host.value) f.elements.imap_host.value = guessImap(f.elements.smtp_host.value); });
     $('#imap-same', box).addEventListener('change', (e) => $('#imap-login', box).classList.toggle('hidden', e.target.checked));
     const applySpeed = (key) => {
@@ -2608,7 +2650,8 @@ async function accountForm(a) {
       try {
         const r = await api('POST', '/accounts/test', collect());
         out.className = 'small';
-        out.innerHTML = `SMTP: <span class="${r.smtp === 'ok' ? 'ok' : 'err'}">${esc(r.smtp)}</span> · IMAP: <span class="${r.imap === 'ok' ? 'ok' : 'err'}">${esc(r.imap)}${r.imap === 'ok' ? ` (${r.imap_messages} messages in folder)` : ''}</span>`;
+        const okish = (x) => (x === 'ok' || /^not (needed|used)/.test(x || '') ? 'ok' : 'err');
+        out.innerHTML = `${CONN()?.kind === 'api' ? 'API' : 'SMTP'}: <span class="${okish(r.smtp)}">${esc(r.smtp)}</span> · IMAP: <span class="${okish(r.imap)}">${esc(r.imap)}${r.imap === 'ok' ? ` (${r.imap_messages} messages in folder)` : ''}</span>${r.api ? ` · API token: <span class="${okish(r.api)}">${esc(r.api)}</span>` : ''}`;
       } catch (e) { out.className = 'small err'; out.textContent = e.message; }
     }));
     f.addEventListener('submit', (e) => run(async () => {
@@ -2618,7 +2661,7 @@ async function accountForm(a) {
       closeModal(); cache.accounts = null;
       toast('Account saved. Testing the connection…');
       const r = await api('POST', `/accounts/${saved.id}/test`);
-      toast(`SMTP: ${r.smtp}${r.imap ? ` · IMAP: ${r.imap}` : ''}`, r.smtp !== 'ok');
+      toast(`${saved.transport === 'smtpprovider' ? 'API' : 'SMTP'}: ${r.smtp}${r.api ? ` · API token: ${r.api}` : ''}`, r.smtp !== 'ok' || (r.api && r.api !== 'ok'));
       route();
     }));
   });

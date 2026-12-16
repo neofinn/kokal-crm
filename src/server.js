@@ -11,6 +11,7 @@ import { processQueue } from './mail/queue.js';
 import { pollAll, refileDeadAddresses } from './mail/inbox.js';
 import { sweep } from './mail/lifecycle.js';
 import { followupRound } from './followups.js';
+import { syncBounces } from './mail/connectors.js';
 import { startInboundServer } from './mail/inbound-server.js';
 import { retryForwards } from './mail/receive.js';
 import { requeueKeyFailures, requeueUnreachable } from './mail/sender.js';
@@ -78,6 +79,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     every(15 * 60e3, () => { const r = sweep(); if (r.ignored || r.opened_no_reply) followupRound(); }, 'sweep');   // a new label queues its follow-up at once
     every(5 * 60e3, () => followupRound(), 'followups', 45e3);   // campaign follow-ups that are due
     every(10 * 60e3, () => retryForwards(), 'forward');
+    every(15 * 60e3, () => syncBounces(), 'connectors', 90e3);   // bounces reported by connector services (SMTPProvider)
     every(2 * 60e3, async () => { holdUncheckedKeys(); requeueUnreachable(); await checkWaitingKeys(); requeueKeyFailures(); }, 'keys', 3000);
     every(60e3, () => pushTms(), 'tms', 10000);
     // Email verification and the prospect scout: one port 25 turn at a time, alternating with sending.

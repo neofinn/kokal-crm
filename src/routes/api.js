@@ -22,6 +22,7 @@ import { SPEED_PRESETS, simulate, speedWarnings, dailyAllowance, inShift, nextSh
 import { createDomain, getDomain, listDomains, checkDomain, availability, pushToCloudflare } from '../domains/domains.js';
 import { suggestSubdomains, suggestLookalikes, normaliseDomain } from '../domains/plan.js';
 import { transportFor, sendManualReply } from '../mail/sender.js';
+import { CONNECTORS, connectorList, testApiToken } from '../mail/connectors.js';
 import { renderEmail } from '../mail/render.js';
 import { pollAccount, pollAll } from '../mail/inbox.js';
 import { applyLabel, markContactStatus, sweep, LABELS } from '../mail/lifecycle.js';
@@ -506,11 +507,12 @@ api.post('/templates/preview', (req, res) => {
 const ACCOUNT_COLS = ['name', 'from_name', 'from_email', 'reply_to', 'smtp_host', 'smtp_port', 'smtp_secure', 'smtp_user',
   'imap_host', 'imap_port', 'imap_secure', 'imap_user', 'imap_mailbox', 'per_minute', 'daily_limit', 'signature', 'active',
   'min_delay_sec', 'max_delay_sec', 'window_start', 'window_end', 'send_days', 'timezone', 'warmup_enabled', 'warmup_start',
-  'warmup_increment', 'provider_caps', 'speed_preset', 'role'];
+  'warmup_increment', 'provider_caps', 'speed_preset', 'role', 'provider'];
 const INT_COLS = ['smtp_port', 'imap_port', 'per_minute', 'daily_limit', 'min_delay_sec', 'max_delay_sec', 'warmup_start', 'warmup_increment'];
 const BOOL_COLS = ['smtp_secure', 'imap_secure', 'active', 'warmup_enabled'];
 const MASK = '••••••••';
-const publicAccount = (a) => a && ({ ...a, smtp_pass: a.smtp_pass ? MASK : '', imap_pass: a.imap_pass ? MASK : '',
+const publicAccount = (a) => a && ({ ...a, smtp_pass: a.smtp_pass ? MASK : '', imap_pass: a.imap_pass ? MASK : '', api_token: a.api_token ? MASK : '',
+  connector: CONNECTORS[a.provider]?.name || null,
   paused: !!(a.paused_until && new Date(`${a.paused_until.replace(' ', 'T')}Z`) > new Date()),
   allowance_today: dailyAllowance(a), warnings: speedWarnings(a), main: isMainAccount(a), outreach: !!a.active && a.role === 'outreach' && !isMainAccount(a), inbox: a.role === 'inbox', direct: a.transport === 'direct' });
 
@@ -527,12 +529,19 @@ function accountValues(b) {
   if (b.smtp_pass && b.smtp_pass !== MASK) vals.smtp_pass = encrypt(b.smtp_pass);
   if (b.imap_pass && b.imap_pass !== MASK) vals.imap_pass = encrypt(b.imap_pass);
   if (b.imap_same_as_smtp) { vals.imap_user = null; vals.imap_pass = null; }
+  if ('api_token' in b && b.api_token !== MASK) vals.api_token = b.api_token ? encrypt(String(b.api_token).trim()) : null;
+  if ('provider' in vals && vals.provider && !CONNECTORS[vals.provider]) vals.provider = null;
+  // A connector that isn't SMTP sets how the sender sends; picking another provider goes back to SMTP.
+  if ('provider' in b && b.transport !== 'direct') vals.transport = CONNECTORS[vals.provider]?.transport || 'smtp';
   return vals;
 }
 
 /** SMTP + IMAP connection test on a stored or not-yet-saved account. */
 async function testConnection(a) {
   const out = { smtp: null, imap: null };
+  if (a.transport === 'smtpprovider') {
+    return { smtp: await testApiToken(a), imap: 'not needed: replies go to the From address' };
+  }
   if (a.transport === 'direct' || a.role === 'inbox') {
     return { smtp: a.role === 'inbox' ? 'built in: receives replies and bounces' : 'built-in mail server (no login needed)', imap: 'not needed: replies come to the built-in reply inbox' };
   }
@@ -551,10 +560,12 @@ async function testConnection(a) {
       out.imap_messages = box.exists;
     } catch (e) { out.imap = e.responseText || e.message; }
     try { await client.logout(); } catch { /* ignore */ }
-  } else out.imap = a.role === 'main' ? 'not used (this mailbox only sends your replies)' : 'not configured (reply / bounce detection disabled)';
+  } else out.imap = a.role === 'main' ? 'not used (this mailbox only sends your replies)' : CONNECTORS[a.provider] ? 'not needed: replies come to your reply address' : 'not configured (reply / bounce detection disabled)';
+  if (CONNECTORS[a.provider]?.bounces && a.api_token) out.api = await testApiToken(a);
   return out;
 }
 
+api.get('/connectors', (req, res) => res.json(connectorList()));
 api.get('/accounts', (req, res) => res.json(all('SELECT * FROM mail_accounts ORDER BY id').map(publicAccount)));
 api.post('/accounts', (req, res) => {
   const b = req.body || {};
@@ -569,6 +580,8 @@ api.post('/accounts', (req, res) => {
 });
 api.put('/accounts/:id', (req, res) => {
   const v = accountValues(req.body || {});
+  // Senders on Kokal's own mail server stay there: editing their speed or signature never turns them into SMTP.
+  if (get('SELECT transport FROM mail_accounts WHERE id = ?', int(req.params.id))?.transport === 'direct') { delete v.transport; delete v.provider; }
   const keys = Object.keys(v);
   if (keys.length) run(`UPDATE mail_accounts SET ${keys.map((k) => `${k} = ?`).join(', ')} WHERE id = ?`, ...keys.map((k) => v[k]), int(req.params.id));
   resetPacing();
