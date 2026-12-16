@@ -10,8 +10,8 @@ import { applyLabel } from './lifecycle.js';
 
 export const CONNECTORS = {
   smtpprovider: { name: 'SMTPProvider', kind: 'smtp', smtp_host: 'smtp.smtpprovider.com', smtp_port: 587, smtp_secure: false, bounces: true,
-    user: 'SMTP username from your SMTPProvider dashboard', site: 'https://smtpprovider.com/smtp-server',
-    note: 'Copy the SMTP username and password from your SMTPProvider dashboard. Add your API token (profile page) too, so bounces there are marked here.' },
+    user: 'Username SMTPProvider gave you', site: 'https://smtpprovider.com/smtp-server',
+    note: 'Enter the host name, port, username and password SMTPProvider gave you (they replace the ones filled in here). Add your API token (profile page) too, so bounces there are marked here.' },
   smtpprovider_api: { name: 'SMTPProvider Send Mail API', kind: 'api', transport: 'smtpprovider', smtp_host: 'app.smtpprovider.com', smtp_port: 443, smtp_secure: true, bounces: true,
     site: 'https://smtpprovider.com/api-document',
     note: 'Sends over HTTPS with the API token from your SMTPProvider profile page: for servers where SMTP ports are closed. The API can\'t set Reply-To or thread headers: replies go to the From address, and follow-ups arrive as new emails.' },
