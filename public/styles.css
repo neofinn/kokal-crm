@@ -575,3 +575,8 @@ label.check > span { flex: 1; }
 .grid2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 16px; }
 .grid2 > .card { margin-top: 0; }
 .grid2 + .card { margin-top: 16px; }
+
+/* Settings → Connectors */
+.conn-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); gap: 10px; }
+.conn { display: flex; flex-direction: column; gap: 4px; padding: 12px; border: 1px solid var(--line, #e5e7eb); border-radius: 10px; }
+.conn .btn { align-self: flex-start; margin-top: 4px; }

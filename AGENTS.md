@@ -98,6 +98,10 @@ npm run package              # the zip given to companies, in dist/ (packs the l
   before is labelled Opened, no reply or Ignored (right after the sweep, and every 5 minutes). A campaign can pick its own
   template with a wait, or turn a step off (and the ones after). Sent as replies in the same thread from the same sender
   (`messages.step`, `kind = 'followup'`); they stop for anyone who replied, or whose company did, bounced, unsubscribed or left.
+* `src/mail/connectors.js`: third-party email services (Settings → Connectors). SMTP relays (SMTPProvider, Brevo, SendGrid,
+  Mailgun, SES, Mailjet, SMTP2GO, Elastic Email) are ordinary SMTP senders on 587/465/2525 (`mail_accounts.provider`), so they
+  never take port 25 turns. SMTPProvider's Send Mail API is `transport = 'smtpprovider'` (HTTPS, `api_token` encrypted; it
+  can't set Reply-To or thread headers). With a token, SMTPProvider's bounce report is read every 15 minutes (`syncBounces`).
 * `src/email-lock.js`: Email setup is for admins only; "Lock now" freezes it until an admin unlocks it with their password.
 * `src/mail/*`: direct sending (`direct.js`), the reply inbox (`inbound-server.js`, `receive.js`), reply
   classification and pacing.

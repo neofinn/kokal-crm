@@ -332,6 +332,12 @@ addColumn('contacts', 'email_status', 'TEXT');   // the last verification result
 // Follow-ups became automatic: a step saved as "not on" before then meant "not set", so it becomes automatic again.
 if (addColumn('templates', 'followup_step', 'INTEGER')) db.exec('DELETE FROM followup_steps WHERE active = 0 AND template_id IS NULL');
 addColumn('templates', 'followup_when', "TEXT NOT NULL DEFAULT 'any'");
+// Connectors (src/mail/connectors.js): which third-party service a sender goes through, its API token (encrypted),
+// and the last look at its bounce report.
+addColumn('mail_accounts', 'provider', 'TEXT');
+addColumn('mail_accounts', 'api_token', 'TEXT');
+addColumn('mail_accounts', 'bounce_sync_at', 'TEXT');
+addColumn('mail_accounts', 'bounce_sync_error', 'TEXT');
 }
 
 const opened = new Map();

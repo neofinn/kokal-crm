@@ -7,6 +7,7 @@ import { applyLabel, markContactStatus } from './lifecycle.js';
 import { throttleSignal } from './pacing.js';
 import { isMainAccount, defaultAccount, pauseAccount } from './queue.js';
 import { createDirectTransport } from './direct.js';
+import { smtpProviderTransport } from './connectors.js';
 
 const transports = new Map();
 /** Waits between tries when no receiving server answers: 5 tries over about 21 hours. */
@@ -21,6 +22,7 @@ function dkimFor(account) {
 }
 
 export function transportFor(account) {
+  if (account.transport === 'smtpprovider') return smtpProviderTransport(account);   // HTTPS API, signs itself
   const dkim = dkimFor(account);
   if (account.transport === 'direct') {
     const helo = getSettings().mail_host || undefined;
@@ -183,6 +185,13 @@ export async function sendQueued(msg) {
     if (err.code === 'KOKAL_BUSY') {
       run("UPDATE messages SET status='queued', attempts = MAX(0, attempts - 1), error=?, scheduled_at=datetime('now', '+2 minutes') WHERE id = ?", err.message, msg.id);
       return 'retry';
+    }
+    // The service refused the sender's login or token, or its hourly limit is reached: not the email's fault.
+    // The email waits, untouched, and the sender pauses so the rest don't fail one by one.
+    if (err.code === 'KOKAL_ACCOUNT') {
+      run("UPDATE messages SET status='queued', attempts = MAX(0, attempts - 1), error=? WHERE id = ?", `Paused: ${err.message.slice(0, 300)}`, msg.id);
+      pauseAccount(account.id, err.pauseMinutes || 60, err.message.slice(0, 200), { messageId: msg.id, contactId: msg.contact_id });
+      return 'throttled';
     }
     if (err.code === 'KOKAL_KEY') {
       run("UPDATE messages SET status='queued', attempts = MAX(0, attempts - 1), error=?, scheduled_at=datetime('now', '+15 minutes') WHERE id = ?", err.message, msg.id);
