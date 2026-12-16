@@ -164,7 +164,9 @@ CREATE TABLE IF NOT EXISTS settings (
 // ---- additive migrations (safe to run on every start)
 function addColumn(table, col, def) {
   const cols = db.prepare(`PRAGMA table_info(${table})`).all().map((c) => c.name);
-  if (!cols.includes(col)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${col} ${def}`);
+  if (cols.includes(col)) return false;
+  db.exec(`ALTER TABLE ${table} ADD COLUMN ${col} ${def}`);
+  return true;
 }
 // Sending speed / anti-throttling
 addColumn('mail_accounts', 'min_delay_sec', 'INTEGER NOT NULL DEFAULT 60');
@@ -326,6 +328,10 @@ CREATE TABLE IF NOT EXISTS scout_jobs (
 CREATE INDEX IF NOT EXISTS idx_scout_jobs_due ON scout_jobs(status, next_try_at);
 `);
 addColumn('contacts', 'email_status', 'TEXT');   // the last verification result (email_checks.status)
+// A template's follow-up category: which follow-up (1-5) and when (any | opened | not_opened). Used automatically.
+// Follow-ups became automatic: a step saved as "not on" before then meant "not set", so it becomes automatic again.
+if (addColumn('templates', 'followup_step', 'INTEGER')) db.exec('DELETE FROM followup_steps WHERE active = 0 AND template_id IS NULL');
+addColumn('templates', 'followup_when', "TEXT NOT NULL DEFAULT 'any'");
 }
 
 const opened = new Map();

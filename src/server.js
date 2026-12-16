@@ -75,7 +75,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     every(2000, () => processQueue(), 'queue');
     every(120000, () => pollAll(), 'inbox', 5000);
     every(6 * 3600e3, () => { refileDeadAddresses(); }, 'refile', 20000);
-    every(15 * 60e3, () => sweep(), 'sweep');
+    every(15 * 60e3, () => { const r = sweep(); if (r.ignored || r.opened_no_reply) followupRound(); }, 'sweep');   // a new label queues its follow-up at once
     every(5 * 60e3, () => followupRound(), 'followups', 45e3);   // campaign follow-ups that are due
     every(10 * 60e3, () => retryForwards(), 'forward');
     every(2 * 60e3, async () => { holdUncheckedKeys(); requeueUnreachable(); await checkWaitingKeys(); requeueKeyFailures(); }, 'keys', 3000);
