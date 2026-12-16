@@ -315,6 +315,71 @@ test('each project gets its own share of the server: the CRM 1 CPU and 512 MB by
   fs.rmSync(tmp, { recursive: true, force: true });
 });
 
+test('deletes on the server: a project with its data and websites, backed up first; never the CRM', () => {
+  const os = require_('node:os'); const path = require_('node:path');
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'kokal-del-'));
+  const bin = path.join(tmp, 'bin'); const dep = path.join(tmp, 'app', 'deploy'); const st = path.join(tmp, 'st');
+  const sites = path.join(tmp, 'sites'); const deleted = path.join(tmp, 'deleted');
+  for (const d of [bin, dep, st, sites]) fs.mkdirSync(d, { recursive: true });
+  const calls = path.join(tmp, 'calls');
+  // A fake Docker: the CRM is project "deploy" (container kokal1); Kokal TMS is project "tms".
+  fs.writeFileSync(path.join(bin, 'docker'), `#!/bin/bash
+echo "docker $*" >> ${calls}
+case "$*" in
+  "compose ps -q kokal") echo kokal1 ;;
+  *'com.docker.compose.project"}} kokal1') echo deploy ;;
+  *'com.docker.compose.project"}} tms-old') echo tms ;;
+  *'.Config.Image}} kokal1') echo kokal:latest ;;
+  "ps -aq --filter label=com.docker.compose.project=tms") echo tms1 ;;
+  "ps -aq --filter label=com.docker.compose.project=deploy") echo kokal1 ;;
+  "volume ls -q --filter label=com.docker.compose.project=tms") echo tms_db ;;
+  "volume ls -q --filter label=com.docker.compose.project=deploy") echo deploy_kokal-data ;;
+  *"project=tms --format {{.Names}}") echo tms-app ;;
+  *'.Mounts}}'*) echo "/srv/tms/uploads " ;;
+  *'.State.Status}} live') echo running ;;
+  *'.State.Status}} tms-old') echo exited ;;
+  *'.State.Status}}'*) exit 1 ;;
+  *"caddy validate"*) [ -f ${tmp}/broken ] && exit 1; exit 0 ;;
+esac
+exit 0
+`, { mode: 0o755 });
+  fs.writeFileSync(path.join(sites, 'tms.caddy'), 'tms.example.test {\n  reverse_proxy tms-app:3000\n}\n');
+  fs.writeFileSync(path.join(sites, 'other.caddy'), 'other.example.test {\n  reverse_proxy other-app:8080\n}\n');
+  const run = (line) => {
+    fs.writeFileSync(path.join(st, 'command'), `${line}\n`);
+    execFileSync('bash', [new URL('../deploy/commands.sh', import.meta.url).pathname], { env: { ...process.env, PATH: `${bin}:${process.env.PATH}`,
+      KOKAL_DIR: path.join(tmp, 'app'), KOKAL_UPDATE_DIR: st, KOKAL_CADDY_SITES: sites, KOKAL_DELETED_DIR: deleted } });
+    return JSON.parse(fs.readFileSync(path.join(st, 'commands.jsonl'), 'utf8').split('\n')[0]);
+  };
+  let r = run('del001 delete-project deploy');
+  assert.equal(r.ok, false); assert.match(r.output, /the CRM itself/);
+  assert.doesNotMatch(fs.readFileSync(calls, 'utf8'), /volume rm|rm -f/, 'nothing of the CRM touched');
+  r = run('del002 delete-project tms');
+  assert.equal(r.ok, true, r.output);
+  const log = fs.readFileSync(calls, 'utf8');
+  assert.ok(log.indexOf('tar kokal:latest czf /b/tms_db.tar.gz') < log.indexOf('volume rm tms_db'), 'backed up before deleted');
+  assert.match(log, /docker rm -f tms1/); assert.match(log, /docker volume rm tms_db/); assert.match(log, /caddy reload/);
+  assert.ok(!fs.existsSync(path.join(sites, 'tms.caddy')), 'its website removed');
+  assert.ok(fs.existsSync(path.join(sites, 'other.caddy')), 'other websites stay');
+  const bk = fs.readdirSync(deleted).find((d) => d.startsWith('tms-'));
+  assert.ok(fs.existsSync(path.join(deleted, bk, 'tms.caddy')), 'the site file is kept in the backup');
+  assert.match(r.output, /Folders on the server it used, left as they are: \/srv\/tms\/uploads/);
+  // A website whose removal breaks Caddy's settings goes back.
+  fs.writeFileSync(path.join(tmp, 'broken'), '');
+  r = run('del003 delete-site other.caddy');
+  assert.equal(r.ok, false); assert.ok(fs.existsSync(path.join(sites, 'other.caddy')), 'put back');
+  fs.rmSync(path.join(tmp, 'broken'));
+  r = run('del004 delete-site other.caddy');
+  assert.equal(r.ok, true); assert.ok(!fs.existsSync(path.join(sites, 'other.caddy')));
+  r = run('del005 delete-site ../../etc/passwd');
+  assert.equal(r.ok, false);
+  r = run('del006 delete-container live');
+  assert.equal(r.ok, false); assert.match(r.output, /only stopped containers/);
+  r = run('del007 delete-container tms-old');
+  assert.equal(r.ok, true); assert.match(fs.readFileSync(calls, 'utf8'), /docker rm tms-old/);
+  fs.rmSync(tmp, { recursive: true, force: true });
+});
+
 test('server commands on the server: only the fixed list, output kept safely, newest first', () => {
   const os = require_('node:os'); const path = require_('node:path');
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'kokal-cmd-'));

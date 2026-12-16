@@ -2192,6 +2192,31 @@ function renderUpdatesSoon() {
 
 /** Settings → Technician: lives on the server, checks every 5 minutes, fixes what is safe, emails admins the rest. */
 /** Server commands (Settings → Health checks): a fixed list the technician or an admin may run on the server. */
+/** Settings → Health checks → Server commands: what runs on the server (the last "List" result), each with Delete. */
+function deleteSection(c) {
+  const last = c.results.find((r) => r.command === 'projects' && r.ok);
+  const head = `<h3 class="small">Delete from this server</h3>
+    <p class="small muted">Another Kokal project (its containers, data and websites), a website, or a stopped container. A project's data and websites are backed up first, to /var/backups/kokal/deleted. The CRM itself is never deleted from here.</p>
+    <button class="btn sm" data-cmd="projects" ${c.waiting ? 'disabled' : ''}>${last ? 'List again' : 'List projects, websites and containers'}</button>`;
+  if (!last) return head;
+  const rows = String(last.output || '').split('\n').map((l) => l.split('\t')).filter((x) => x.length > 2);
+  const btn = (cmd, name) => `<button class="btn sm danger" data-del="${cmd}" data-name="${esc(name)}" ${c.waiting ? 'disabled' : ''}>Delete</button>`;
+  const projects = rows.filter((x) => x[0] === 'project');
+  const sites = rows.filter((x) => x[0] === 'site');
+  const boxes = rows.filter((x) => x[0] === 'container');
+  return `${head} <span class="small muted">as of ${esc(new Date(last.done_at).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' }))}</span>
+    <div class="table-wrap"><table><thead><tr><th>Project</th><th>Containers</th><th>Data volumes</th><th></th></tr></thead><tbody>
+    ${projects.map(([, n, all, up, vols, kind]) => `<tr><td><b>${esc(n)}</b>${kind === 'crm' ? ' <span class="badge b-active">this CRM</span>' : ''}</td><td>${esc(up)} running of ${esc(all)}</td>
+      <td class="small">${vols === '-' ? '<span class="muted">none</span>' : esc(vols.replace(/,/g, ', '))}</td><td style="text-align:right">${kind === 'crm' ? '<span class="small muted">protected</span>' : btn('delete-project', n)}</td></tr>`).join('') || '<tr><td colspan="4" class="muted">None.</td></tr>'}
+    </tbody></table></div>
+    <div class="table-wrap"><table><thead><tr><th>Website file</th><th>Addresses</th><th></th></tr></thead><tbody>
+    ${sites.map(([, f, hosts]) => `<tr><td><b>${esc(f)}</b></td><td class="small">${esc(hosts.replace(/,/g, ', '))}</td><td style="text-align:right">${btn('delete-site', f)}</td></tr>`).join('') || `<tr><td colspan="3" class="muted">No other websites. The CRM's own is part of the CRM.</td></tr>`}
+    </tbody></table></div>
+    ${boxes.length ? `<div class="table-wrap"><table><thead><tr><th>Stopped container</th><th>Status</th><th>Project</th><th></th></tr></thead><tbody>
+    ${boxes.map(([, n, st, p]) => `<tr><td><b>${esc(n)}</b></td><td class="small">${esc(st)}</td><td class="small">${p === '-' ? '' : esc(p)}</td><td style="text-align:right">${btn('delete-container', n)}</td></tr>`).join('')}
+    </tbody></table></div>` : ''}`;
+}
+
 async function renderCommands(after) {
   const box = $('#cmd-card');
   if (!box) return;
@@ -2201,11 +2226,12 @@ async function renderCommands(after) {
   const when = (t) => (t ? new Date(t).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' }) : '');
   const label = (n) => c.commands[n]?.label || n;
   box.innerHTML = `<h3 class="small">Server commands</h3>
-    <p class="small muted">A fixed list the technician runs by itself when needed, and you can run here. Never a free terminal: nothing here deletes data, turns the firewall off, opens ports or changes sending speed.</p>
+    <p class="small muted">A fixed list the technician runs by itself when needed, and you can run here. Never a free terminal: nothing here turns the firewall off, opens ports or changes sending speed. Only you can delete, below; the technician never does.</p>
     ${c.waiting ? '<p class="small"><span class="badge b-queued">running</span> The server is running a command. Results show here in a few seconds.</p>' : ''}
-    <div class="toolbar" style="flex-wrap:wrap">${Object.entries(c.commands).filter(([, v]) => !v.args).map(([k, v]) => `<button class="btn sm" data-cmd="${k}" title="${esc(v.text)}" ${c.waiting ? 'disabled' : ''}>${esc(v.label)}</button>`).join('')}</div>
+    <div class="toolbar" style="flex-wrap:wrap">${Object.entries(c.commands).filter(([k, v]) => !v.args && k !== 'projects').map(([k, v]) => `<button class="btn sm" data-cmd="${k}" title="${esc(v.text)}" ${c.waiting ? 'disabled' : ''}>${esc(v.label)}</button>`).join('')}</div>
     <form class="form" id="cmd-share"><div class="row"><label>CRM's CPUs<input name="cpus" value="1" inputmode="decimal"></label><label>Memory<input name="mem" value="512m"></label></div><div><button class="btn sm" ${c.waiting ? 'disabled' : ''}>Change the CRM's share</button>
       <button class="btn sm" type="button" data-cmd="logs" data-args="kokal" ${c.waiting ? 'disabled' : ''}>CRM logs</button> <button class="btn sm" type="button" data-cmd="logs" data-args="caddy" ${c.waiting ? 'disabled' : ''}>Caddy logs</button></div></form>
+    ${deleteSection(c)}
     ${c.results.length ? `<ul class="small">${c.results.slice(0, 8).map((r) => `<li><details><summary>${r.ok ? '<span class="badge b-replied">done</span>' : '<span class="badge b-bounced">failed</span>'} ${esc(label(r.command))}${r.args.trim() ? ` ${esc(r.args.trim())}` : ''} · ${esc(when(r.done_at))}</summary><pre class="small" style="white-space:pre-wrap;max-height:260px;overflow:auto">${esc(r.output || '')}</pre></details></li>`).join('')}</ul>` : ''}`;
   const ask = (command, args = []) => run(async () => {
     await api('POST', '/server/commands', { command, args });
@@ -2215,6 +2241,17 @@ async function renderCommands(after) {
   });
   $$('#cmd-card [data-cmd]').forEach((b) => b.addEventListener('click', () => ask(b.dataset.cmd, b.dataset.args ? [b.dataset.args] : [])));
   $('#cmd-share').addEventListener('submit', (e) => { e.preventDefault(); ask('set-share', [e.target.elements.cpus.value, e.target.elements.mem.value]); });
+  $$('#cmd-card [data-del]').forEach((b) => b.addEventListener('click', () => run(async () => {
+    const what = { 'delete-project': `the project ${b.dataset.name}: its containers, its data volumes (backed up first) and its websites`,
+      'delete-site': `the website ${b.dataset.name} (the app behind it keeps running)`, 'delete-container': `the stopped container ${b.dataset.name}` }[b.dataset.del];
+    const typed = prompt(`Delete ${what}?\n\nThis can't be undone from here. Type ${b.dataset.name} to confirm.`);
+    if (typed == null) return;
+    if (typed.trim() !== b.dataset.name) { toast('The name didn\'t match. Nothing was deleted.', true); return; }
+    await api('POST', '/server/commands', { command: b.dataset.del, args: [b.dataset.name], confirm: typed.trim() });
+    toast(`${label(b.dataset.del)}: sent to the server.`);
+    await renderCommands();
+    setTimeout(() => renderCommands(), 6000);
+  })));
   if (after) after();
 }
 

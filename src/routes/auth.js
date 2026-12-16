@@ -137,7 +137,7 @@ authPrivate.post('/updates/check', serverAdmin, wrap(async (req, res) => res.jso
 authPrivate.put('/updates/auto', serverAdmin, wrap(async (req, res) => res.json(setAutoUpdate(!!req.body?.auto))));
 // Server commands: a fixed list (src/server-commands.js), run by the server's deploy/commands.sh. Admins only.
 authPrivate.get('/server/commands', serverAdmin, (req, res) => res.json(commandStatus()));
-authPrivate.post('/server/commands', serverAdmin, wrap(async (req, res) => res.json(requestCommand(String(req.body?.command || ''), req.body?.args || [], req.user?.email || 'admin'))));
+authPrivate.post('/server/commands', serverAdmin, wrap(async (req, res) => res.json(requestCommand(String(req.body?.command || ''), req.body?.args || [], req.user?.email || 'admin', req.body?.confirm || ''))));
 const platformOnly = (req, res, next) => (isPlatformAdmin(req.user) ? next() : res.status(403).json({ error: 'Only platform admins can do this' }));
 authPrivate.get('/platform/workspaces', platformOnly, (req, res) => res.json({
   workspaces: listWorkspaces(), mail_host: config.mailHost, server_ip: config.serverIp, inbound: !!process.env.INBOUND_SMTP_PORT,
