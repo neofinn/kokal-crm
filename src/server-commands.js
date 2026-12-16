@@ -17,6 +17,16 @@ export const COMMANDS = {
   shares: { label: 'Show each project\'s share', text: 'CPU and memory every container on the server uses.' },
   'set-share': { label: 'Change the CRM\'s share', text: 'CPUs and memory, e.g. 1 and 512m.', args: true },
   logs: { label: 'Show logs', text: 'The last 80 lines of the CRM (kokal) or Caddy.', args: true },
+  projects: { label: 'List projects, websites and containers', text: 'What runs on this server, to choose what to delete.' },
+  // Deletes: only by an admin who typed the name again, never by the technician, never the CRM itself.
+  'delete-project': { label: 'Delete a project', text: 'Its containers, data volumes and websites. Backed up first.', args: true, confirm: true },
+  'delete-site': { label: 'Delete a website', text: 'Its Caddy site file. The app behind it keeps running.', args: true, confirm: true },
+  'delete-container': { label: 'Delete a stopped container', text: 'Its volumes stay.', args: true, confirm: true },
+};
+const NAME_RULES = {
+  'delete-project': [/^[a-z0-9][a-z0-9_-]{0,62}$/, 'Give a project\'s name.'],
+  'delete-site': [/^[A-Za-z0-9][A-Za-z0-9._-]{0,100}\.caddy$/, 'Give a website file, e.g. tms.caddy.'],
+  'delete-container': [/^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/, 'Give a container\'s name.'],
 };
 
 const dir = () => process.env.UPDATE_DIR || '';
@@ -31,6 +41,9 @@ export function commandLine(name, args = []) {
     if (a.length !== 2 || !/^\d+(\.\d+)?$/.test(a[0]) || !/^\d+[mMgG]$/.test(a[1])) throw Object.assign(new Error('Give CPUs and memory, e.g. 1 and 512m.'), { status: 400 });
   } else if (name === 'logs') {
     if (a.length !== 1 || !['kokal', 'caddy'].includes(a[0])) throw Object.assign(new Error('Logs of: kokal or caddy.'), { status: 400 });
+  } else if (NAME_RULES[name]) {
+    const [re, msg] = NAME_RULES[name];
+    if (a.length !== 1 || !re.test(a[0])) throw Object.assign(new Error(msg), { status: 400 });
   } else if (a.length) throw Object.assign(new Error(`${c.label} takes no arguments.`), { status: 400 });
   return [name, ...a].join(' ');
 }
@@ -48,9 +61,13 @@ export function commandStatus() {
   return { available: true, commands: COMMANDS, waiting, results };
 }
 
-/** Asks the server to run one command. by: who asked (an admin's email, or 'technician'). */
-export function requestCommand(name, args = [], by = 'admin') {
+/** Asks the server to run one command. by: who asked (an admin's email, or 'technician'). A delete needs its name typed again (confirm). */
+export function requestCommand(name, args = [], by = 'admin', confirm = '') {
   const line = commandLine(name, args);
+  if (COMMANDS[name].confirm) {
+    if (by === 'technician') throw Object.assign(new Error('The technician never deletes anything.'), { status: 403 });
+    if (String(confirm).trim() !== line.split(' ')[1]) throw Object.assign(new Error('Type the name again to confirm the delete.'), { status: 400 });
+  }
   if (!dir() || !fs.existsSync(dir())) throw Object.assign(new Error('Server commands need the installer\'s helper. Run the install line again on the server once.'), { status: 400 });
   if (fs.existsSync(file('command'))) throw Object.assign(new Error('The server is still running the last command. Try again in a minute.'), { status: 409 });
   const id = crypto.randomBytes(6).toString('hex');

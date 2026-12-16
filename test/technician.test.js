@@ -111,3 +111,20 @@ test('server commands: a fixed list, checked on both sides, and the technician r
   fs.rmSync(path.join(up, 'command'));
   assert.deepEqual(tech.serverCommands(report([], {}), {}, t0), []);
 });
+
+test('deletes: only what an admin names and types again, never by the technician, names checked', async () => {
+  const cmd = await import('../src/server-commands.js');
+  const up = process.env.UPDATE_DIR;
+  fs.rmSync(path.join(up, 'command'), { force: true });
+  assert.throws(() => cmd.commandLine('delete-project', ['tms; rm -rf /']), /project's name/);
+  assert.throws(() => cmd.commandLine('delete-project', ['../etc']), /project's name/);
+  assert.throws(() => cmd.commandLine('delete-site', ['/etc/caddy/Caddyfile']), /website file/);
+  assert.throws(() => cmd.commandLine('delete-site', ['tms.conf']), /website file/);
+  assert.throws(() => cmd.commandLine('delete-container', ['a b']), /container's name/);
+  assert.throws(() => cmd.requestCommand('delete-project', ['tms'], 'admin@acme.test', 'tm'), /Type the name again/);
+  assert.throws(() => cmd.requestCommand('delete-project', ['tms'], 'technician', 'tms'), /never deletes/);
+  assert.ok(!fs.existsSync(path.join(up, 'command')), 'nothing asked');
+  cmd.requestCommand('delete-site', ['tms.caddy'], 'admin@acme.test', 'tms.caddy');
+  assert.match(fs.readFileSync(path.join(up, 'command'), 'utf8'), / delete-site tms\.caddy\n$/);
+  fs.rmSync(path.join(up, 'command'));
+});
