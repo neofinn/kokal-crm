@@ -30,7 +30,7 @@ import { unreadableKeys, renewUnreadableKeys, waitingKeys, checkWaitingKeys } fr
 import { tmsLink, setTmsLink, testTms, pushTms, queueAllActive, queueCompany, tmsCustomerId } from '../tms.js';
 import { config } from '../config.js';
 import { ROLES, STAGES, assignCompany, convertCompany, convertFromContact, setStage, releaseMember, teamOverview, handoverEmail } from '../team.js';
-import { followupView, saveFollowups, followupRound, AUDIENCES } from '../followups.js';
+import { followupView, saveFollowups, followupRound, categoryTemplates, AUDIENCES, WHEN } from '../followups.js';
 
 export const api = express.Router();
 placeRoutes(api);
@@ -460,6 +460,12 @@ api.post('/import/commit', (req, res) => {
 });
 
 // ---------------------------------------------------------------- templates
+/** A template's follow-up category from the request: [step 1-5 or null, when]. */
+function followupCategory(b = {}) {
+  const step = int(b.followup_step, 0);
+  if (!(step >= 1 && step <= 5)) return [null, 'any'];
+  return [step, WHEN[b.followup_when] ? b.followup_when : 'any'];
+}
 api.get('/templates', (req, res) => {
   res.json(all(`SELECT t.*, (SELECT COUNT(*) FROM messages m WHERE m.template_id = t.id AND m.sent_at IS NOT NULL) sent,
       (SELECT COUNT(*) FROM messages m WHERE m.template_id = t.id AND m.first_opened_at IS NOT NULL) opened,
@@ -469,12 +475,16 @@ api.get('/templates', (req, res) => {
 api.post('/templates', (req, res) => {
   const { name, subject, body } = req.body || {};
   if (!name || !subject || !body) return res.status(400).json({ error: 'Name, subject and body are required' });
-  const r = run('INSERT INTO templates (name, subject, body) VALUES (?, ?, ?)', name, subject, body);
+  const [step, when] = followupCategory(req.body);
+  const r = run('INSERT INTO templates (name, subject, body, followup_step, followup_when) VALUES (?, ?, ?, ?, ?)', name, subject, body, step, when);
+  if (step) setImmediate(() => { if (followupRound()) processQueue().catch(() => {}); });
   res.json(get('SELECT * FROM templates WHERE id = ?', Number(r.lastInsertRowid)));
 });
 api.put('/templates/:id', (req, res) => {
   const { name, subject, body } = req.body || {};
-  run("UPDATE templates SET name = ?, subject = ?, body = ?, updated_at = datetime('now') WHERE id = ?", name, subject, body, int(req.params.id));
+  const [step, when] = followupCategory(req.body);
+  run("UPDATE templates SET name = ?, subject = ?, body = ?, followup_step = ?, followup_when = ?, updated_at = datetime('now') WHERE id = ?", name, subject, body, step, when, int(req.params.id));
+  if (step) setImmediate(() => { if (followupRound()) processQueue().catch(() => {}); });
   res.json(get('SELECT * FROM templates WHERE id = ?', int(req.params.id)));
 });
 api.delete('/templates/:id', (req, res) => {
@@ -697,11 +707,22 @@ api.get('/campaigns', (req, res) => {
     FROM (SELECT m.campaign_id, m.contact_id, MAX(m.replied_at IS NOT NULL) replied, MAX(m.first_opened_at IS NOT NULL) opened,
         MAX(m.sent_at IS NOT NULL) sent, MAX(m.label IN ('bounced','blocked','unsubscribed','left_company')) dead
       FROM messages m WHERE m.campaign_id IS NOT NULL GROUP BY m.campaign_id, m.contact_id) GROUP BY campaign_id`).map((r) => [r.campaign_id, r]));
-  const steps = all('SELECT campaign_id, COUNT(*) n FROM followup_steps WHERE active = 1 GROUP BY campaign_id');
-  const on = new Map(steps.map((r) => [r.campaign_id, r.n]));
-  res.json(rows.map((r) => ({ ...r, ...(people.get(r.id) || { replied: 0, opened_no_reply: 0, no_response: 0 }), followups_on: on.get(r.id) || 0 })));
+  // Follow-up steps that will go out: automatic ones need a template of their category; they stop at the first step turned off.
+  const cats = categoryTemplates();
+  const saved = new Map();
+  for (const x of all('SELECT * FROM followup_steps')) { if (!saved.has(x.campaign_id)) saved.set(x.campaign_id, new Map()); saved.get(x.campaign_id).set(x.step, x); }
+  const stepsOn = (cid) => {
+    let n = 0;
+    for (const s of [1, 2, 3, 4, 5]) {
+      const x = saved.get(cid)?.get(s);
+      if (x && !x.active) break;
+      if (x?.template_id || cats[s].opened || cats[s].not_opened) n++; else break;
+    }
+    return n;
+  };
+  res.json(rows.map((r) => ({ ...r, ...(people.get(r.id) || { replied: 0, opened_no_reply: 0, no_response: 0 }), followups_on: stepsOn(r.id) })));
 });
-api.get('/campaigns/:id/followups', (req, res) => res.json({ steps: followupView(int(req.params.id)), audiences: AUDIENCES }));
+api.get('/campaigns/:id/followups', (req, res) => res.json({ steps: followupView(int(req.params.id)), audiences: AUDIENCES, when: WHEN }));
 api.put('/campaigns/:id/followups', wrap(async (req, res) => {
   const steps = saveFollowups(int(req.params.id), req.body?.steps);
   const queued = followupRound();

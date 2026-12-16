@@ -1467,8 +1467,8 @@ async function renderScout() {
 async function renderTemplates() {
   const tpls = await templates(true);
   view.innerHTML = `<div class="head"><h1>Email templates</h1><div class="spacer"></div><a class="btn primary" href="#/templates/new">New template</a></div>
-    <div class="table-wrap">${tpls.length ? `<table><thead><tr><th>Template</th><th>Subject</th><th>Sent</th><th>Opened</th><th>Replied</th><th></th></tr></thead><tbody>
-    ${tpls.map((t) => `<tr class="click" data-id="${t.id}"><td><b>${esc(t.name)}</b></td><td>${esc(t.subject)}</td><td>${t.sent}</td>
+    <div class="table-wrap">${tpls.length ? `<table><thead><tr><th>Template</th><th>Subject</th><th>Follow-up category</th><th>Sent</th><th>Opened</th><th>Replied</th><th></th></tr></thead><tbody>
+    ${tpls.map((t) => `<tr class="click" data-id="${t.id}"><td><b>${esc(t.name)}</b></td><td>${esc(t.subject)}</td><td>${t.followup_step ? `${FU_NAMES[t.followup_step]}<div class="sub">${esc(FU_WHEN[t.followup_when] || FU_WHEN.any)}</div>` : '<span class="muted">–</span>'}</td><td>${t.sent}</td>
       <td>${t.sent ? pct(t.opened / t.sent) : '—'}</td><td>${t.sent ? pct(t.replied / t.sent) : '—'}</td>
       <td style="text-align:right"><button class="btn sm danger" data-action="del-tpl" data-id="${t.id}">Delete</button></td></tr>`).join('')}</tbody></table>`
     : '<div class="empty">No templates yet. <a href="#/templates/new">Create one</a> to start sending.</div>'}</div>`;
@@ -1487,6 +1487,10 @@ async function renderTemplateEditor(id) {
         <label>Template name<input name="name" required value="${esc(t.name)}" placeholder="e.g. Intro — logistics"></label>
         <label>Subject<input name="subject" required value="${esc(t.subject)}"></label>
         <label>Body <span class="small">(plain text or HTML)</span><textarea name="body" required>${esc(t.body)}</textarea></label>
+        <fieldset class="fu-cat"><legend>Follow-up category</legend>
+          <div class="row"><label>Use as<select name="followup_step"><option value="">Not a follow-up</option>${FU_NAMES.slice(1).map((n, k) => `<option value="${k + 1}" ${t.followup_step === k + 1 ? 'selected' : ''}>${n}</option>`).join('')}</select></label>
+          <label>When<select name="followup_when">${Object.entries(FU_WHEN).map(([k, v]) => `<option value="${k}" ${(t.followup_when || 'any') === k ? 'selected' : ''}>${v}</option>`).join('')}</select></label></div>
+          <p class="small muted">Sent by itself, in the same thread, as soon as the email before is labelled <i>Opened, no reply</i> or <i>Ignored</i> (no response). Only the body is used: the subject stays “Re: …” of the first email.</p></fieldset>
         <div><h3>Insert variable</h3><div class="chips">${VARS.map((v) => `<button type="button" class="chip" data-v="${v}">{{${v}}}</button>`).join('')}</div>
           <p class="small muted">Use <code>{{first_name|there}}</code> to fall back to “there” when a value is missing. Any imported column is also available, e.g. <code>{{linkedin}}</code>.
           For alternate contacts found in auto-replies, <code>{{referred_by_name}}</code> is the person who referred them.</p></div>
@@ -1510,7 +1514,7 @@ async function renderTemplateEditor(id) {
   refresh();
   f.addEventListener('submit', (e) => run(async () => {
     e.preventDefault();
-    const body = { name: f.name.value, subject: f.subject.value, body: f.body.value };
+    const body = { name: f.name.value, subject: f.subject.value, body: f.body.value, followup_step: f.followup_step.value, followup_when: f.followup_when.value };
     if (id === 'new') { const r = await api('POST', '/templates', body); toast('Template created'); go(`#/templates/${r.id}`); } else { await api('PUT', `/templates/${id}`, body); toast('Saved'); }
     cache.templates = null;
   }));
@@ -1518,6 +1522,7 @@ async function renderTemplateEditor(id) {
 
 // ------------------------------------------------------------------ campaigns
 const FU_NAMES = ['First email', '1st follow-up', '2nd follow-up', '3rd follow-up', '4th follow-up', 'Final reminder'];
+const FU_WHEN = { any: 'Opened, no reply or no response', opened: 'Opened, no reply', not_opened: 'No response (not opened)' };
 async function renderCampaigns() {
   const cs = await GET('/campaigns');
   const r = (n, d) => (d ? `${n || 0} <span class="muted small">${pct((n || 0) / d)}</span>` : n || 0);
@@ -1535,16 +1540,29 @@ async function renderCampaigns() {
 
 /** A campaign's follow-up steps: on or off, template, wait, who gets it, and what each sent. */
 function followupCard(f, tpls) {
+  const autoText = (a) => (a.opened || a.not_opened
+    ? [a.opened && `Opened, no reply: <b>${esc(a.opened.name)}</b>`, a.not_opened && `No response: <b>${esc(a.not_opened.name)}</b>`].filter(Boolean).join('<br>')
+    : '<span class="err">No template in this category yet.</span> <a href="#/templates">Give one a category</a>');
   return `<section class="card" id="fu-card"><h2>Follow-ups</h2>
-    <p class="muted small">Each goes out as a reply in the same thread (“Re: …”), from the same sender, in sending hours. They stop for anyone who replies (or whose company does), bounces, unsubscribes or leaves. The template's subject isn't used.</p>
-    <form id="fu-form"><div class="table-wrap"><table><thead><tr><th>Step</th><th>On</th><th>Template</th><th>Wait</th><th>Who gets it</th><th>Sent</th><th>Opened</th><th>Replied</th></tr></thead><tbody>
+    <p class="muted small"><b>Automatic:</b> as soon as an email is labelled <i>Opened, no reply</i> or <i>Ignored</i>, the next follow-up is queued with the template of that category (Templates → follow-up category).
+      Each goes out as a reply in the same thread (“Re: …”), from the same sender, in sending hours. They stop for anyone who replies (or whose company does), bounces, unsubscribes or leaves.</p>
+    <form id="fu-form"><div class="table-wrap"><table><thead><tr><th>Step</th><th>Template</th><th>When</th><th>Sent</th><th>Opened</th><th>Replied</th></tr></thead><tbody>
     ${f.steps.map((x) => `<tr data-step="${x.step}"><td class="nowrap"><b>${esc(x.name)}</b>${x.queued ? `<div class="sub">${x.queued} queued</div>` : ''}</td>
-      <td><input type="checkbox" name="active" ${x.active ? 'checked' : ''} aria-label="${esc(x.name)} on"></td>
-      <td><select name="template_id"><option value="">Choose…</option>${tpls.map((t) => `<option value="${t.id}" ${t.id === x.template_id ? 'selected' : ''}>${esc(t.name)}</option>`).join('')}</select></td>
-      <td class="nowrap"><input name="wait_days" type="number" min="1" max="60" value="${x.wait_days}" style="width:4.5em"> days after the ${x.step === 1 ? 'first email' : 'one before'}</td>
-      <td><select name="audience">${Object.entries(f.audiences).map(([k, v]) => `<option value="${k}" ${k === x.audience ? 'selected' : ''}>${esc(v)}</option>`).join('')}</select></td>
+      <td><select name="how" aria-label="${esc(x.name)}"><option value="auto" ${x.mode === 'auto' ? 'selected' : ''}>Automatic</option><option value="off" ${x.mode === 'off' ? 'selected' : ''}>Off</option>
+        <optgroup label="Always this template">${tpls.map((t) => `<option value="${t.id}" ${x.mode === 'template' && t.id === x.template_id ? 'selected' : ''}>${esc(t.name)}</option>`).join('')}</optgroup></select></td>
+      <td class="small"><div data-show="auto">${autoText(x.auto)}</div><div data-show="off" class="muted">Not sent${x.step < 5 ? ', nor the ones after' : ''}.</div>
+        <div data-show="template" class="nowrap"><input name="wait_days" type="number" min="1" max="60" value="${x.wait_days}" style="width:4.5em"> days after the ${x.step === 1 ? 'first email' : 'one before'}, to
+        <select name="audience">${Object.entries(f.audiences).map(([k, v]) => `<option value="${k}" ${k === x.audience ? 'selected' : ''}>${esc(v)}</option>`).join('')}</select></div></td>
       <td>${x.sent}</td><td>${x.sent ? pct(x.opened / x.sent) : ''}</td><td>${x.replied || ''}</td></tr>`).join('')}
     </tbody></table></div><div class="toolbar"><button class="btn primary">Save follow-ups</button></div></form></section>`;
+}
+/** Shows each step's automatic templates, "off" note or wait and audience, by its choice. */
+function followupShow() {
+  $$('#fu-form tr[data-step]').forEach((tr) => {
+    const v = tr.querySelector('[name=how]').value;
+    const mode = v === 'auto' || v === 'off' ? v : 'template';
+    tr.querySelectorAll('[data-show]').forEach((el) => { el.hidden = el.dataset.show !== mode; });
+  });
 }
 
 async function renderCampaign(id, query) {
@@ -1575,10 +1593,16 @@ async function renderCampaign(id, query) {
       <td class="nowrap">${m.sent_at ? fmtDate(m.sent_at) : `<span class="muted">${m.status === 'queued' ? `scheduled ${fmtDate(m.scheduled_at)}` : esc(m.status)}</span>`}</td>
       <td>${m.open_count || ''}</td><td>${m.click_count || ''}</td><td><button class="link small" data-action="view-message" data-id="${m.id}">View</button></td></tr>`).join('')}</tbody></table>` : '<div class="empty">Nothing here.</div>'}</div>`;
   $('#refresh').addEventListener('click', route);
+  followupShow();
+  $('#fu-form').addEventListener('change', followupShow);
   $('#fu-form').addEventListener('submit', (e) => run(async () => {
     e.preventDefault();
-    const steps = $$('#fu-form tr[data-step]').map((tr) => ({ step: Number(tr.dataset.step), active: tr.querySelector('[name=active]').checked,
-      template_id: Number(tr.querySelector('[name=template_id]').value) || null, wait_days: Number(tr.querySelector('[name=wait_days]').value), audience: tr.querySelector('[name=audience]').value }));
+    const steps = $$('#fu-form tr[data-step]').map((tr) => {
+      const v = tr.querySelector('[name=how]').value;
+      const mode = v === 'auto' || v === 'off' ? v : 'template';
+      return { step: Number(tr.dataset.step), mode, template_id: mode === 'template' ? Number(v) : null,
+        wait_days: Number(tr.querySelector('[name=wait_days]').value), audience: tr.querySelector('[name=audience]').value };
+    });
     const r = await api('PUT', `/campaigns/${id}/followups`, { steps });
     toast(r.queued ? `Saved. ${r.queued} follow-ups were due and are queued.` : 'Saved. Follow-ups are queued as they come due.');
     route();

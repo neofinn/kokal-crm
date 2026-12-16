@@ -54,16 +54,18 @@ function campaign(name, emails, daysAgo = 4) {
 }
 const queuedFor = (cid, step) => db.all("SELECT * FROM messages WHERE campaign_id = ? AND step = ? AND status = 'queued' ORDER BY to_email", cid, step);
 
-test('steps need a template to be on, and are turned on in order', () => {
+test('a step is automatic, a chosen template, or off; steps go out in order', () => {
   const { cid } = campaign('order', [['a@order.test']]);
   const t = tpl('f1', 'x', 'Following up');
-  assert.throws(() => fu.saveFollowups(cid, [{ step: 1, active: true, wait_days: 3, audience: 'no_reply' }]), /choose a template/);
-  assert.throws(() => fu.saveFollowups(cid, [{ step: 2, active: true, template_id: t, wait_days: 3, audience: 'no_reply' }]), /Turn on 1st follow-up before 2nd follow-up/);
-  assert.throws(() => fu.saveFollowups(cid, [{ step: 1, active: true, template_id: t, wait_days: 0, audience: 'no_reply' }]), /between 1 and 60 days/);
-  assert.throws(() => fu.saveFollowups(cid, [{ step: 1, active: true, template_id: t, wait_days: 3, audience: 'everyone' }]), /choose who gets it/);
-  const v = fu.saveFollowups(cid, [{ step: 1, active: true, template_id: t, wait_days: 3, audience: 'no_reply' }, { step: 2, active: true, template_id: t, wait_days: 4, audience: 'opened_no_reply' }]);
-  assert.deepEqual(v.map((x) => [x.name, x.active]), [['1st follow-up', true], ['2nd follow-up', true], ['3rd follow-up', false], ['4th follow-up', false], ['Final reminder', false]]);
+  assert.deepEqual(fu.followupView(cid).map((x) => x.mode), ['auto', 'auto', 'auto', 'auto', 'auto'], 'automatic by default');
+  assert.throws(() => fu.saveFollowups(cid, [{ step: 1, mode: 'template', wait_days: 3, audience: 'no_reply' }]), /choose a template/);
+  assert.throws(() => fu.saveFollowups(cid, [{ step: 1, mode: 'off' }, { step: 2, mode: 'template', template_id: t, wait_days: 3, audience: 'no_reply' }]), /Turn on 1st follow-up before 2nd follow-up/);
+  assert.throws(() => fu.saveFollowups(cid, [{ step: 1, mode: 'template', template_id: t, wait_days: 0, audience: 'no_reply' }]), /between 1 and 60 days/);
+  assert.throws(() => fu.saveFollowups(cid, [{ step: 1, mode: 'template', template_id: t, wait_days: 3, audience: 'everyone' }]), /choose who gets it/);
+  const v = fu.saveFollowups(cid, [{ step: 1, mode: 'template', template_id: t, wait_days: 3, audience: 'no_reply' }, { step: 2, mode: 'template', template_id: t, wait_days: 4, audience: 'opened_no_reply' }, { step: 4, mode: 'off' }]);
+  assert.deepEqual(v.map((x) => [x.name, x.mode]), [['1st follow-up', 'template'], ['2nd follow-up', 'template'], ['3rd follow-up', 'auto'], ['4th follow-up', 'off'], ['Final reminder', 'auto']]);
   assert.equal(v[1].audience, 'opened_no_reply');
+  assert.throws(() => fu.saveFollowups(cid, [{ step: 5, mode: 'template', template_id: t, wait_days: 3, audience: 'no_reply' }]), /Turn on 4th follow-up before Final reminder/, 'the saved steps count too');
 });
 
 test('a follow-up is queued only when due, for people who did not reply, from the same sender, as a reply to the first email', () => {
@@ -96,7 +98,7 @@ test('who gets it: opened with no reply, or did not open', () => {
   fu.saveFollowups(cid, [{ step: 1, active: true, template_id: t, wait_days: 3, audience: 'opened_no_reply' }]);
   fu.followupRound();
   assert.deepEqual(queuedFor(cid, 1).map((m) => m.to_email), ['opener@aud.test']);
-  fu.saveFollowups(cid, [{ step: 1, active: false, template_id: t, wait_days: 3, audience: 'opened_no_reply' }]);
+  fu.saveFollowups(cid, [{ step: 1, mode: 'off' }]);
   assert.equal(queuedFor(cid, 1).length, 0, 'turning a step off cancels what it queued');
   db.run("DELETE FROM messages WHERE campaign_id = ? AND step = 1", cid);
   fu.saveFollowups(cid, [{ step: 1, active: true, template_id: t, wait_days: 3, audience: 'not_opened' }]);
@@ -136,4 +138,36 @@ test('the next step waits for the one before, and the email threads as Re: with 
   assert.equal(v[0].sent, 1);
   assert.equal(v[1].sent, 1);
   assert.ok(ids['pat@chain.test']);
+});
+
+test('automatic: a template with a follow-up category goes out as soon as the email before is labelled', async () => {
+  const { sweep } = await import('../src/mail/lifecycle.js');
+  const { cid, ids } = campaign('auto', [['opener@auto.test'], ['sleeper@auto.test'], ['fresh@auto.test'], ['quiet@auto.test']], 6);
+  db.run("UPDATE messages SET first_opened_at = datetime('now', '-5 days'), open_count = 1, label = 'opened' WHERE id = ?", ids['opener@auto.test']);
+  db.run("UPDATE messages SET sent_at = datetime('now', '-1 day') WHERE id = ?", ids['fresh@auto.test']);
+  fu.saveFollowups(cid, [{ step: 1, mode: 'auto' }, { step: 2, mode: 'off' }]);
+  const off = campaign('autooff', [['nobody@autooff.test']], 6).cid;
+  fu.saveFollowups(off, [{ step: 1, mode: 'off' }]);
+  const opened = Number(db.run("INSERT INTO templates (name, subject, body, followup_step, followup_when) VALUES ('Saw it?', 'x', 'You opened it', 1, 'opened')").lastInsertRowid);
+  const silent = Number(db.run("INSERT INTO templates (name, subject, body, followup_step, followup_when) VALUES ('Bump', 'x', 'Bumping this', 1, 'not_opened')").lastInsertRowid);
+  db.run("INSERT INTO templates (name, subject, body, followup_step, followup_when) VALUES ('Second', 'x', 'Again', 2, 'any')");
+  fu.followupRound();
+  assert.equal(queuedFor(cid, 1).length, 0, 'nothing before the label');
+  sweep();   // labels: opener -> Opened, no reply; sleeper and quiet -> Ignored; fresh is too new
+  fu.followupRound();
+  const q = queuedFor(cid, 1);
+  assert.deepEqual(q.map((m) => [m.to_email, m.template_id]), [['opener@auto.test', opened], ['quiet@auto.test', silent], ['sleeper@auto.test', silent]]);
+  assert.ok(q.every((m) => m.kind === 'followup' && m.parent_id), 'replies in the thread');
+  assert.equal(queuedFor(off, 1).length, 0, 'a campaign that turned the step off gets none');
+  const v = fu.followupView(cid);
+  assert.equal(v[0].auto.opened.name, 'Saw it?');
+  assert.equal(v[0].auto.not_opened.name, 'Bump');
+  assert.equal(v[1].mode, 'off');
+  // 2nd follow-up: turned off here, so nothing more even once the 1st is labelled.
+  db.run("UPDATE messages SET status = 'sent', sent_at = datetime('now', '-6 days'), label = 'ignored' WHERE campaign_id = ? AND step = 1", cid);
+  fu.followupRound();
+  assert.equal(queuedFor(cid, 2).length, 0);
+  fu.saveFollowups(cid, [{ step: 2, mode: 'auto' }]);
+  fu.followupRound();
+  assert.equal(queuedFor(cid, 2).length, 3, 'the 2nd goes out with the "either" template once on');
 });
