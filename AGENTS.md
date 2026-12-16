@@ -93,13 +93,17 @@ npm run package              # the zip given to companies, in dist/ (packs the l
 * `src/verify.js`: checks addresses with their mail server (RCPT TO, never DATA) before sending; by default only
   confirmed addresses are emailed (`verify_before_send`). `src/scout.js`: the Prospect scout finds a work email from
   a name and company website by trying the usual patterns the same way. Both take port 25 turns.
+* `src/followups.js`: a campaign's follow-ups (1st–4th follow-up, Final reminder), each with a template, a wait and who gets
+  it (no reply, opened with no reply, didn't open). Queued every 5 minutes as replies in the same thread from the same
+  sender (`messages.step`, `kind = 'followup'`); they stop for anyone who replied, or whose company did, bounced, unsubscribed or left.
 * `src/email-lock.js`: Email setup is for admins only; "Lock now" freezes it until an admin unlocks it with their password.
 * `src/mail/*`: direct sending (`direct.js`), the reply inbox (`inbound-server.js`, `receive.js`), reply
   classification and pacing.
 * `src/import/*`: CSV and Excel import.
 * `src/places.js`: 34,000 real cities with their time zones (`src/data/places.js`, generated from GeoNames by
   `scripts/build-places.mjs`). `src/timezones.js`: a company's time zone from its office location or website; `src/mail/pacing.js` has the sending-hours rules.
-* `public/app.js`: the whole UI. `public/dnspdf.js` builds the DNS settings PDF.
+* `public/app.js`: the whole UI. Pages are live: every 5 s the page asks `GET /api/live` (`liveVersion` in `src/db.js`, a
+  counter that moves on writes to the tables pages show) and redraws in place when it changed, never while someone types, picks rows or has a window open. `public/dnspdf.js` builds the DNS settings PDF.
 * `src/tms.js`: the link to Kokal TMS (github.com/neofinn/kokal-tms). Active accounts are queued in `tms_outbox` and
   sent, signed, to the TMS, which creates the customer profile. Keep its signature format in step with the TMS's `src/crm.js`.
 * `src/dns/`: the CRM's own DNS server, authoritative only for the sending subdomains and reply domain

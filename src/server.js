@@ -10,6 +10,7 @@ import { tracking } from './routes/tracking.js';
 import { processQueue } from './mail/queue.js';
 import { pollAll, refileDeadAddresses } from './mail/inbox.js';
 import { sweep } from './mail/lifecycle.js';
+import { followupRound } from './followups.js';
 import { startInboundServer } from './mail/inbound-server.js';
 import { retryForwards } from './mail/receive.js';
 import { requeueKeyFailures, requeueUnreachable } from './mail/sender.js';
@@ -75,6 +76,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     every(120000, () => pollAll(), 'inbox', 5000);
     every(6 * 3600e3, () => { refileDeadAddresses(); }, 'refile', 20000);
     every(15 * 60e3, () => sweep(), 'sweep');
+    every(5 * 60e3, () => followupRound(), 'followups', 45e3);   // campaign follow-ups that are due
     every(10 * 60e3, () => retryForwards(), 'forward');
     every(2 * 60e3, async () => { holdUncheckedKeys(); requeueUnreachable(); await checkWaitingKeys(); requeueKeyFailures(); }, 'keys', 3000);
     every(60e3, () => pushTms(), 'tms', 10000);

@@ -129,11 +129,17 @@ export async function sendQueued(msg) {
   if (account.transport === 'direct' && settings.reply_domain) {
     mail.envelope = { from: `bounce+${msg.token}@${settings.reply_domain}`, to: [msg.to_email] };
   }
-  // Return follow-ups thread onto the original conversation.
-  if (msg.kind === 'return_followup' && parent?.message_id) {
+  // Follow-ups (campaign steps and back-in-office ones) thread onto the original conversation: "Re: <first subject>",
+  // In-Reply-To the email before, References the whole chain.
+  if ((msg.kind === 'return_followup' || msg.kind === 'followup') && parent?.message_id) {
+    const chain = [];
+    for (let p = parent, n = 0; p && n < 10; p = p.parent_id ? get('SELECT id, parent_id, message_id FROM messages WHERE id = ?', p.parent_id) : null, n++) {
+      if (p.message_id) chain.unshift(p.message_id);
+    }
     mail.inReplyTo = parent.message_id;
-    mail.references = [parent.message_id];
+    mail.references = chain;
     if (!/^re:/i.test(parent.subject || '')) mail.subject = subject = `Re: ${parent.subject || subject}`;
+    else mail.subject = subject = parent.subject;
   }
 
   run("UPDATE messages SET status='sending', attempts = attempts + 1 WHERE id = ?", msg.id);

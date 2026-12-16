@@ -418,7 +418,8 @@ function parseHash() {
   const [p, qs] = h.split('?');
   return { path: p, query: Object.fromEntries(new URLSearchParams(qs || '')) };
 }
-async function route() {
+async function route(opts = {}) {
+  const soft = opts?.soft === true;
   const { path, query } = parseHash();
   if (ME.install_required) return installScreen();
   if (AUTH_PATHS.includes(path) || !$('#login').classList.contains('hidden')) {
@@ -431,11 +432,15 @@ async function route() {
     if (m) {
       $$('[data-nav]').forEach((a) => a.classList.toggle('active', a.dataset.nav === nav));
       document.title = `${NAV_TITLES[nav] || '' + APP + ''} · ${APP}`;
+      if (soft) return liveRender(() => fn(...m.slice(1), query));
       $('#shell').classList.remove('nav-open');
       if (!$('#modal').classList.contains('hidden')) closeModal();
       window.scrollTo(0, 0);
+      LIVE.dirty = false;
+      const lv = GET('/live').then((r) => r.v, () => null);   // taken before the page's data, so nothing is missed
       view.innerHTML = '<div class="empty">Loading…</div>';
       try { await fn(...m.slice(1), query); } catch (e) { view.innerHTML = `<div class="card err">${esc(e.message)}</div>`; }
+      LIVE.v = (await lv) ?? LIVE.v;
       refreshNeeds();
       return;
     }
@@ -451,6 +456,49 @@ async function refreshNeeds() {
   } catch { /* not signed in yet */ }
 }
 setInterval(refreshNeeds, 60000);
+
+// ---------------------------------------------------------------- live pages
+// Pages update in place when their data changes: no reload, no "Loading…", the scroll stays where it is.
+// The server's /live number moves whenever a contact, email, reply or campaign changes; the open page is then
+// drawn again quietly. Never while you type, pick rows, select text or have a window open.
+const LIVE_PAGES = new Set(['dashboard', 'contacts', 'companies', 'lists', 'scout', 'campaigns', 'inbox', 'team']);
+const LIVE = { v: null, dirty: false, soft: false, pane: null, busy: false };
+const livePage = () => { const { path } = parseHash(); const r = routes.find(([re]) => re.test(path)); return r && LIVE_PAGES.has(r[1]) ? r[1] : null; };
+function userBusy() {
+  if (!$('#modal').classList.contains('hidden') || LIVE.dirty) return true;
+  const a = document.activeElement;
+  if (a && view.contains(a) && a.matches('input, textarea, select, [contenteditable]')) return true;
+  const sel = getSelection();
+  if (sel && !sel.isCollapsed && view.contains(sel.anchorNode)) return true;
+  return $$('input[type=checkbox]:checked', view).some((x) => !x.closest('form'));   // rows picked for an action
+}
+// Typing in a form on the page holds live updates until you save it or leave the page.
+view.addEventListener('input', (e) => { if (e.target.closest('form') || e.target.matches('textarea')) LIVE.dirty = true; });
+view.addEventListener('change', (e) => { if (e.target.closest('form')) LIVE.dirty = true; });
+view.addEventListener('submit', () => { LIVE.dirty = false; });
+async function liveRender(draw) {
+  const scrolls = $$('.table-wrap, .inbox-list', view).map((el) => [el.scrollLeft, el.scrollTop]);
+  const y = window.scrollY;
+  LIVE.pane = $('#pane');
+  view.style.minHeight = `${view.offsetHeight}px`;   // no jump while the new copy is drawn
+  LIVE.soft = true;
+  try { await draw(); } catch { /* keep what is on screen */ } finally { LIVE.soft = false; LIVE.pane = null; }
+  $$('.table-wrap, .inbox-list', view).forEach((el, i) => { if (scrolls[i]) [el.scrollLeft, el.scrollTop] = scrolls[i]; });
+  window.scrollTo(0, y);
+  view.style.minHeight = '';
+  refreshNeeds();
+}
+async function liveTick() {
+  if (document.hidden || LIVE.busy || !$('#login').classList.contains('hidden') || ME.install_required) return;
+  LIVE.busy = true;
+  try {
+    const { v } = await GET('/live');
+    if (LIVE.v === null) LIVE.v = v;
+    if (v !== LIVE.v && livePage() && !userBusy()) { LIVE.v = v; await route({ soft: true }); }
+  } catch { /* offline for a moment, or signed out */ } finally { LIVE.busy = false; }
+}
+setInterval(liveTick, 5000);
+document.addEventListener('visibilitychange', () => { if (!document.hidden) liveTick(); });
 const go = (h) => { location.hash = h; };
 const setQuery = (q) => {
   const { path } = parseHash();
@@ -1414,7 +1462,6 @@ async function renderScout() {
     toast(`${r.added} people queued${r.skipped ? `; ${r.skipped} skipped (no first name, or no company website or name)` : ''}`); route();
   }));
   $('#sc-clear')?.addEventListener('click', () => run(async () => { await api('DELETE', '/scout/finished'); route(); }));
-  if (c.queued) { clearTimeout(renderScout.t); renderScout.t = setTimeout(() => { if (location.hash.startsWith('#/scout')) route(); }, 10000); }
 }
 
 async function renderTemplates() {
@@ -1470,20 +1517,40 @@ async function renderTemplateEditor(id) {
 }
 
 // ------------------------------------------------------------------ campaigns
+const FU_NAMES = ['First email', '1st follow-up', '2nd follow-up', '3rd follow-up', '4th follow-up', 'Final reminder'];
 async function renderCampaigns() {
   const cs = await GET('/campaigns');
-  const r = (n, d) => (d ? `${n} <span class="muted small">${pct(n / d)}</span>` : n || 0);
-  view.innerHTML = `<div class="head"><h1>Campaigns</h1><span class="muted">every one-click send creates a campaign</span></div>
-    <div class="table-wrap">${cs.length ? `<table><thead><tr><th>Campaign</th><th>Total</th><th>Queued</th><th>Sent</th><th>Opened</th><th>Clicked</th><th>Replied</th><th>Auto-reply</th><th>Ignored</th><th>Bounced</th><th>Unsub.</th></tr></thead><tbody>
-    ${cs.map((c) => `<tr class="click" data-id="${c.id}"><td><b>${esc(c.name)}</b><div class="sub">${esc(c.template_name || '')} · ${esc(c.from_email || '')} · ${fmtDate(c.created_at)}</div></td>
-      <td>${c.total}</td><td>${c.queued || 0}</td><td>${c.sent || 0}</td><td>${r(c.opened, c.sent)}</td><td>${r(c.clicked, c.sent)}</td><td>${r(c.replied, c.sent)}</td>
-      <td>${c.auto_reply || 0}</td><td>${(c.ignored || 0) + (c.opened_no_reply || 0)}</td><td>${r(c.bounced, c.sent + c.bounced)}</td><td>${c.unsubscribed || 0}</td></tr>`).join('')}</tbody></table>`
+  const r = (n, d) => (d ? `${n || 0} <span class="muted small">${pct((n || 0) / d)}</span>` : n || 0);
+  const fu = (c, n) => (c[`fu${n}`] ? c[`fu${n}`] : '<span class="muted">–</span>');
+  view.innerHTML = `<div class="head"><h1>Campaigns</h1><span class="muted">every one-click send creates a campaign; open one to add follow-ups</span></div>
+    <div class="table-wrap">${cs.length ? `<table><thead><tr><th>Campaign</th><th>Sent</th><th>Opened</th><th title="Opened, didn't reply">Opened, no reply</th><th title="Didn't open or reply">No response</th><th>Replied</th>${FU_NAMES.slice(1).map((n) => `<th>${n}</th>`).join('')}<th>Bounced</th><th>Unsub.</th></tr></thead><tbody>
+    ${cs.map((c) => `<tr class="click" data-id="${c.id}"><td><b>${esc(c.name)}</b><div class="sub">${esc(c.template_name || '')} · ${esc(c.from_email || '')} · ${fmtDate(c.created_at)}${c.followups_on ? ` · ${c.followups_on} follow-up${c.followups_on === 1 ? '' : 's'} on` : ''}</div></td>
+      <td>${c.sent || 0}/${c.total || 0}${c.queued ? ` <span class="muted small">${c.queued} queued</span>` : ''}</td><td>${r(c.opened, c.sent)}</td>
+      <td>${c.opened_no_reply || 0}</td><td>${c.no_response || 0}</td><td>${r(c.replied, c.people || c.sent)}</td>
+      ${[1, 2, 3, 4, 5].map((n) => `<td>${fu(c, n)}</td>`).join('')}
+      <td>${r(c.bounced, (c.sent || 0) + (c.bounced || 0))}</td><td>${c.unsubscribed || 0}</td></tr>`).join('')}</tbody></table>`
     : '<div class="empty">No campaigns yet. Select contacts and click <b>Send email</b>.</div>'}</div>`;
   $$('tr.click').forEach((tr) => tr.addEventListener('click', () => go(`#/campaign/${tr.dataset.id}`)));
 }
 
+/** A campaign's follow-up steps: on or off, template, wait, who gets it, and what each sent. */
+function followupCard(f, tpls) {
+  return `<section class="card" id="fu-card"><h2>Follow-ups</h2>
+    <p class="muted small">Each goes out as a reply in the same thread (“Re: …”), from the same sender, in sending hours. They stop for anyone who replies (or whose company does), bounces, unsubscribes or leaves. The template's subject isn't used.</p>
+    <form id="fu-form"><div class="table-wrap"><table><thead><tr><th>Step</th><th>On</th><th>Template</th><th>Wait</th><th>Who gets it</th><th>Sent</th><th>Opened</th><th>Replied</th></tr></thead><tbody>
+    ${f.steps.map((x) => `<tr data-step="${x.step}"><td class="nowrap"><b>${esc(x.name)}</b>${x.queued ? `<div class="sub">${x.queued} queued</div>` : ''}</td>
+      <td><input type="checkbox" name="active" ${x.active ? 'checked' : ''} aria-label="${esc(x.name)} on"></td>
+      <td><select name="template_id"><option value="">Choose…</option>${tpls.map((t) => `<option value="${t.id}" ${t.id === x.template_id ? 'selected' : ''}>${esc(t.name)}</option>`).join('')}</select></td>
+      <td class="nowrap"><input name="wait_days" type="number" min="1" max="60" value="${x.wait_days}" style="width:4.5em"> days after the ${x.step === 1 ? 'first email' : 'one before'}</td>
+      <td><select name="audience">${Object.entries(f.audiences).map(([k, v]) => `<option value="${k}" ${k === x.audience ? 'selected' : ''}>${esc(v)}</option>`).join('')}</select></td>
+      <td>${x.sent}</td><td>${x.sent ? pct(x.opened / x.sent) : ''}</td><td>${x.replied || ''}</td></tr>`).join('')}
+    </tbody></table></div><div class="toolbar"><button class="btn primary">Save follow-ups</button></div></form></section>`;
+}
+
 async function renderCampaign(id, query) {
-  const [cs, msgs] = await Promise.all([GET('/campaigns'), GET(`/campaigns/${id}/messages${query.label ? `?label=${encodeURIComponent(query.label)}` : ''}`)]);
+  const step = query.step ?? '';
+  const qs = (o) => { const u = new URLSearchParams(Object.entries(o).filter(([, v]) => v !== '' && v != null)).toString(); return u ? `?${u}` : ''; };
+  const [cs, msgs, fus, tpls] = await Promise.all([GET('/campaigns'), GET(`/campaigns/${id}/messages${qs({ label: query.label, step })}`), GET(`/campaigns/${id}/followups`), templates(true)]);
   const c = cs.find((x) => String(x.id) === id);
   if (!c) throw new Error('Campaign not found');
   const tabs = ['', 'queued', 'sent', 'opened', 'clicked', 'replied', 'auto_reply', 'left_company', 'opened_no_reply', 'ignored', 'bounced', 'blocked', 'unsubscribed', 'failed'];
@@ -1493,24 +1560,35 @@ async function renderCampaign(id, query) {
     <div class="tiles">
       <div class="tile"><div class="l">Sent</div><div class="v">${c.sent || 0}/${c.total}</div></div>
       <div class="tile"><div class="l">Opened</div><div class="v">${pct(c.sent ? c.opened / c.sent : 0)}</div></div>
-      <div class="tile"><div class="l">Replied</div><div class="v">${pct(c.sent ? c.replied / c.sent : 0)}</div></div>
+      <div class="tile"><div class="l">Replied</div><div class="v">${pct(c.people ? c.replied / c.people : 0)}</div></div>
+      <div class="tile"><div class="l">Opened, no reply</div><div class="v">${c.opened_no_reply || 0}</div></div>
+      <div class="tile"><div class="l">No response</div><div class="v">${c.no_response || 0}</div></div>
       <div class="tile"><div class="l">Auto-replies</div><div class="v">${c.auto_reply || 0}</div></div>
       <div class="tile"><div class="l">Bounced/blocked</div><div class="v">${c.bounced || 0}</div></div>
     </div>
-    <div class="toolbar chips">${tabs.map((t) => `<a class="btn sm ${(query.label || '') === t ? 'primary' : ''}" href="#/campaign/${id}${t ? `?label=${t}` : ''}">${t ? LABEL_TEXT[t] : 'All'}</a>`).join('')}</div>
-    <div class="table-wrap">${msgs.length ? `<table><thead><tr><th>Recipient</th><th>Company</th><th>Label</th><th>Sent</th><th>Opens</th><th>Clicks</th><th></th></tr></thead><tbody>
+    ${followupCard(fus, tpls)}
+    <div class="toolbar chips">${['', ...FU_NAMES.map((_, n) => String(n))].map((n) => `<a class="btn sm ${step === n ? 'primary' : ''}" href="#/campaign/${id}${qs({ step: n, label: query.label })}">${n === '' ? 'All emails' : FU_NAMES[n]}</a>`).join('')}</div>
+    <div class="toolbar chips">${tabs.map((t) => `<a class="btn sm ${(query.label || '') === t ? 'primary' : ''}" href="#/campaign/${id}${qs({ step, label: t })}">${t ? LABEL_TEXT[t] : 'All'}</a>`).join('')}</div>
+    <div class="table-wrap">${msgs.length ? `<table><thead><tr><th>Recipient</th><th>Company</th><th>Email</th><th>Label</th><th>Sent</th><th>Opens</th><th>Clicks</th><th></th></tr></thead><tbody>
     ${msgs.map((m) => `<tr><td>${m.contact_id ? `<a href="#/contact/${m.contact_id}">${esc(m.full_name || m.to_email)}</a>` : esc(m.to_email)}<div class="sub">${esc(m.to_email)}</div></td>
-      <td>${esc(m.company_name || '')}</td><td>${badge(m.label)}${m.error && m.label !== 'cancelled' ? `<div class="sub err">${esc(m.error.slice(0, 120))}</div>` : ''}</td>
+      <td>${esc(m.company_name || '')}</td><td class="nowrap">${esc(FU_NAMES[m.step || 0] || '')}</td><td>${badge(m.label)}${m.error && m.label !== 'cancelled' ? `<div class="sub err">${esc(m.error.slice(0, 120))}</div>` : ''}</td>
       <td class="nowrap">${m.sent_at ? fmtDate(m.sent_at) : `<span class="muted">${m.status === 'queued' ? `scheduled ${fmtDate(m.scheduled_at)}` : esc(m.status)}</span>`}</td>
       <td>${m.open_count || ''}</td><td>${m.click_count || ''}</td><td><button class="link small" data-action="view-message" data-id="${m.id}">View</button></td></tr>`).join('')}</tbody></table>` : '<div class="empty">Nothing here.</div>'}</div>`;
   $('#refresh').addEventListener('click', route);
+  $('#fu-form').addEventListener('submit', (e) => run(async () => {
+    e.preventDefault();
+    const steps = $$('#fu-form tr[data-step]').map((tr) => ({ step: Number(tr.dataset.step), active: tr.querySelector('[name=active]').checked,
+      template_id: Number(tr.querySelector('[name=template_id]').value) || null, wait_days: Number(tr.querySelector('[name=wait_days]').value), audience: tr.querySelector('[name=audience]').value }));
+    const r = await api('PUT', `/campaigns/${id}/followups`, { steps });
+    toast(r.queued ? `Saved. ${r.queued} follow-ups were due and are queued.` : 'Saved. Follow-ups are queued as they come due.');
+    route();
+  }));
   $('#send-now')?.addEventListener('click', () => run(async () => {
     if (!confirm(`Send the ${c.queued} queued emails now, without waiting for sending hours? They still go out at a safe pace, within each subdomain's daily warm-up limit.`)) return;
     const r = await api('POST', `/campaigns/${id}/send-now`);
     toast(`Sending ${r.sending} now`); route();
   }));
   $('#cancel')?.addEventListener('click', () => run(async () => { if (!confirm('Cancel all emails that have not been sent yet?')) return; const r = await api('POST', `/campaigns/${id}/cancel`); toast(`Cancelled ${r.cancelled}`); route(); }));
-  if (c.queued) { clearTimeout(renderCampaign.t); renderCampaign.t = setTimeout(() => { if (location.hash.startsWith(`#/campaign/${id}`)) route(); }, 8000); }
 }
 
 // ------------------------------------------------------------------ inbox
@@ -1558,7 +1636,9 @@ async function renderInbox(query) {
         : `<div class="empty">${query.needs === '1' ? 'Nothing waiting for you. Replies with a question will show up here.' : `Nothing here yet. ${APP} files replies here as they arrive.`}</div>`}</section>
       <article class="inbox-pane card" id="pane">${sel ? '<p class="muted">Loading…</p>' : items.length ? '<p class="muted">Choose a reply to read it.</p>' : ''}</article>
     </div>`;
-  if (sel) loadInboxPane(sel.id, qs);
+  const keep = LIVE.soft && sel && LIVE.pane?.dataset.id === String(sel.id) ? LIVE.pane : null;
+  if (keep) $('#pane').replaceWith(keep);   // a live refresh keeps the open reply as it is
+  else if (sel) loadInboxPane(sel.id, qs);
   else if (!items.length) $('#pane').remove();
   // Wide screens: open a reply beside the list without reloading the list.
   $('.inbox-list').addEventListener('click', (e) => {
@@ -1582,6 +1662,7 @@ async function renderInbox(query) {
 async function loadInboxPane(id, qs) {
   const pane = $('#pane');
   if (!pane) return;
+  pane.dataset.id = String(id);
   const i = await GET(`/inbound/${id}`);
   const open = i.needs_response && !i.handled_at;
   const why = i.handled_at ? `${HOW_TEXT[i.handled_how] || 'Answered'}, ${fmtDate(i.handled_at)}.` : i.needs_response ? (i.response_reason || 'A person replied and may expect an answer.') : (INBOX_WHY[i.classification]?.(i) || '');
