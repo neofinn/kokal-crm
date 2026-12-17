@@ -1527,7 +1527,8 @@ async function renderCampaigns() {
   const cs = await GET('/campaigns');
   const r = (n, d) => (d ? `${n || 0} <span class="muted small">${pct((n || 0) / d)}</span>` : n || 0);
   const fu = (c, n) => (c[`fu${n}`] ? c[`fu${n}`] : '<span class="muted">–</span>');
-  view.innerHTML = `<div class="head"><h1>Campaigns</h1><span class="muted">every one-click send creates a campaign; open one to add follow-ups</span></div>
+  view.innerHTML = `<div class="head"><h1>Campaigns</h1><span class="muted">every one-click send creates a campaign; open one to add follow-ups</span><div class="spacer"></div>
+    <button class="btn" data-action="download-responses">Download responses</button></div>
     <div class="table-wrap">${cs.length ? `<table><thead><tr><th>Campaign</th><th>Sent</th><th>Opened</th><th title="Opened, didn't reply">Opened, no reply</th><th title="Didn't open or reply">No response</th><th>Replied</th>${FU_NAMES.slice(1).map((n) => `<th>${n}</th>`).join('')}<th>Bounced</th><th>Unsub.</th></tr></thead><tbody>
     ${cs.map((c) => `<tr class="click" data-id="${c.id}"><td><b>${esc(c.name)}</b><div class="sub">${esc(c.template_name || '')} · ${esc(c.from_email || '')} · ${fmtDate(c.created_at)}${c.followups_on ? ` · ${c.followups_on} follow-up${c.followups_on === 1 ? '' : 's'} on` : ''}</div></td>
       <td>${c.sent || 0}/${c.total || 0}${c.queued ? ` <span class="muted small">${c.queued} queued</span>` : ''}</td><td>${r(c.opened, c.sent)}</td>
@@ -1537,6 +1538,30 @@ async function renderCampaigns() {
     : '<div class="empty">No campaigns yet. Select contacts and click <b>Send email</b>.</div>'}</div>`;
   $$('tr.click').forEach((tr) => tr.addEventListener('click', () => go(`#/campaign/${tr.dataset.id}`)));
 }
+
+/** Download who responded how, with contact and company details, bundled by response and email type. */
+actions['download-responses'] = (el) => run(async () => {
+  const [o, cs] = await Promise.all([GET('/responses/options'), GET('/campaigns')]);
+  const box = (name, items) => items.map((i) => `<label class="inline"><input type="checkbox" name="${name}" value="${i.key}" checked> ${esc(i.name)}</label>`).join('');
+  modal(`<h2>Download responses</h2>
+    <form class="form" id="resp-form">
+      <label>Campaign<select name="campaign"><option value="">All campaigns</option>${cs.map((c) => `<option value="${c.id}" ${String(c.id) === el.dataset.campaign ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}</select></label>
+      <fieldset class="resp-checks"><legend>Responses</legend>${box('responses', o.responses)}</fieldset>
+      <fieldset class="resp-checks"><legend>Email types</legend>${box('types', o.types)}</fieldset>
+      <label>File<select name="format"><option value="xlsx">Excel: a sheet for each response and each email type</option><option value="csv">CSV: one list</option></select></label>
+      <p class="muted small">Each row is one email sent, with the contact, their company, the campaign and what they did. Referrals say which reply they came from.</p>
+      <div class="modal-actions"><button type="button" class="btn" data-action="close-modal">Cancel</button><button class="btn primary">Download</button></div>
+    </form>`, (m) => $('#resp-form', m).addEventListener('submit', (e) => {
+    e.preventDefault();
+    const f = e.target;
+    const picked = (n) => $$(`[name=${n}]`, f);
+    const list = (n) => (picked(n).every((x) => x.checked) ? '' : picked(n).filter((x) => x.checked).map((x) => x.value).join(','));
+    if (!picked('responses').some((x) => x.checked) || !picked('types').some((x) => x.checked)) return toast('Pick at least one response and one email type', true);
+    const q = new URLSearchParams(Object.entries({ campaign: f.campaign.value, responses: list('responses'), types: list('types') }).filter(([, v]) => v));
+    location.href = `/api/responses.${f.format.value}?${q}`;
+    closeModal();
+  }));
+});
 
 /** A campaign's follow-up steps: on or off, template, wait, who gets it, and what each sent. */
 function followupCard(f, tpls) {
@@ -1574,7 +1599,7 @@ async function renderCampaign(id, query) {
   const tabs = ['', 'queued', 'sent', 'opened', 'clicked', 'replied', 'auto_reply', 'left_company', 'opened_no_reply', 'ignored', 'bounced', 'blocked', 'unsubscribed', 'failed'];
   view.innerHTML = `<div class="head"><a href="#/campaigns"><svg><use href="#i-back"/></svg>Campaigns</a></div>
     <div class="head"><h1>${esc(c.name)}</h1><div class="spacer"></div>
-      ${c.queued ? `<button class="btn primary" id="send-now">Send ${c.queued} now</button><button class="btn danger" id="cancel">Cancel ${c.queued} queued</button>` : ''}<button class="btn" id="refresh">Refresh</button></div>
+      ${c.queued ? `<button class="btn primary" id="send-now">Send ${c.queued} now</button><button class="btn danger" id="cancel">Cancel ${c.queued} queued</button>` : ''}<button class="btn" data-action="download-responses" data-campaign="${c.id}">Download responses</button><button class="btn" id="refresh">Refresh</button></div>
     <div class="tiles">
       <div class="tile"><div class="l">Sent</div><div class="v">${c.sent || 0}/${c.total}</div></div>
       <div class="tile"><div class="l">Opened</div><div class="v">${pct(c.sent ? c.opened / c.sent : 0)}</div></div>

@@ -1,0 +1,112 @@
+import { test, before, after } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import ExcelJS from 'exceljs';
+
+const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'kokal-resp-'));
+process.env.DATA_DIR = dir;
+process.env.DB_PATH = path.join(dir, 't.sqlite');
+process.env.DISABLE_WORKERS = '1';
+process.env.KOKAL_NO_DNS = '1';
+process.env.KOKAL_NO_AUTH = '1';
+
+let db, resp, server, base;
+before(async () => {
+  db = await import('../src/db.js');
+  resp = await import('../src/responses.js');
+  const { createApp } = await import('../src/server.js');
+  server = createApp().listen(0, '127.0.0.1');
+  await new Promise((r) => server.once('listening', r));
+  base = `http://127.0.0.1:${server.address().port}`;
+  seed();
+});
+after(() => { server.close(); fs.rmSync(dir, { recursive: true, force: true }); });
+
+let n = 0;
+function seed() {
+  const co = Number(db.run("INSERT INTO companies (name, domain, industry, size, location) VALUES ('Acme Freight', 'acme.test', 'Logistics', '51-200', 'Chicago')").lastInsertRowid);
+  const cid = Number(db.run("INSERT INTO campaigns (name) VALUES ('Spring push')").lastInsertRowid);
+  const other = Number(db.run("INSERT INTO campaigns (name) VALUES ('Other')").lastInsertRowid);
+  const contact = (email, first) => Number(db.run('INSERT INTO contacts (email, first_name, last_name, title, company_id) VALUES (?, ?, ?, ?, ?)', email, first, 'Smith', 'Buyer', co).lastInsertRowid);
+  const msg = (email, label, extra = {}) => {
+    const c = contact(email, email.split('@')[0]);
+    const v = { token: `t${++n}`, campaign_id: extra.campaign || cid, contact_id: c, to_email: email, subject: 'Quick question', status: 'sent', label,
+      kind: extra.kind || 'initial', step: extra.step || 0, parent_id: extra.parent || null, sent_at: '2026-12-01 10:00:00', open_count: extra.opens || 0 };
+    const k = Object.keys(v);
+    return Number(db.run(`INSERT INTO messages (${k}) VALUES (${k.map(() => '?')})`, ...k.map((x) => v[x])).lastInsertRowid);
+  };
+  const inbound = (m, cls, extra = {}) => db.run(`INSERT INTO inbound (message_id, rfc_message_id, classification, sentiment, snippet, return_date, received_at)
+    VALUES (?, ?, ?, ?, ?, ?, '2026-12-02 09:00:00')`, m, `<in${++n}@x>`, cls, extra.sentiment || null, extra.snippet || null, extra.back || null);
+
+  inbound(msg('ann@acme.test', 'replied'), 'reply', { sentiment: 'positive', snippet: 'Yes, call me' });
+  msg('bob@acme.test', 'opened_no_reply', { opens: 3 });
+  const ooo = msg('cat@acme.test', 'auto_reply');
+  inbound(ooo, 'out_of_office', { back: '2026-12-20', snippet: 'Away, ask dan@acme.test' });
+  msg('dan@acme.test', 'replied', { kind: 'referral', parent: ooo });
+  msg('cat2@acme.test', 'sent', { kind: 'return_followup', parent: ooo });
+  const auto = msg('eve@acme.test', 'auto_reply');
+  inbound(auto, 'auto_reply', { snippet: 'Ticket #1 received' });
+  msg('fay@acme.test', 'opened', { kind: 'referral', parent: auto });
+  msg('gus@acme.test', 'ignored', { kind: 'followup', step: 3 });
+  msg('hal@acme.test', 'bounced');
+  msg('ivy@acme.test', 'opened', { campaign: other });
+  db.run("INSERT INTO messages (token, campaign_id, to_email, status, label) VALUES ('q1', ?, 'queued@acme.test', 'queued', 'queued')", cid);
+}
+
+test('responses: each email sent, bundled by response and by email type, with contact and company', () => {
+  const rows = resp.responseRows();
+  const by = Object.fromEntries(rows.map((r) => [r.email, r]));
+  assert.equal(rows.length, 10, 'queued emails are left out');
+  assert.equal(by['ann@acme.test'].response, 'Replied');
+  assert.equal(by['ann@acme.test'].detail, 'Positive');
+  assert.equal(by['ann@acme.test'].response_text, 'Yes, call me');
+  assert.equal(by['ann@acme.test'].company, 'Acme Freight');
+  assert.equal(by['ann@acme.test'].industry, 'Logistics');
+  assert.equal(by['ann@acme.test'].title, 'Buyer');
+  assert.equal(by['bob@acme.test'].response, 'Opened');
+  assert.equal(by['bob@acme.test'].detail, 'Opened, no reply');
+  assert.equal(by['cat@acme.test'].response, 'Out of office');
+  assert.equal(by['cat@acme.test'].back_on, '2026-12-20');
+  assert.equal(by['eve@acme.test'].response, 'Auto-reply');
+  assert.equal(by['dan@acme.test'].type, 'Referral from an out-of-office reply');
+  assert.equal(by['dan@acme.test'].referred_by, 'cat@acme.test');
+  assert.equal(by['fay@acme.test'].type, 'Referral from an auto-reply');
+  assert.equal(by['cat2@acme.test'].type, 'Follow-up after out of office');
+  assert.equal(by['gus@acme.test'].type, 'Follow-up');
+  assert.equal(by['gus@acme.test'].step, '3rd follow-up');
+  assert.equal(by['gus@acme.test'].response, 'No response');
+  assert.equal(by['hal@acme.test'].response, 'Bounced or blocked');
+
+  const cid = db.get("SELECT id FROM campaigns WHERE name = 'Spring push'").id;
+  assert.equal(resp.responseRows({ campaign: cid }).length, 9, 'one campaign');
+  assert.deepEqual(resp.responseRows({ responses: ['opened'] }).map((r) => r.email).sort(), ['bob@acme.test', 'fay@acme.test', 'ivy@acme.test']);
+  assert.deepEqual(resp.responseRows({ types: ['referral_ooo', 'referral_auto'] }).map((r) => r.email).sort(), ['dan@acme.test', 'fay@acme.test']);
+});
+
+test('responses download: Excel has a summary and a sheet per response and type; CSV is safe in a spreadsheet', async () => {
+  const x = await fetch(`${base}/api/responses.xlsx`);
+  assert.equal(x.status, 200);
+  assert.match(x.headers.get('content-disposition'), /kokal-responses-.*\.xlsx/);
+  const wb = new ExcelJS.Workbook();
+  await wb.xlsx.load(Buffer.from(await x.arrayBuffer()));
+  const names = wb.worksheets.map((w) => w.name);
+  for (const s of ['Summary', 'All responses', 'Replied', 'Opened', 'Out of office', 'Auto-reply', 'No response', 'Bounced or blocked',
+    'Follow-ups', 'Referrals - out of office', 'Referrals - auto-reply', 'Back-in-office follow-ups']) assert.ok(names.includes(s), s);
+  assert.ok(!names.includes('Unsubscribed'), 'empty categories get no sheet');
+  assert.equal(wb.getWorksheet('Opened').rowCount, 4);
+  assert.equal(wb.getWorksheet('Opened').getRow(1).getCell(1).value, 'Response');
+
+  const opts = await (await fetch(`${base}/api/responses/options`)).json();
+  assert.ok(opts.responses.some((r) => r.key === 'out_of_office') && opts.types.some((t) => t.key === 'referral_ooo'));
+
+  db.run("UPDATE contacts SET title = '=HYPERLINK(\"x\")' WHERE email = 'ann@acme.test'");
+  const c = await fetch(`${base}/api/responses.csv?responses=replied&types=outreach`);
+  const text = await c.text();
+  const lines = text.replace(/^\ufeff/, '').split('\n');
+  assert.match(lines[0], /^Response,Detail,Email type/);
+  assert.equal(lines.length, 2, 'only replied first emails');
+  assert.match(lines[1], /"'=HYPERLINK\(""x""\)"/, 'a formula is written as text');
+  assert.equal((await fetch(`${base}/api/responses.pdf`)).status, 404);
+});

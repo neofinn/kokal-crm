@@ -31,6 +31,7 @@ import { unreadableKeys, renewUnreadableKeys, waitingKeys, checkWaitingKeys } fr
 import { tmsLink, setTmsLink, testTms, pushTms, queueAllActive, queueCompany, tmsCustomerId } from '../tms.js';
 import { config } from '../config.js';
 import { ROLES, STAGES, assignCompany, convertCompany, convertFromContact, setStage, releaseMember, teamOverview, handoverEmail } from '../team.js';
+import { responseRows, responsesCsv, responsesXlsx, RESPONSES, TYPES } from '../responses.js';
 import { followupView, saveFollowups, followupRound, categoryTemplates, AUDIENCES, WHEN } from '../followups.js';
 
 export const api = express.Router();
@@ -175,6 +176,23 @@ api.post('/scout/file', upload.single('file'), wrap(async (req, res) => {
   res.json({ ...addScoutJobs(rows.slice(0, 5000), { listName: String(req.body?.list_name || '').trim() || `Scout: ${req.file.originalname}` }), ...scoutView() });
 }));
 api.delete('/scout/finished', (req, res) => { run("DELETE FROM scout_jobs WHERE status != 'queued'"); res.json(scoutView()); });
+
+/** Responses download: what each person did, with contact, company, campaign and email type. Excel (a sheet per category) or CSV. */
+api.get('/responses/options', (req, res) => {
+  res.json({ responses: RESPONSES.map(({ key, name }) => ({ key, name })), types: TYPES.map(({ key, name }) => ({ key, name })) });
+});
+api.get('/responses.:format', wrap(async (req, res) => {
+  const list = (v) => String(v || '').split(',').map((x) => x.trim()).filter(Boolean);
+  const rows = responseRows({ campaign: Number(req.query.campaign) || null, responses: list(req.query.responses), types: list(req.query.types) });
+  const day = new Date().toISOString().slice(0, 10);
+  if (req.params.format === 'csv') {
+    res.set({ 'Content-Type': 'text/csv; charset=utf-8', 'Content-Disposition': `attachment; filename="kokal-responses-${day}.csv"` });
+    return res.send(`\ufeff${responsesCsv(rows)}`);
+  }
+  if (req.params.format !== 'xlsx') return res.status(404).json({ error: 'Not found' });
+  res.set({ 'Content-Type': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', 'Content-Disposition': `attachment; filename="kokal-responses-${day}.xlsx"` });
+  res.send(await responsesXlsx(rows));
+}));
 
 api.get('/contacts.csv', (req, res) => {
   const { sql, params } = contactFilter(req.query);
