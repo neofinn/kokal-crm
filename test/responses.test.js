@@ -110,3 +110,19 @@ test('responses download: Excel has a summary and a sheet per response and type;
   assert.match(lines[1], /"'=HYPERLINK\(""x""\)"/, 'a formula is written as text');
   assert.equal((await fetch(`${base}/api/responses.pdf`)).status, 404);
 });
+
+test('responses download: pick the columns; addresses for the contact and the company', async () => {
+  db.run("UPDATE contacts SET city = 'Austin', state = 'TX', country = 'United States' WHERE email = 'bob@acme.test'");
+  db.run("UPDATE companies SET location = '1 Main St, Chicago, IL 60601, United States' WHERE name = 'Acme Freight'");
+  const bob = resp.responseRows({ responses: ['opened'] }).find((r) => r.email === 'bob@acme.test');
+  assert.equal(bob.address, 'Austin, TX, United States', 'put together from city, state and country');
+  assert.equal(bob.company_address, '1 Main St, Chicago, IL 60601, United States');
+
+  const text = await (await fetch(`${base}/api/responses.csv?responses=opened&columns=company,email,first_name,address`)).text();
+  const lines = text.replace(/^\ufeff/, '').split('\n');
+  assert.equal(lines[0], 'First name,Email,Company,Address', 'in the usual order');
+  assert.ok(lines.includes('bob,bob@acme.test,Acme Freight,"Austin, TX, United States"'));
+  const opts = await (await fetch(`${base}/api/responses/options`)).json();
+  assert.ok(opts.columns.find((c) => c.key === 'company_address').on, 'addresses are ticked by default');
+  assert.equal(opts.columns.find((c) => c.key === 'linkedin').on, false);
+});

@@ -583,3 +583,4 @@ label.check > span { flex: 1; }
 
 .resp-checks { display: flex; flex-wrap: wrap; gap: 6px 16px; border: 1px solid var(--line, #e5e7eb); border-radius: 8px; padding: 8px 12px; margin: 10px 0; }
 .resp-checks label { display: flex; align-items: center; gap: 6px; font-weight: normal; margin: 0; }
+.resp-quick { flex-basis: 100%; display: flex; gap: 16px; }
