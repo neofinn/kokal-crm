@@ -32,20 +32,28 @@ const DETAIL = { opened: 'Opened', clicked: 'Clicked a link', opened_no_reply: '
   bounced: 'Bounced', blocked: 'Blocked as spam' };
 const REFERRAL = { out_of_office: 'referral_ooo', left_company: 'referral_left' };
 
+// [key, heading, ticked by default]
 export const COLUMNS = [
-  ['response', 'Response'], ['detail', 'Detail'], ['type', 'Email type'], ['step', 'Step'], ['campaign', 'Campaign'],
-  ['first_name', 'First name'], ['last_name', 'Last name'], ['email', 'Email'], ['title', 'Job title'], ['phone', 'Phone'],
-  ['mobile', 'Mobile'], ['linkedin', 'LinkedIn'], ['city', 'City'], ['country', 'Country'],
-  ['company', 'Company'], ['company_domain', 'Company website'], ['industry', 'Industry'], ['company_size', 'Company size'],
-  ['company_location', 'Company location'], ['company_phone', 'Company phone'],
-  ['referred_by', 'Referred by'], ['subject', 'Subject'], ['sent_at', 'Sent'], ['opened_at', 'First opened'], ['opens', 'Opens'],
-  ['clicks', 'Clicks'], ['responded_at', 'Responded'], ['back_on', 'Back on'], ['sentiment', 'Sentiment'], ['response_text', 'Their reply'],
+  ['response', 'Response', 1], ['detail', 'Detail', 1], ['type', 'Email type', 1], ['step', 'Step', 0], ['campaign', 'Campaign', 1],
+  ['first_name', 'First name', 1], ['last_name', 'Last name', 1], ['email', 'Email', 1], ['company', 'Company', 1],
+  ['title', 'Job title', 1], ['phone', 'Phone', 1], ['mobile', 'Mobile', 0], ['address', 'Address', 1],
+  ['city', 'City', 0], ['state', 'State', 0], ['country', 'Country', 0], ['linkedin', 'LinkedIn', 0],
+  ['company_domain', 'Company website', 1], ['company_address', 'Company address', 1], ['industry', 'Industry', 0],
+  ['company_size', 'Company size', 0], ['company_phone', 'Company phone', 0],
+  ['referred_by', 'Referred by', 1], ['subject', 'Subject', 0], ['sent_at', 'Sent', 1], ['opened_at', 'First opened', 0], ['opens', 'Opens', 0],
+  ['clicks', 'Clicks', 0], ['responded_at', 'Responded', 1], ['back_on', 'Back on', 1], ['sentiment', 'Sentiment', 0], ['response_text', 'Their reply', 1],
 ];
+/** The columns asked for, in the usual order; none asked for means the ones ticked by default. */
+export function pickColumns(keys = []) {
+  const want = COLUMNS.filter(([k]) => keys.includes(k));
+  return want.length ? want : COLUMNS.filter((c) => c[2]);
+}
+const joinAddress = (...parts) => parts.map((x) => String(x || '').trim()).filter(Boolean).join(', ');
 
 /** Rows for the download. `campaign` limits it to one campaign; `responses` and `types` are lists of keys (empty: all). */
 export function responseRows({ campaign = null, responses = [], types = [] } = {}) {
   const rows = all(`SELECT m.id, m.kind, m.step, m.label, m.subject, m.sent_at, m.first_opened_at, m.open_count, m.click_count, m.to_email,
-      ca.name campaign, c.first_name, c.last_name, c.email, c.title, c.phone, c.mobile, c.linkedin, c.city, c.country,
+      ca.name campaign, c.first_name, c.last_name, c.email, c.title, c.phone, c.mobile, c.linkedin, c.city, c.state, c.country, c.location,
       co.name company, co.domain company_domain, co.industry, co.size company_size, co.location company_location, co.phone company_phone,
       p.to_email parent_email,
       (SELECT i.classification FROM inbound i WHERE i.message_id = m.parent_id AND i.classification IN ('out_of_office','auto_reply','left_company')
@@ -77,9 +85,10 @@ export function responseRows({ campaign = null, responses = [], types = [] } = {
       type: TYPES.find((t) => t.key === type).name,
       step: r.step ? STEPS.find((s) => s.step === r.step)?.name || '' : r.kind === 'initial' ? 'First email' : '',
       campaign: r.campaign || '', first_name: r.first_name, last_name: r.last_name, email: r.email || r.to_email, title: r.title,
-      phone: r.phone, mobile: r.mobile, linkedin: r.linkedin, city: r.city, country: r.country,
+      phone: r.phone, mobile: r.mobile, linkedin: r.linkedin, city: r.city, state: r.state, country: r.country,
+      address: r.location || joinAddress(r.city, r.state, r.country),
       company: r.company, company_domain: r.company_domain, industry: r.industry, company_size: r.company_size,
-      company_location: r.company_location, company_phone: r.company_phone,
+      company_address: r.company_location || '', company_phone: r.company_phone,
       referred_by: r.kind === 'referral' ? r.parent_email : '', subject: r.subject, sent_at: r.sent_at, opened_at: r.first_opened_at,
       opens: r.open_count || 0, clicks: r.click_count || 0,
       responded_at: responded ? r.received_at || '' : '', back_on: r.return_date || '', sentiment: r.sentiment || '',
@@ -92,13 +101,13 @@ export function responseRows({ campaign = null, responses = [], types = [] } = {
 // A cell starting with = + - @ would run as a formula in a spreadsheet.
 const safe = (v) => { const s = String(v ?? ''); return /^[=+\-@]/.test(s) ? `'${s}` : s; };
 
-export function responsesCsv(rows) {
+export function responsesCsv(rows, columns = pickColumns()) {
   const esc = (v) => { const s = safe(v); return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s; };
-  return [COLUMNS.map(([, h]) => h).join(','), ...rows.map((r) => COLUMNS.map(([k]) => esc(r[k])).join(','))].join('\n');
+  return [columns.map(([, h]) => h).join(','), ...rows.map((r) => columns.map(([k]) => esc(r[k])).join(','))].join('\n');
 }
 
 /** An Excel workbook: a summary sheet, then one sheet per response category, then one per email type. */
-export async function responsesXlsx(rows) {
+export async function responsesXlsx(rows, columns = pickColumns()) {
   const wb = new ExcelJS.Workbook();
   wb.creator = 'Kokal CRM';
   const sum = wb.addWorksheet('Summary');
@@ -112,10 +121,10 @@ export async function responsesXlsx(rows) {
   for (let i = 2; i <= TYPES.length + 2; i++) sum.getColumn(i).width = 16;
   const sheet = (name, list) => {
     const ws = wb.addWorksheet(name.slice(0, 31));
-    ws.columns = COLUMNS.map(([k, h]) => ({ header: h, key: k, width: Math.min(40, Math.max(10, h.length + 4)) }));
+    ws.columns = columns.map(([k, h]) => ({ header: h, key: k, width: Math.min(40, Math.max(10, h.length + 4)) }));
     ws.getRow(1).font = { bold: true };
     ws.views = [{ state: 'frozen', ySplit: 1 }];
-    for (const r of list) ws.addRow(Object.fromEntries(COLUMNS.map(([k]) => [k, typeof r[k] === 'number' ? r[k] : safe(r[k])])));
+    for (const r of list) ws.addRow(Object.fromEntries(columns.map(([k]) => [k, typeof r[k] === 'number' ? r[k] : safe(r[k])])));
   };
   sheet('All responses', rows);
   for (const g of RESPONSES) { const l = rows.filter((r) => r.response_key === g.key); if (l.length) sheet(g.name, l); }
