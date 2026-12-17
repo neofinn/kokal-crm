@@ -101,6 +101,7 @@ npm run package              # the zip given to companies, in dist/ (packs the l
   before is labelled Opened, no reply or Ignored (right after the sweep, and every 5 minutes). A campaign can pick its own
   template with a wait, or turn a step off (and the ones after). Sent as replies in the same thread from the same sender
   (`messages.step`, `kind = 'followup'`); they stop for anyone who replied, or whose company did, bounced, unsubscribed or left.
+* `src/responses.js`: Download responses (Campaigns page): every email sent with contact, company, campaign, the response bundled into a category (Replied, Opened, Out of office, Auto-reply, ...) and the email type (first email, follow-up, referral from an out-of-office / auto-reply / left-company reply, back-in-office follow-up). Excel (a sheet per category and type) or CSV.
 * `src/mail/connectors.js`: third-party email services (Settings → Connectors). SMTP relays (SMTPProvider, Brevo, SendGrid,
   Mailgun, SES, Mailjet, SMTP2GO, Elastic Email) are ordinary SMTP senders on 587/465/2525 (`mail_accounts.provider`), so they
   never take port 25 turns. SMTPProvider's Send Mail API is `transport = 'smtpprovider'` (HTTPS, `api_token` encrypted; it
