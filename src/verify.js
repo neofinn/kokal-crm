@@ -10,6 +10,8 @@ import { all, get, run, getSettings, logEvent } from './db.js';
 import { mxHosts, connectionRoom, myTurn, takeTurn } from './mail/direct.js';
 import { probe } from './mail/smtp-probe.js';
 import { FREE_DOMAINS } from './util.js';
+import { inShift } from './mail/pacing.js';
+import { currentShift } from './mail/queue.js';
 
 const SYNTAX = /^[a-z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/i;
 export const DISPOSABLE = new Set(`mailinator.com guerrillamail.com guerrillamail.net sharklasers.com 10minutemail.com tempmail.com
@@ -173,6 +175,24 @@ export function sendGate(toEmail, mode = verifyMode()) {
 }
 
 /**
+ * May the verifier and the Prospect scout ask mail servers now? Asking takes port 25 turns, so with
+ * verify_hours = 'outside' (the default) they ask only outside sending hours and port 25 is all for
+ * sending during them; emails whose address isn't confirmed yet wait until it is. Cheap checks run any time.
+ * When sending hours cover the whole week there are no other hours, so checks take turns with sending.
+ * Returns { ok, until } (until: when sending hours end, as an ISO time, when ok is false).
+ */
+export function serverChecksNow(now = new Date(), s = getSettings()) {
+  if (s.verify_hours === 'any') return { ok: true };
+  const shift = currentShift(s);
+  if (!shift.days.length || (shift.days.length === 7 && shift.start === shift.end)) return { ok: true };
+  if (!inShift(shift, shift.tz, now)) return { ok: true };
+  // The end of these sending hours: the first minute ahead that is outside them.
+  let t = new Date(Math.ceil(now.getTime() / 60e3) * 60e3);
+  for (let i = 0; i < 2 * 1440 && inShift(shift, shift.tz, t); i++) t = new Date(t.getTime() + 60e3);
+  return { ok: false, until: t.toISOString() };
+}
+
+/**
  * One round of the verifier (every 20 s): every queued email gets a check; cheap checks are done at once,
  * and one mail server is asked when it is the verifier's port 25 turn (sends and checks take turns).
  */
@@ -192,8 +212,9 @@ export async function verifyRound({ max = 1 } = {}) {
     const domain = domainOf(email);
     const knownCatchAll = get("SELECT 1 FROM domain_checks WHERE domain = ? AND catch_all = 1 AND checked_at > ?", domain, sqlAt(-30 * DAY));
     if (knownCatchAll) { saveResult(email, { status: 'catch_all', reason: 'catch_all' }); done++; continue; }
-    // Asking a mail server is a port 25 turn, like sending one email (one at a time for the whole server).
-    if (asked >= max || !connectionRoom(0) || !myTurn('verify')) continue;
+    // Asking a mail server is a port 25 turn, like sending one email (one at a time for the whole server),
+    // and by default only outside sending hours.
+    if (asked >= max || !serverChecksNow().ok || !connectionRoom(0) || !myTurn('verify')) continue;
     takeTurn('verify', getSettings().send_gap_sec);
     asked++;
     saveResult(email, await verifyEmail(email));
@@ -210,6 +231,9 @@ export function verifySummary() {
   for (const r of rows) out[r.status] = r.n;
   out.held = get("SELECT COUNT(*) n FROM messages WHERE status = 'held'").n;
   out.mode = verifyMode();
+  const when = serverChecksNow();
+  out.hours = getSettings().verify_hours === 'any' ? 'any' : 'outside';
+  out.checks_from = when.ok ? null : when.until;
   return out;
 }
 

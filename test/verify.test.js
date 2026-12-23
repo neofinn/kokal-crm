@@ -31,6 +31,7 @@ before(async () => {
   await new Promise((r) => smtp.listen(0, '127.0.0.1', r));
   process.env.KOKAL_MX_OVERRIDE = `127.0.0.1:${smtp.server.address().port}`;
   db = await import('../src/db.js');
+  db.setSettings({ verify_hours: 'any' });   // the off-hours rule has its own test
   verify = await import('../src/verify.js');
   scout = await import('../src/scout.js');
 });
@@ -146,4 +147,32 @@ test('at a catch-all company the scout can only guess, and says so', async () =>
   assert.match(ann.detail, /accepts every address/);
   assert.equal(db.get("SELECT email_status FROM contacts WHERE email = 'ann.lane@catchall.test'").email_status, 'catch_all');
   catchAll = false;
+});
+
+test('mail servers are asked only outside sending hours; port 25 is for sending in them', async () => {
+  // Sending hours 09:00-17:00 Monday to Friday, in UTC. Wednesday 2026-12-23.
+  db.setSettings({ verify_hours: '', shift_start: '09:00', shift_end: '17:00', shift_first_day: '1', shift_last_day: '5', shift_timezone: 'UTC' });
+  try {
+    const noon = new Date('2026-12-23T12:00:00Z');
+    assert.deepEqual(verify.serverChecksNow(noon), { ok: false, until: '2026-12-23T17:00:00.000Z' });
+    assert.equal(verify.serverChecksNow(new Date('2026-12-23T20:00:00Z')).ok, true, 'evening');
+    assert.equal(verify.serverChecksNow(new Date('2026-12-26T12:00:00Z')).ok, true, 'Saturday');
+    db.setSettings({ verify_hours: 'any' });
+    assert.equal(verify.serverChecksNow(noon).ok, true, 'any time, when chosen');
+    db.setSettings({ verify_hours: '', shift_start: '00:00', shift_end: '00:00', shift_first_day: '0', shift_last_day: '6' });
+    assert.equal(verify.serverChecksNow(noon).ok, true, 'sending around the clock leaves no other hours, so checks take turns');
+
+    // In sending hours the round does the cheap checks but asks no mail server.
+    db.setSettings({ shift_start: '00:00', shift_end: '23:59', shift_first_day: '0', shift_last_day: '6' });
+    verify.requestChecks(['night.owl@acme.test', 'x@mailinator.com'], { recheck: true });
+    const before = asked.length;
+    await verify.verifyRound({ max: 5 });
+    assert.equal(asked.length, before, 'no mail server asked');
+    assert.equal(db.get("SELECT status FROM email_checks WHERE email = 'x@mailinator.com'").status, 'invalid', 'cheap checks still run');
+    assert.equal(db.get("SELECT status FROM email_checks WHERE email = 'night.owl@acme.test'").status, 'pending', 'checked tonight');
+    assert.ok(verify.verifySummary().checks_from, 'Contacts says when checks start');
+    assert.equal(await scout.scoutRound(), false, 'the scout waits too');
+  } finally {
+    db.setSettings({ verify_hours: 'any', shift_start: '00:00', shift_end: '00:00', shift_first_day: '0', shift_last_day: '6' });
+  }
 });

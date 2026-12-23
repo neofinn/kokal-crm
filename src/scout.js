@@ -6,7 +6,7 @@
 import dns from 'node:dns/promises';
 import { all, get, run, getSettings, logEvent } from './db.js';
 import { connectionRoom, myTurn, takeTurn } from './mail/direct.js';
-import { askServer, saveResult } from './verify.js';
+import { askServer, saveResult, serverChecksNow } from './verify.js';
 import { mapRow, upsertContact } from './import/importer.js';
 import { detectMapping } from './import/columns.js';
 import { FREE_DOMAINS } from './util.js';
@@ -145,7 +145,7 @@ export async function scoutRound() {
     return true;
   }
   if (!next.length) { finish(job, 'not_found', null, `${job.domain}'s mail server didn't confirm any of ${tried.length} usual addresses`); return true; }
-  if (!connectionRoom(0) || !myTurn('verify')) return false;
+  if (!serverChecksNow().ok || !connectionRoom(0) || !myTurn('verify')) return false;
   takeTurn('verify', getSettings().send_gap_sec);
   let res;
   try { res = await askServer(job.domain, next); } catch (e) {
