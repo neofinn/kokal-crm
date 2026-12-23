@@ -793,7 +793,8 @@ async function renderContacts(query) {
       ${v.valid ? `<span class="badge b-e-valid">${v.valid.toLocaleString()} verified</span>` : ''}
       ${v.invalid ? `<span class="badge b-e-invalid">${v.invalid.toLocaleString()} don't exist</span>` : ''}
       ${v.catch_all + v.unknown ? `<span class="badge b-e-catch_all">${(v.catch_all + v.unknown).toLocaleString()} can't be confirmed</span>` : ''}
-      ${v.pending ? `<span class="badge b-e-pending">${v.pending.toLocaleString()} being checked</span>` : ''}
+      ${v.pending ? `<span class="badge b-e-pending">${v.pending.toLocaleString()} ${v.checks_from ? 'to check' : 'being checked'}</span>` : ''}
+      ${v.pending && v.checks_from ? `<span class="muted">Checked after sending hours end, from ${fmtDate(v.checks_from)}.</span>` : ''}
       ${v.held ? `<span class="muted">${v.held.toLocaleString()} emails held back for unconfirmed addresses.</span> <button class="btn sm" id="send-held">Send them anyway</button>` : ''}`;
     $('#send-held')?.addEventListener('click', () => run(async () => {
       if (!confirm(`Send the ${v.held} held emails? Their addresses couldn't be confirmed, so some may bounce.`)) return;
@@ -2361,6 +2362,11 @@ async function renderSettings() {
         off: "Everyone: don't check",
       }).map(([k, v]) => `<option value="${k}" ${(s.verify_before_send || 'verified') === k ? 'selected' : ''}>${esc(v)}</option>`).join('')}</select></label>
       <p class="small muted">Some companies (often on Microsoft 365) accept every address, so theirs can't be confirmed. With the first choice those emails wait until you press <b>Send them anyway</b> on Contacts.</p>
+      <label>When addresses are checked<select name="verify_hours">${Object.entries({
+        outside: 'Outside sending hours, so port 25 is only for sending in them',
+        any: 'Any time, taking turns with sending',
+      }).map(([k, v]) => `<option value="${k}" ${(s.verify_hours || 'outside') === k ? 'selected' : ''}>${esc(v)}</option>`).join('')}</select></label>
+      <p class="small muted">With the first choice, addresses are checked in the evening and at night, and only addresses confirmed by then are emailed in sending hours. New emails to unchecked addresses wait for that night's check.</p>
       <div><button class="btn">Save</button></div></form></div>
     <div class="card" id="hours"><div class="card-head"><h2>Sending hours</h2><span class="muted small">Your team's working hours</span></div>
       <p class="small muted">Outreach goes out only inside these hours and days, in your office's time zone. ${APP} picks the time zone from your office location, so replies come in while your team is at work.</p>
@@ -2489,7 +2495,7 @@ const OFFICE_FROM = { manual: 'set by hand', office: 'found from your office loc
 function wireShift() {
   $('#vf')?.addEventListener('submit', (e) => run(async () => {
     e.preventDefault();
-    await api('PUT', '/settings', { verify_before_send: e.target.verify_before_send.value });
+    await api('PUT', '/settings', { verify_before_send: e.target.verify_before_send.value, verify_hours: e.target.verify_hours.value });
     toast('Saved');
   }));
   const f = $('#shf');

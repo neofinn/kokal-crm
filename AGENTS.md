@@ -95,7 +95,7 @@ npm run package              # the zip given to companies, in dist/ (packs the l
   company with one sender and follow-ups with theirs.
 * `src/verify.js`: checks addresses with their mail server (RCPT TO, never DATA) before sending; by default only
   confirmed addresses are emailed (`verify_before_send`). `src/scout.js`: the Prospect scout finds a work email from
-  a name and company website by trying the usual patterns the same way. Both take port 25 turns.
+  a name and company website by trying the usual patterns the same way. Both take port 25 turns. By default (`verify_hours`) both ask mail servers only outside sending hours (`serverChecksNow`), so port 25 is all for sending in them; unconfirmed emails wait for the night's check.
 * `src/followups.js`: a campaign's follow-ups (1st–4th follow-up, Final reminder). Automatic by default: a template's
   follow-up category (`templates.followup_step`, `followup_when`: opened / not_opened / any) is queued as soon as the email
   before is labelled Opened, no reply or Ignored (right after the sweep, and every 5 minutes). A campaign can pick its own
