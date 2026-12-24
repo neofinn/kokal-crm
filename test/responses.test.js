@@ -126,3 +126,72 @@ test('responses download: pick the columns; addresses for the contact and the co
   assert.ok(opts.columns.find((c) => c.key === 'company_address').on, 'addresses are ticked by default');
   assert.equal(opts.columns.find((c) => c.key === 'linkedin').on, false);
 });
+
+test('periods are the office\'s days: today, yesterday, last 7 and 30 days', () => {
+  const now = new Date('2026-12-23T02:30:00Z');   // still 22 December in New York
+  assert.deepEqual(resp.periodRange('today', 'America/New_York', now), { from: '2026-12-22 05:00:00', to: null });
+  assert.deepEqual(resp.periodRange('yesterday', 'America/New_York', now), { from: '2026-12-21 05:00:00', to: '2026-12-22 05:00:00' });
+  assert.deepEqual(resp.periodRange('7d', 'UTC', now), { from: '2026-12-17 00:00:00', to: null });
+  assert.deepEqual(resp.periodRange('today', 'Asia/Kolkata', now), { from: '2026-12-22 18:30:00', to: null });
+  assert.equal(resp.periodRange('', 'UTC', now), null);
+  assert.equal(resp.periodRange('today', 'Not/AZone', now).from, '2026-12-23 00:00:00', 'a bad zone falls back to UTC');
+});
+
+test('today\'s sends, and the address checks list with results, contact and company', async () => {
+  db.setSettings({ shift_timezone: 'UTC' });
+  db.run("UPDATE messages SET sent_at = datetime('now', '-60 days')");
+  db.run("UPDATE messages SET sent_at = datetime('now') WHERE to_email = 'ann@acme.test'");
+  assert.deepEqual(resp.responseRows({ period: 'today' }).map((r) => r.email), ['ann@acme.test']);
+  assert.equal(resp.responseRows({ period: '30d' }).length, 1, 'the rest were sent two months ago');
+
+  db.run("INSERT INTO email_checks (email, status, reason, checked_at) VALUES ('ann@acme.test', 'valid', 'accepted', datetime('now'))");
+  db.run("INSERT INTO email_checks (email, status, reason, checked_at) VALUES ('nope@acme.test', 'invalid', 'mailbox_missing', datetime('now'))");
+  db.run("INSERT INTO email_checks (email, status, reason, checked_at) VALUES ('bob@acme.test', 'valid', 'accepted', datetime('now', '-3 days'))");
+  db.run("INSERT INTO email_checks (email, status) VALUES ('later@acme.test', 'pending')");
+  const today = resp.checkRows({ period: 'today' });
+  assert.deepEqual(today.map((r) => r.email).sort(), ['ann@acme.test', 'nope@acme.test'], 'checked today, not still waiting');
+  const ann = today.find((r) => r.email === 'ann@acme.test');
+  assert.equal(ann.result, 'Verified');
+  assert.equal(ann.company, 'Acme Freight');
+  assert.equal(ann.emailed, 'Yes');
+  assert.deepEqual(resp.checkRows({ period: '7d', results: ['valid'] }).map((r) => r.email).sort(), ['ann@acme.test', 'bob@acme.test']);
+
+  const text = await (await fetch(`${base}/api/address-checks.csv?period=today&results=valid`)).text();
+  const lines = text.replace(/^\ufeff/, '').split('\n');
+  assert.match(lines[0], /^Result,Why,Checked,Emailed/);
+  assert.equal(lines.length, 2);
+  assert.match(lines[1], /^Verified,The mail server confirmed this address,/);
+  const x = await fetch(`${base}/api/address-checks.xlsx?period=7d`);
+  const wb = new ExcelJS.Workbook();
+  await wb.xlsx.load(Buffer.from(await x.arrayBuffer()));
+  assert.deepEqual(wb.worksheets.map((w) => w.name), ['Summary', 'All checks', 'Verified', "Doesn't exist"]);
+  const sent = await (await fetch(`${base}/api/responses.csv?period=today`)).text();
+  assert.equal(sent.trim().split('\n').length, 2, 'responses download takes the period too');
+});
+
+test('chosen dates, and "Since the last download" never gives the same rows twice', async () => {
+  db.setSettings({ shift_timezone: 'UTC', last_download_responses: '' });
+  assert.deepEqual(resp.dateRange('2026-12-01', '2026-12-03', 'UTC'), { from: '2026-12-01 00:00:00', to: '2026-12-04 00:00:00' }, 'both days included');
+  assert.deepEqual(resp.dateRange('2026-12-03', '2026-12-01', 'UTC'), { from: '2026-12-01 00:00:00', to: '2026-12-04 00:00:00' }, 'swapped dates are put right');
+  assert.deepEqual(resp.dateRange('2026-12-01', '', 'Asia/Kolkata'), { from: '2026-11-30 18:30:00', to: null });
+  assert.equal(resp.dateRange('', 'nonsense', 'UTC'), null);
+
+  db.run("UPDATE messages SET sent_at = '2026-11-10 10:00:00'");
+  db.run("UPDATE messages SET sent_at = '2026-11-12 10:00:00' WHERE to_email = 'ann@acme.test'");
+  const rows = async (q) => (await (await fetch(`${base}/api/responses.csv?columns=email&${q}`)).text()).replace(/^\ufeff/, '').split('\n').slice(1).filter(Boolean);
+  assert.deepEqual(await rows('period=custom&from=2026-11-12&to=2026-11-12'), ['ann@acme.test']);
+
+  const first = await rows('period=since_last');
+  assert.equal(first.length, 10, 'the first time, everything');
+  assert.deepEqual(await rows('period=since_last'), [], 'nothing new since');
+  db.run("UPDATE messages SET sent_at = datetime('now') WHERE to_email = 'bob@acme.test'");
+  await new Promise((r) => setTimeout(r, 1100));
+  assert.deepEqual(await rows('period=since_last'), ['bob@acme.test'], 'only what was sent after');
+  const mark = db.getSettings().last_download_responses;
+  await rows('period=custom&from=2026-11-01&to=2026-11-30');
+  await rows('period=today');
+  assert.equal(db.getSettings().last_download_responses, mark, 'a chosen day or dates do not move it');
+  const opts = await (await fetch(`${base}/api/responses/options`)).json();
+  assert.ok(opts.last_download.responses);
+  assert.ok(opts.periods.some((p) => p.key === 'custom') && opts.periods.some((p) => p.key === 'since_last'));
+});

@@ -31,7 +31,8 @@ import { unreadableKeys, renewUnreadableKeys, waitingKeys, checkWaitingKeys } fr
 import { tmsLink, setTmsLink, testTms, pushTms, queueAllActive, queueCompany, tmsCustomerId } from '../tms.js';
 import { config } from '../config.js';
 import { ROLES, STAGES, assignCompany, convertCompany, convertFromContact, setStage, releaseMember, teamOverview, handoverEmail } from '../team.js';
-import { responseRows, responsesCsv, responsesXlsx, pickColumns, RESPONSES, TYPES, COLUMNS } from '../responses.js';
+import { responseRows, responsesCsv, responsesXlsx, pickColumns, RESPONSES, TYPES, COLUMNS, PERIODS, checkRows, checksXlsx, CHECK_RESULTS, CHECK_COLUMNS, downloadRange, markDownloaded, lastDownload } from '../responses.js';
+import { findDuplicates, mergeContacts, ignoreDuplicates, WHY as DUPLICATE_WHY } from '../duplicates.js';
 import { followupView, saveFollowups, followupRound, categoryTemplates, AUDIENCES, WHEN } from '../followups.js';
 
 export const api = express.Router();
@@ -180,20 +181,44 @@ api.delete('/scout/finished', (req, res) => { run("DELETE FROM scout_jobs WHERE 
 /** Responses download: what each person did, with contact, company, campaign and email type. Excel (a sheet per category) or CSV. */
 api.get('/responses/options', (req, res) => {
   res.json({ responses: RESPONSES.map(({ key, name }) => ({ key, name })), types: TYPES.map(({ key, name }) => ({ key, name })),
-    columns: COLUMNS.map(([key, name, on]) => ({ key, name, on: !!on })) });
+    columns: COLUMNS.map(([key, name, on]) => ({ key, name, on: !!on })),
+    periods: Object.entries(PERIODS).map(([key, name]) => ({ key, name })), results: CHECK_RESULTS,
+    last_download: { responses: lastDownload('responses'), checks: lastDownload('checks') } });
 });
 api.get('/responses.:format', wrap(async (req, res) => {
   const list = (v) => String(v || '').split(',').map((x) => x.trim()).filter(Boolean);
-  const rows = responseRows({ campaign: Number(req.query.campaign) || null, responses: list(req.query.responses), types: list(req.query.types) });
+  const range = downloadRange(req.query, 'responses');
+  const rows = responseRows({ campaign: Number(req.query.campaign) || null, responses: list(req.query.responses), types: list(req.query.types), range });
   const cols = pickColumns(list(req.query.columns));
   const day = new Date().toISOString().slice(0, 10);
   if (req.params.format === 'csv') {
     res.set({ 'Content-Type': 'text/csv; charset=utf-8', 'Content-Disposition': `attachment; filename="kokal-responses-${day}.csv"` });
+    markDownloaded('responses', req.query, range);
     return res.send(`\ufeff${responsesCsv(rows, cols)}`);
   }
   if (req.params.format !== 'xlsx') return res.status(404).json({ error: 'Not found' });
   res.set({ 'Content-Type': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', 'Content-Disposition': `attachment; filename="kokal-responses-${day}.xlsx"` });
-  res.send(await responsesXlsx(rows, cols));
+  const file = await responsesXlsx(rows, cols);
+  markDownloaded('responses', req.query, range);
+  res.send(file);
+}));
+
+/** Address checks download: each checked address with its result (Verified, Doesn't exist ...), contact and company. */
+api.get('/address-checks.:format', wrap(async (req, res) => {
+  const results = String(req.query.results || '').split(',').map((x) => x.trim()).filter(Boolean);
+  const range = downloadRange(req.query, 'checks');
+  const rows = checkRows({ results, reasons: VERIFY_REASONS, range });
+  const day = new Date().toISOString().slice(0, 10);
+  if (req.params.format === 'csv') {
+    res.set({ 'Content-Type': 'text/csv; charset=utf-8', 'Content-Disposition': `attachment; filename="kokal-address-checks-${day}.csv"` });
+    markDownloaded('checks', req.query, range);
+    return res.send(`\ufeff${responsesCsv(rows, CHECK_COLUMNS)}`);
+  }
+  if (req.params.format !== 'xlsx') return res.status(404).json({ error: 'Not found' });
+  res.set({ 'Content-Type': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', 'Content-Disposition': `attachment; filename="kokal-address-checks-${day}.xlsx"` });
+  const file = await checksXlsx(rows);
+  markDownloaded('checks', req.query, range);
+  res.send(file);
 }));
 
 api.get('/contacts.csv', (req, res) => {
@@ -209,6 +234,19 @@ api.get('/contacts.csv', (req, res) => {
   };
   res.set({ 'Content-Type': 'text/csv; charset=utf-8', 'Content-Disposition': 'attachment; filename="kokal-contacts.csv"' });
   res.send([cols.join(','), ...rows.map((r) => cols.map((c) => esc(r[c])).join(','))].join('\n'));
+});
+
+/** Possible duplicate contacts, merging them, and "Not duplicates". */
+api.get('/duplicates', (req, res) => res.json({ ...findDuplicates(), why: DUPLICATE_WHY }));
+api.post('/duplicates/merge', (req, res) => {
+  const keep = int(req.body?.keep);
+  const ids = (Array.isArray(req.body?.ids) ? req.body.ids : []).map(Number).filter(Boolean);
+  try { res.json({ kept: mergeContacts(keep, ids), merged: ids.filter((x) => x !== keep).length }); } catch (e) { res.status(e.status || 500).json({ error: e.message }); }
+});
+api.post('/duplicates/ignore', (req, res) => {
+  const ids = (Array.isArray(req.body?.ids) ? req.body.ids : []).map(Number).filter(Boolean);
+  if (ids.length < 2) return res.status(400).json({ error: 'Pick at least two contacts' });
+  res.json({ ignored: ignoreDuplicates(ids) });
 });
 
 api.get('/contacts/:id', (req, res) => {
