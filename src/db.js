@@ -440,6 +440,8 @@ const DEFAULT_SETTINGS = {
   health_last_read_at: '',
   send_gap_sec: '20',              // seconds between port 25 emails for the whole server, one subdomain at a time (20 at least)
   verify_before_send: '',          // verified ('' too): send only to confirmed addresses | not_invalid: skip ones that don't exist | off
+  last_download_responses: '',     // when Download responses last ran (UTC), for "Since the last download"
+  last_download_checks: '',        // the same for the address checks list
   verify_hours: '',                // outside ('' too): ask mail servers only outside sending hours | any: any time, taking turns with sending
   tech_state: '',                  // the technician's last round, problems and actions (JSON)
   hostinger_api_token: '',         // optional: lets the technician add missing DNS records at Hostinger       // an automatic pause (bounces, "slow down") ends after this many minutes       // auto-pause an account when >8% of its last 50 emails bounced

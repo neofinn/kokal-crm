@@ -1,5 +1,5 @@
 import ExcelJS from 'exceljs';
-import { all } from './db.js';
+import { all, getSettings, setSettings } from './db.js';
 import { STEPS } from './followups.js';
 import { officeTimeZone } from './mail/queue.js';
 
@@ -51,7 +51,7 @@ export function pickColumns(keys = []) {
 }
 const joinAddress = (...parts) => parts.map((x) => String(x || '').trim()).filter(Boolean).join(', ');
 
-export const PERIODS = { '': 'Any time', today: 'Today', yesterday: 'Yesterday', '7d': 'Last 7 days', '30d': 'Last 30 days' };
+export const PERIODS = { '': 'Any time', since_last: 'Since the last download', today: 'Today', yesterday: 'Yesterday', '7d': 'Last 7 days', '30d': 'Last 30 days', custom: 'Choose dates' };
 
 const sqlTime = (d) => d.toISOString().replace('T', ' ').slice(0, 19);
 /** Midnight at the start of local date y-m-d in time zone tz, as a Date. */
@@ -78,11 +78,48 @@ export function periodRange(period, tz = 'UTC', now = new Date()) {
   const day = (n) => { const x = new Date(Date.UTC(y, m - 1, d - n)); return localMidnight(x.getUTCFullYear(), x.getUTCMonth() + 1, x.getUTCDate(), zone); };
   return { from: sqlTime(day(back)), to: period === 'yesterday' ? sqlTime(day(0)) : null };
 }
+const DATE = /^\d{4}-\d{2}-\d{2}$/;
+/** Dates chosen by hand: from the start of `from` to the end of `to` (both days included), in the office's time zone. */
+export function dateRange(from, to, tz = 'UTC') {
+  let zone = tz;
+  try { new Intl.DateTimeFormat('en-US', { timeZone: zone }); } catch { zone = 'UTC'; }
+  const at = (str, plus = 0) => { const [y, m, d] = str.split('-').map(Number); const x = new Date(Date.UTC(y, m - 1, d + plus)); return sqlTime(localMidnight(x.getUTCFullYear(), x.getUTCMonth() + 1, x.getUTCDate(), zone)); };
+  const f = DATE.test(from || '') ? from : null;
+  const t = DATE.test(to || '') ? to : null;
+  if (!f && !t) return null;
+  if (f && t && f > t) return dateRange(t, f, zone);
+  return { from: f ? at(f) : '1970-01-01 00:00:00', to: t ? at(t, 1) : null };
+}
+
+/** The last download of each list ('responses' or 'checks'), as a UTC SQL time, or null. */
+export const lastDownload = (list) => getSettings()[`last_download_${list}`] || null;
+
+/**
+ * The rows a download covers, from its query: a period (Today ...), dates chosen by hand, or everything since
+ * the last download of that list. Every download is remembered, so "Since the last download" never repeats rows.
+ */
+export function downloadRange(query, list, now = new Date()) {
+  const tz = officeTimeZone();
+  const period = String(query.period || '');
+  if (period === 'custom') return dateRange(String(query.from || ''), String(query.to || ''), tz);
+  if (period === 'since_last') return { from: lastDownload(list) || '1970-01-01 00:00:00', to: sqlTime(now) };
+  return periodRange(period, tz, now);
+}
+export function markDownloaded(list, query, range, now = new Date()) {
+  // Only a download of everything up to now moves the mark ("Any time" or "Since the last download"),
+  // so rows outside a chosen day or dates are still picked up next time.
+  const period = String(query?.period || '');
+  if (period !== '' && period !== 'since_last') return;
+  const end = range?.to || sqlTime(now);
+  const prev = lastDownload(list);
+  if (!prev || end > prev) setSettings({ [`last_download_${list}`]: end });
+}
+
 const periodSql = (col, range) => (range ? { sql: ` AND ${col} >= ?${range.to ? ` AND ${col} < ?` : ''}`, params: [range.from, ...(range.to ? [range.to] : [])] } : { sql: '', params: [] });
 
 /** Rows for the download. `campaign` limits it to one campaign; `responses` and `types` are lists of keys (empty: all). */
-export function responseRows({ campaign = null, responses = [], types = [], period = '' } = {}) {
-  const when = periodSql('m.sent_at', periodRange(period, officeTimeZone()));
+export function responseRows({ campaign = null, responses = [], types = [], period = '', range } = {}) {
+  const when = periodSql('m.sent_at', range !== undefined ? range : periodRange(period, officeTimeZone()));
   const rows = all(`SELECT m.id, m.kind, m.step, m.label, m.subject, m.sent_at, m.first_opened_at, m.open_count, m.click_count, m.to_email,
       ca.name campaign, c.first_name, c.last_name, c.email, c.title, c.phone, c.mobile, c.linkedin, c.city, c.state, c.country, c.location,
       co.name company, co.domain company_domain, co.industry, co.size company_size, co.location company_location, co.phone company_phone,
@@ -179,8 +216,8 @@ export const CHECK_COLUMNS = [
   ['role', 'Shared address (info@, sales@ ...)'],
 ];
 
-export function checkRows({ period = '', results = [], reasons = {} } = {}) {
-  const when = periodSql('k.checked_at', periodRange(period, officeTimeZone()));
+export function checkRows({ period = '', results = [], reasons = {}, range } = {}) {
+  const when = periodSql('k.checked_at', range !== undefined ? range : periodRange(period, officeTimeZone()));
   const rows = all(`SELECT k.email, k.status, k.reason, k.checked_at, k.role,
       c.first_name, c.last_name, c.title, c.phone, c.city, c.state, c.country, c.location,
       co.name company, co.domain company_domain, co.location company_location,

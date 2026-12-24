@@ -31,7 +31,7 @@ import { unreadableKeys, renewUnreadableKeys, waitingKeys, checkWaitingKeys } fr
 import { tmsLink, setTmsLink, testTms, pushTms, queueAllActive, queueCompany, tmsCustomerId } from '../tms.js';
 import { config } from '../config.js';
 import { ROLES, STAGES, assignCompany, convertCompany, convertFromContact, setStage, releaseMember, teamOverview, handoverEmail } from '../team.js';
-import { responseRows, responsesCsv, responsesXlsx, pickColumns, RESPONSES, TYPES, COLUMNS, PERIODS, checkRows, checksXlsx, CHECK_RESULTS, CHECK_COLUMNS } from '../responses.js';
+import { responseRows, responsesCsv, responsesXlsx, pickColumns, RESPONSES, TYPES, COLUMNS, PERIODS, checkRows, checksXlsx, CHECK_RESULTS, CHECK_COLUMNS, downloadRange, markDownloaded, lastDownload } from '../responses.js';
 import { followupView, saveFollowups, followupRound, categoryTemplates, AUDIENCES, WHEN } from '../followups.js';
 
 export const api = express.Router();
@@ -181,34 +181,43 @@ api.delete('/scout/finished', (req, res) => { run("DELETE FROM scout_jobs WHERE 
 api.get('/responses/options', (req, res) => {
   res.json({ responses: RESPONSES.map(({ key, name }) => ({ key, name })), types: TYPES.map(({ key, name }) => ({ key, name })),
     columns: COLUMNS.map(([key, name, on]) => ({ key, name, on: !!on })),
-    periods: Object.entries(PERIODS).map(([key, name]) => ({ key, name })), results: CHECK_RESULTS });
+    periods: Object.entries(PERIODS).map(([key, name]) => ({ key, name })), results: CHECK_RESULTS,
+    last_download: { responses: lastDownload('responses'), checks: lastDownload('checks') } });
 });
 api.get('/responses.:format', wrap(async (req, res) => {
   const list = (v) => String(v || '').split(',').map((x) => x.trim()).filter(Boolean);
-  const rows = responseRows({ campaign: Number(req.query.campaign) || null, responses: list(req.query.responses), types: list(req.query.types), period: String(req.query.period || '') });
+  const range = downloadRange(req.query, 'responses');
+  const rows = responseRows({ campaign: Number(req.query.campaign) || null, responses: list(req.query.responses), types: list(req.query.types), range });
   const cols = pickColumns(list(req.query.columns));
   const day = new Date().toISOString().slice(0, 10);
   if (req.params.format === 'csv') {
     res.set({ 'Content-Type': 'text/csv; charset=utf-8', 'Content-Disposition': `attachment; filename="kokal-responses-${day}.csv"` });
+    markDownloaded('responses', req.query, range);
     return res.send(`\ufeff${responsesCsv(rows, cols)}`);
   }
   if (req.params.format !== 'xlsx') return res.status(404).json({ error: 'Not found' });
   res.set({ 'Content-Type': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', 'Content-Disposition': `attachment; filename="kokal-responses-${day}.xlsx"` });
-  res.send(await responsesXlsx(rows, cols));
+  const file = await responsesXlsx(rows, cols);
+  markDownloaded('responses', req.query, range);
+  res.send(file);
 }));
 
 /** Address checks download: each checked address with its result (Verified, Doesn't exist ...), contact and company. */
 api.get('/address-checks.:format', wrap(async (req, res) => {
   const results = String(req.query.results || '').split(',').map((x) => x.trim()).filter(Boolean);
-  const rows = checkRows({ period: String(req.query.period || ''), results, reasons: VERIFY_REASONS });
+  const range = downloadRange(req.query, 'checks');
+  const rows = checkRows({ results, reasons: VERIFY_REASONS, range });
   const day = new Date().toISOString().slice(0, 10);
   if (req.params.format === 'csv') {
     res.set({ 'Content-Type': 'text/csv; charset=utf-8', 'Content-Disposition': `attachment; filename="kokal-address-checks-${day}.csv"` });
+    markDownloaded('checks', req.query, range);
     return res.send(`\ufeff${responsesCsv(rows, CHECK_COLUMNS)}`);
   }
   if (req.params.format !== 'xlsx') return res.status(404).json({ error: 'Not found' });
   res.set({ 'Content-Type': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', 'Content-Disposition': `attachment; filename="kokal-address-checks-${day}.xlsx"` });
-  res.send(await checksXlsx(rows));
+  const file = await checksXlsx(rows);
+  markDownloaded('checks', req.query, range);
+  res.send(file);
 }));
 
 api.get('/contacts.csv', (req, res) => {
