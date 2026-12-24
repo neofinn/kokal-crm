@@ -1,6 +1,7 @@
 import ExcelJS from 'exceljs';
 import { all } from './db.js';
 import { STEPS } from './followups.js';
+import { officeTimeZone } from './mail/queue.js';
 
 /**
  * The responses download: every email that went out, with the contact, their company, the campaign,
@@ -50,8 +51,38 @@ export function pickColumns(keys = []) {
 }
 const joinAddress = (...parts) => parts.map((x) => String(x || '').trim()).filter(Boolean).join(', ');
 
+export const PERIODS = { '': 'Any time', today: 'Today', yesterday: 'Yesterday', '7d': 'Last 7 days', '30d': 'Last 30 days' };
+
+const sqlTime = (d) => d.toISOString().replace('T', ' ').slice(0, 19);
+/** Midnight at the start of local date y-m-d in time zone tz, as a Date. */
+function localMidnight(y, m, d, tz) {
+  let t = Date.UTC(y, m - 1, d);
+  for (let i = 0; i < 2; i++) {
+    const p = Object.fromEntries(new Intl.DateTimeFormat('en-US', { timeZone: tz, year: 'numeric', month: '2-digit', day: '2-digit',
+      hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23' }).formatToParts(new Date(t)).map((x) => [x.type, x.value]));
+    const seen = Date.UTC(Number(p.year), Number(p.month) - 1, Number(p.day), Number(p.hour), Number(p.minute), Number(p.second));
+    t -= seen - Date.UTC(y, m - 1, d);
+  }
+  return new Date(t);
+}
+/**
+ * A period as UTC times for SQL: { from, to } (to is open-ended). Days are the office's days (its time zone),
+ * so "Today" is the team's today. Unknown or empty periods give null: no limit.
+ */
+export function periodRange(period, tz = 'UTC', now = new Date()) {
+  const back = { today: 0, yesterday: 1, '7d': 6, '30d': 29 }[period];
+  if (back == null) return null;
+  let zone = tz;
+  try { new Intl.DateTimeFormat('en-US', { timeZone: zone }); } catch { zone = 'UTC'; }
+  const [y, m, d] = new Intl.DateTimeFormat('en-CA', { timeZone: zone, year: 'numeric', month: '2-digit', day: '2-digit' }).format(now).split('-').map(Number);
+  const day = (n) => { const x = new Date(Date.UTC(y, m - 1, d - n)); return localMidnight(x.getUTCFullYear(), x.getUTCMonth() + 1, x.getUTCDate(), zone); };
+  return { from: sqlTime(day(back)), to: period === 'yesterday' ? sqlTime(day(0)) : null };
+}
+const periodSql = (col, range) => (range ? { sql: ` AND ${col} >= ?${range.to ? ` AND ${col} < ?` : ''}`, params: [range.from, ...(range.to ? [range.to] : [])] } : { sql: '', params: [] });
+
 /** Rows for the download. `campaign` limits it to one campaign; `responses` and `types` are lists of keys (empty: all). */
-export function responseRows({ campaign = null, responses = [], types = [] } = {}) {
+export function responseRows({ campaign = null, responses = [], types = [], period = '' } = {}) {
+  const when = periodSql('m.sent_at', periodRange(period, officeTimeZone()));
   const rows = all(`SELECT m.id, m.kind, m.step, m.label, m.subject, m.sent_at, m.first_opened_at, m.open_count, m.click_count, m.to_email,
       ca.name campaign, c.first_name, c.last_name, c.email, c.title, c.phone, c.mobile, c.linkedin, c.city, c.state, c.country, c.location,
       co.name company, co.domain company_domain, co.industry, co.size company_size, co.location company_location, co.phone company_phone,
@@ -66,8 +97,8 @@ export function responseRows({ campaign = null, responses = [], types = [] } = {
     LEFT JOIN messages p ON p.id = m.parent_id
     LEFT JOIN inbound i ON i.id = (SELECT id FROM inbound WHERE message_id = m.id
       AND classification NOT IN ('delayed','unknown') ORDER BY id DESC LIMIT 1)
-    WHERE m.sent_at IS NOT NULL AND m.status = 'sent' ${campaign ? 'AND m.campaign_id = ?' : ''}
-    ORDER BY ca.id, m.sent_at, m.id`, ...(campaign ? [campaign] : []));
+    WHERE m.sent_at IS NOT NULL AND m.status = 'sent' ${campaign ? 'AND m.campaign_id = ?' : ''}${when.sql}
+    ORDER BY ca.id, m.sent_at, m.id`, ...(campaign ? [campaign] : []), ...when.params);
   const out = [];
   for (const r of rows) {
     const response = RESPONSES.find((g) => g.labels.includes(r.label) && (!g.inbound || g.inbound === r.classification));
@@ -132,5 +163,62 @@ export async function responsesXlsx(rows, columns = pickColumns()) {
     const l = rows.filter((r) => r.type_key === t.key);
     if (l.length && t.key !== 'outreach') sheet(t.sheet, l);
   }
+  return Buffer.from(await wb.xlsx.writeBuffer());
+}
+
+// ------------------------------------------------------------------ address checks
+/** The address checks download: each checked address with its result, the contact and company, and whether it was emailed. */
+export const CHECK_RESULTS = [
+  { key: 'valid', name: 'Verified' }, { key: 'invalid', name: "Doesn't exist" },
+  { key: 'catch_all', name: "Can't confirm" }, { key: 'unknown', name: "Couldn't check" },
+];
+export const CHECK_COLUMNS = [
+  ['result', 'Result'], ['reason', 'Why'], ['checked_at', 'Checked'], ['emailed', 'Emailed'], ['last_sent', 'Last sent'],
+  ['first_name', 'First name'], ['last_name', 'Last name'], ['email', 'Email'], ['company', 'Company'], ['title', 'Job title'],
+  ['phone', 'Phone'], ['address', 'Address'], ['company_domain', 'Company website'], ['company_address', 'Company address'],
+  ['role', 'Shared address (info@, sales@ ...)'],
+];
+
+export function checkRows({ period = '', results = [], reasons = {} } = {}) {
+  const when = periodSql('k.checked_at', periodRange(period, officeTimeZone()));
+  const rows = all(`SELECT k.email, k.status, k.reason, k.checked_at, k.role,
+      c.first_name, c.last_name, c.title, c.phone, c.city, c.state, c.country, c.location,
+      co.name company, co.domain company_domain, co.location company_location,
+      (SELECT COUNT(*) FROM messages m WHERE lower(m.to_email) = lower(k.email) AND m.status = 'sent') emailed,
+      (SELECT MAX(m.sent_at) FROM messages m WHERE lower(m.to_email) = lower(k.email) AND m.status = 'sent') last_sent
+    FROM email_checks k
+    LEFT JOIN contacts c ON c.email = k.email
+    LEFT JOIN companies co ON co.id = c.company_id
+    WHERE k.status != 'pending' AND k.checked_at IS NOT NULL${when.sql}
+    ORDER BY k.checked_at, k.email`, ...when.params);
+  return rows.filter((r) => !results.length || results.includes(r.status)).map((r) => ({
+    result_key: r.status, result: CHECK_RESULTS.find((x) => x.key === r.status)?.name || r.status, reason: reasons[r.reason] || r.reason || '',
+    checked_at: r.checked_at, emailed: r.emailed ? 'Yes' : 'No', last_sent: r.last_sent || '',
+    first_name: r.first_name, last_name: r.last_name, email: r.email, company: r.company, title: r.title, phone: r.phone,
+    address: r.location || joinAddress(r.city, r.state, r.country), company_domain: r.company_domain, company_address: r.company_location || '',
+    role: r.role ? 'Yes' : '',
+  }));
+}
+
+export async function checksXlsx(rows) {
+  const wb = new ExcelJS.Workbook();
+  wb.creator = 'Kokal CRM';
+  const sum = wb.addWorksheet('Summary');
+  sum.addRow(['Result', 'Addresses', 'Emailed']).font = { bold: true };
+  for (const g of CHECK_RESULTS) {
+    const mine = rows.filter((r) => r.result_key === g.key);
+    sum.addRow([g.name, mine.length, mine.filter((r) => r.emailed === 'Yes').length]);
+  }
+  sum.addRow(['Total', rows.length, rows.filter((r) => r.emailed === 'Yes').length]).font = { bold: true };
+  sum.getColumn(1).width = 22; sum.getColumn(2).width = 12; sum.getColumn(3).width = 12;
+  const sheet = (name, list) => {
+    const ws = wb.addWorksheet(name.slice(0, 31));
+    ws.columns = CHECK_COLUMNS.map(([k, h]) => ({ header: h, key: k, width: Math.min(40, Math.max(10, h.length + 4)) }));
+    ws.getRow(1).font = { bold: true };
+    ws.views = [{ state: 'frozen', ySplit: 1 }];
+    for (const r of list) ws.addRow(Object.fromEntries(CHECK_COLUMNS.map(([k]) => [k, safe(r[k])])));
+  };
+  sheet('All checks', rows);
+  for (const g of CHECK_RESULTS) { const l = rows.filter((r) => r.result_key === g.key); if (l.length) sheet(g.name, l); }
   return Buffer.from(await wb.xlsx.writeBuffer());
 }

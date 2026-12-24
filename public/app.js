@@ -780,6 +780,7 @@ async function renderContacts(query) {
       <button class="btn primary" id="send-btn">Send email</button>
       <button class="btn" id="verify-btn">Verify emails</button>
       <button class="btn" id="export-btn">Export</button>
+      <button class="btn" data-action="download-responses" data-list="checks" data-period="today">Download checks</button>
       <button class="btn danger hidden" id="del-btn">Delete</button>
     </div>
     <div class="verify-line small" id="verify-line"></div>
@@ -1544,29 +1545,52 @@ async function renderCampaigns() {
 actions['download-responses'] = (el) => run(async () => {
   const [o, cs] = await Promise.all([GET('/responses/options'), GET('/campaigns')]);
   const box = (name, items) => items.map((i) => `<label class="inline"><input type="checkbox" name="${name}" value="${i.key}" ${i.on === false ? '' : 'checked'}> ${esc(i.name)}</label>`).join('');
-  modal(`<h2>Download responses</h2>
+  const start = el.dataset.list === 'checks' ? 'checks' : 'responses';
+  modal(`<h2>Download</h2>
     <form class="form" id="resp-form">
-      <label>Campaign<select name="campaign"><option value="">All campaigns</option>${cs.map((c) => `<option value="${c.id}" ${String(c.id) === el.dataset.campaign ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}</select></label>
-      <fieldset class="resp-checks"><legend>Responses</legend>${box('responses', o.responses)}</fieldset>
-      <fieldset class="resp-checks"><legend>Email types</legend>${box('types', o.types)}</fieldset>
-      <fieldset class="resp-checks"><legend>Columns</legend>${box('columns', o.columns)}
-        <div class="resp-quick"><button type="button" class="link small" data-cols="all">Tick all</button> <button type="button" class="link small" data-cols="none">Untick all</button></div></fieldset>
-      <label>File<select name="format"><option value="xlsx">Excel, a sheet per response and type</option><option value="csv">CSV, one list</option></select></label>
-      <p class="muted small">Each row is one email sent, with the contact, their company, the campaign and what they did. Referrals say which reply they came from.</p>
+      <div class="row"><label>List<select name="list"><option value="responses" ${start === 'responses' ? 'selected' : ''}>Emails sent and responses</option>
+        <option value="checks" ${start === 'checks' ? 'selected' : ''}>Address checks (verified list)</option></select></label>
+      <label>When<select name="period">${o.periods.map((p) => `<option value="${p.key}" ${p.key === (el.dataset.period || '') ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}</select></label></div>
+      <div data-for="responses">
+        <label>Campaign<select name="campaign"><option value="">All campaigns</option>${cs.map((c) => `<option value="${c.id}" ${String(c.id) === el.dataset.campaign ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}</select></label>
+        <fieldset class="resp-checks"><legend>Responses</legend>${box('responses', o.responses)}</fieldset>
+        <fieldset class="resp-checks"><legend>Email types</legend>${box('types', o.types)}</fieldset>
+        <fieldset class="resp-checks"><legend>Columns</legend>${box('columns', o.columns)}
+          <div class="resp-quick"><button type="button" class="link small" data-cols="all">Tick all</button> <button type="button" class="link small" data-cols="none">Untick all</button></div></fieldset>
+        <p class="muted small">Each row is one email sent, with the contact, their company, the campaign and what they did. Referrals say which reply they came from. "When" is the day it was sent, in your office's time zone.</p>
+      </div>
+      <div data-for="checks">
+        <fieldset class="resp-checks"><legend>Results</legend>${box('results', o.results)}</fieldset>
+        <p class="muted small">Each row is one checked address with its result, the contact, their company, and whether it was emailed. "When" is the day it was checked, in your office's time zone.</p>
+      </div>
+      <label>File<select name="format"><option value="xlsx">Excel, with a sheet for each group</option><option value="csv">CSV, one list</option></select></label>
       <div class="modal-actions"><button type="button" class="btn" data-action="close-modal">Cancel</button><button class="btn primary">Download</button></div>
-    </form>`, (m) => { $$('[data-cols]', m).forEach((b) => b.addEventListener('click', () => $$('[name=columns]', m).forEach((x) => { x.checked = b.dataset.cols === 'all'; })));
-    $('#resp-form', m).addEventListener('submit', (e) => {
-    e.preventDefault();
-    const f = e.target;
-    const picked = (n) => $$(`[name=${n}]`, f);
-    const list = (n) => (picked(n).every((x) => x.checked) ? '' : picked(n).filter((x) => x.checked).map((x) => x.value).join(','));
-    if (!picked('responses').some((x) => x.checked) || !picked('types').some((x) => x.checked)) return toast('Pick at least one response and one email type', true);
-    const cols = picked('columns').filter((x) => x.checked).map((x) => x.value).join(',');
-    if (!cols) return toast('Pick at least one column', true);
-    const q = new URLSearchParams(Object.entries({ campaign: f.campaign.value, responses: list('responses'), types: list('types'), columns: cols }).filter(([, v]) => v));
-    location.href = `/api/responses.${f.format.value}?${q}`;
-    closeModal();
-  }); });
+    </form>`, (m) => {
+    const f = $('#resp-form', m);
+    const show = () => $$('[data-for]', m).forEach((d) => { d.hidden = d.dataset.for !== f.list.value; });
+    show();
+    f.list.addEventListener('change', show);
+    $$('[data-cols]', m).forEach((b) => b.addEventListener('click', () => $$('[name=columns]', m).forEach((x) => { x.checked = b.dataset.cols === 'all'; })));
+    f.addEventListener('submit', (e) => {
+      e.preventDefault();
+      const picked = (n) => $$(`[name=${n}]`, f);
+      const list = (n) => (picked(n).every((x) => x.checked) ? '' : picked(n).filter((x) => x.checked).map((x) => x.value).join(','));
+      let url;
+      if (f.list.value === 'checks') {
+        if (!picked('results').some((x) => x.checked)) return toast('Pick at least one result', true);
+        const q = new URLSearchParams(Object.entries({ period: f.period.value, results: list('results') }).filter(([, v]) => v));
+        url = `/api/address-checks.${f.format.value}?${q}`;
+      } else {
+        if (!picked('responses').some((x) => x.checked) || !picked('types').some((x) => x.checked)) return toast('Pick at least one response and one email type', true);
+        const cols = picked('columns').filter((x) => x.checked).map((x) => x.value).join(',');
+        if (!cols) return toast('Pick at least one column', true);
+        const q = new URLSearchParams(Object.entries({ campaign: f.campaign.value, period: f.period.value, responses: list('responses'), types: list('types'), columns: cols }).filter(([, v]) => v));
+        url = `/api/responses.${f.format.value}?${q}`;
+      }
+      location.href = url;
+      closeModal();
+    });
+  });
 });
 
 /** A campaign's follow-up steps: on or off, template, wait, who gets it, and what each sent. */
