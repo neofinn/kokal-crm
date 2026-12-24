@@ -32,6 +32,7 @@ import { tmsLink, setTmsLink, testTms, pushTms, queueAllActive, queueCompany, tm
 import { config } from '../config.js';
 import { ROLES, STAGES, assignCompany, convertCompany, convertFromContact, setStage, releaseMember, teamOverview, handoverEmail } from '../team.js';
 import { responseRows, responsesCsv, responsesXlsx, pickColumns, RESPONSES, TYPES, COLUMNS, PERIODS, checkRows, checksXlsx, CHECK_RESULTS, CHECK_COLUMNS, downloadRange, markDownloaded, lastDownload } from '../responses.js';
+import { findDuplicates, mergeContacts, ignoreDuplicates, WHY as DUPLICATE_WHY } from '../duplicates.js';
 import { followupView, saveFollowups, followupRound, categoryTemplates, AUDIENCES, WHEN } from '../followups.js';
 
 export const api = express.Router();
@@ -233,6 +234,19 @@ api.get('/contacts.csv', (req, res) => {
   };
   res.set({ 'Content-Type': 'text/csv; charset=utf-8', 'Content-Disposition': 'attachment; filename="kokal-contacts.csv"' });
   res.send([cols.join(','), ...rows.map((r) => cols.map((c) => esc(r[c])).join(','))].join('\n'));
+});
+
+/** Possible duplicate contacts, merging them, and "Not duplicates". */
+api.get('/duplicates', (req, res) => res.json({ ...findDuplicates(), why: DUPLICATE_WHY }));
+api.post('/duplicates/merge', (req, res) => {
+  const keep = int(req.body?.keep);
+  const ids = (Array.isArray(req.body?.ids) ? req.body.ids : []).map(Number).filter(Boolean);
+  try { res.json({ kept: mergeContacts(keep, ids), merged: ids.filter((x) => x !== keep).length }); } catch (e) { res.status(e.status || 500).json({ error: e.message }); }
+});
+api.post('/duplicates/ignore', (req, res) => {
+  const ids = (Array.isArray(req.body?.ids) ? req.body.ids : []).map(Number).filter(Boolean);
+  if (ids.length < 2) return res.status(400).json({ error: 'Pick at least two contacts' });
+  res.json({ ignored: ignoreDuplicates(ids) });
 });
 
 api.get('/contacts/:id', (req, res) => {

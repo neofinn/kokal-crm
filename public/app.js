@@ -363,6 +363,7 @@ const routes = [
   [/^\/?$/, 'dashboard', renderDashboard],
   [/^\/contacts$/, 'contacts', renderContacts],
   [/^\/contact\/(\d+)$/, 'contacts', renderContact],
+  [/^\/duplicates$/, 'contacts', renderDuplicates],
   [/^\/companies$/, 'companies', renderCompanies],
   [/^\/company\/(\d+)$/, 'companies', renderCompany],
   [/^\/lists$/, 'lists', renderLists],
@@ -762,6 +763,47 @@ function dailyChart(rows) {
 }
 
 // ------------------------------------------------------------------ contacts
+/** Possible duplicate contacts: pick the one to keep and merge, or mark them "Not duplicates". */
+async function renderDuplicates() {
+  const d = await GET('/duplicates');
+  view.innerHTML = `<div class="head"><a href="#/contacts"><svg><use href="#i-back"/></svg>Contacts</a></div>
+    <div class="head"><h1>Duplicate contacts</h1><span class="muted">${d.total ? `${d.total.toLocaleString()} ${d.total === 1 ? 'group' : 'groups'} to look at` : ''}</span></div>
+    <p class="muted small">The same person saved more than once: the same name at the same company, the same mailbox written differently, or the same LinkedIn or phone number.
+      Merging keeps the one you pick and moves the others' emails, lists, history and replies to it. Their addresses are kept as other addresses, and if any of them unsubscribed or bounced, the merged contact keeps that.</p>
+    ${d.groups.length ? d.groups.map((g, i) => `<div class="card dup" data-i="${i}">
+      <div class="card-head"><h2>${g.why.map((w) => esc(d.why[w] || w)).join(' · ')}</h2></div>
+      <div class="table-wrap"><table><thead><tr><th>Keep</th><th>Merge</th><th>Name</th><th>Email</th><th>Company</th><th>Status</th><th>Sent</th><th>Added</th></tr></thead><tbody>
+      ${g.contacts.map((c) => `<tr><td><input type="radio" name="keep-${i}" value="${c.id}" ${c.id === g.keep ? 'checked' : ''} aria-label="Keep"></td>
+        <td><input type="checkbox" class="dup-in" value="${c.id}" checked aria-label="Merge"></td>
+        <td><a href="#/contact/${c.id}">${esc([c.first_name, c.last_name].filter(Boolean).join(' ') || c.full_name || '—')}</a><div class="sub">${esc(c.title || '')}</div></td>
+        <td>${esc(c.email)} ${emailBadge(c.email_status)}</td><td>${esc(c.company || '')}</td><td>${badge(c.status)}${c.replied ? ' <span class="badge b-replied">Replied</span>' : ''}</td>
+        <td>${c.sent || ''}</td><td class="nowrap">${fmtDate(c.created_at)}</td></tr>`).join('')}</tbody></table></div>
+      <div class="toolbar"><button class="btn primary" data-dup="merge">Merge</button><button class="btn" data-dup="ignore">Not duplicates</button></div></div>`).join('')
+    : '<div class="empty">No duplicate contacts found.</div>'}`;
+  $$('.dup').forEach((card) => card.addEventListener('click', (e) => {
+    const b = e.target.closest('[data-dup]');
+    if (!b) return;
+    const g = d.groups[Number(card.dataset.i)];
+    const ids = $$('.dup-in', card).filter((x) => x.checked).map((x) => Number(x.value));
+    const keep = Number($(`input[name="keep-${card.dataset.i}"]:checked`, card)?.value);
+    run(async () => {
+      if (b.dataset.dup === 'ignore') {
+        if (ids.length < 2) return toast('Tick at least two contacts', true);
+        await api('POST', '/duplicates/ignore', { ids });
+        toast('Marked as not duplicates');
+      } else {
+        if (!ids.includes(keep)) ids.push(keep);
+        if (ids.length < 2) return toast('Tick at least one contact to merge into the one kept', true);
+        const k = g.contacts.find((c) => c.id === keep);
+        if (!confirm(`Merge ${ids.length - 1} ${ids.length === 2 ? 'contact' : 'contacts'} into ${k.email}? This can't be undone.`)) return;
+        const r = await api('POST', '/duplicates/merge', { keep, ids });
+        toast(`Merged ${r.merged} into ${k.email}`);
+      }
+      route();
+    });
+  }));
+}
+
 async function renderContacts(query) {
   const q = { q: '', status: '', list_id: '', sort: 'recent', offset: 0, ...query };
   const lsts = await lists(true);
@@ -781,6 +823,7 @@ async function renderContacts(query) {
       <button class="btn" id="verify-btn">Verify emails</button>
       <button class="btn" id="export-btn">Export</button>
       <button class="btn" data-action="download-responses" data-list="checks" data-period="today">Download checks</button>
+      <a class="btn" href="#/duplicates">Duplicates</a>
       <button class="btn danger hidden" id="del-btn">Delete</button>
     </div>
     <div class="verify-line small" id="verify-line"></div>

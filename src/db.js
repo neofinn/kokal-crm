@@ -262,6 +262,9 @@ addColumn('companies', 'timezone_from', 'TEXT');      // city | state | country 
 addColumn('messages', 'recipient_tz', 'TEXT');
 addColumn('messages', 'step', 'INTEGER NOT NULL DEFAULT 0');        // 0 = the first email, 1-5 = follow-ups (followups.js)
 db.exec(`
+CREATE TABLE IF NOT EXISTS duplicate_ignores (    -- contacts marked "Not duplicates" (a < b)
+  a INTEGER NOT NULL, b INTEGER NOT NULL, PRIMARY KEY (a, b)
+);
 CREATE TABLE IF NOT EXISTS manual_replies (
   id INTEGER PRIMARY KEY,
   inbound_id INTEGER REFERENCES inbound(id) ON DELETE SET NULL,
