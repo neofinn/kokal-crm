@@ -33,6 +33,7 @@ import { config } from '../config.js';
 import { ROLES, STAGES, assignCompany, convertCompany, convertFromContact, setStage, releaseMember, teamOverview, handoverEmail } from '../team.js';
 import { responseRows, responsesCsv, responsesXlsx, pickColumns, RESPONSES, TYPES, COLUMNS, PERIODS, checkRows, checksXlsx, CHECK_RESULTS, CHECK_COLUMNS, downloadRange, markDownloaded, lastDownload } from '../responses.js';
 import { findDuplicates, mergeContacts, ignoreDuplicates, WHY as DUPLICATE_WHY } from '../duplicates.js';
+import { dailySeries, todayTotals, dayDetail } from '../insights.js';
 import { followupView, saveFollowups, followupRound, categoryTemplates, AUDIENCES, WHEN } from '../followups.js';
 
 export const api = express.Router();
@@ -51,8 +52,7 @@ api.get('/stats', (req, res) => {
   const opened = get('SELECT COUNT(*) n FROM messages WHERE first_opened_at IS NOT NULL').n;
   const replied = get('SELECT COUNT(*) n FROM messages WHERE replied_at IS NOT NULL').n;
   const bounced = get("SELECT COUNT(*) n FROM messages WHERE label IN ('bounced','blocked')").n;
-  const daily = all(`SELECT date(sent_at) d, COUNT(*) sent, SUM(first_opened_at IS NOT NULL) opened, SUM(replied_at IS NOT NULL) replied
-                     FROM messages WHERE sent_at >= date('now','-29 days') GROUP BY date(sent_at) ORDER BY d`);
+  const series = dailySeries(30);
   res.json({
     contacts: get('SELECT COUNT(*) n FROM contacts').n,
     companies: get('SELECT COUNT(*) n FROM companies').n,
@@ -64,7 +64,7 @@ api.get('/stats', (req, res) => {
     reply_rate: sent ? replied / sent : 0,
     bounce_rate: sent ? bounced / sent : 0,
     by_label: byLabel,
-    daily,
+    daily: series.days, today_date: series.today, today: todayTotals(),
     recent_inbound: all(`SELECT i.*, c.full_name contact_name FROM inbound i LEFT JOIN contacts c ON c.id = i.contact_id
                          ORDER BY i.id DESC LIMIT 8`),
     accounts: all('SELECT id, name, from_email, imap_host, imap_last_check, imap_error, active FROM mail_accounts'),
@@ -82,6 +82,13 @@ api.get('/stats', (req, res) => {
         SUM(m.first_opened_at IS NOT NULL) opened, SUM(m.replied_at IS NOT NULL) replied, SUM(m.label IN ('bounced','blocked')) bounced
       FROM campaigns ca LEFT JOIN messages m ON m.campaign_id = ca.id GROUP BY ca.id ORDER BY ca.id DESC LIMIT 4`),
   });
+});
+
+/** One day in detail, for the dashboard's drill-down page (#/day/YYYY-MM-DD). */
+api.get('/day/:date', (req, res) => {
+  const d = dayDetail(req.params.date);
+  if (!d) return res.status(400).json({ error: 'Pick a day as YYYY-MM-DD' });
+  res.json(d);
 });
 
 /** Days until warm-up reaches the account's daily limit (0 when it already has). */
