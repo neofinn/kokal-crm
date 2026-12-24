@@ -120,7 +120,7 @@ const periodSql = (col, range) => (range ? { sql: ` AND ${col} >= ?${range.to ? 
 /** Rows for the download. `campaign` limits it to one campaign; `responses` and `types` are lists of keys (empty: all). */
 export function responseRows({ campaign = null, responses = [], types = [], period = '', range } = {}) {
   const when = periodSql('m.sent_at', range !== undefined ? range : periodRange(period, officeTimeZone()));
-  const rows = all(`SELECT m.id, m.kind, m.step, m.label, m.subject, m.sent_at, m.first_opened_at, m.open_count, m.click_count, m.to_email,
+  const rows = all(`SELECT m.id, m.contact_id, m.kind, m.step, m.label, m.subject, m.sent_at, m.first_opened_at, m.open_count, m.click_count, m.to_email,
       ca.name campaign, c.first_name, c.last_name, c.email, c.title, c.phone, c.mobile, c.linkedin, c.city, c.state, c.country, c.location,
       co.name company, co.domain company_domain, co.industry, co.size company_size, co.location company_location, co.phone company_phone,
       p.to_email parent_email,
@@ -148,7 +148,7 @@ export function responseRows({ campaign = null, responses = [], types = [], peri
     if (types.length && !types.includes(type)) continue;
     const responded = ['replied', 'out_of_office', 'auto_reply', 'left_company', 'unsubscribed', 'bounced'].includes(response.key);
     out.push({
-      response: response.name, response_key: response.key, type_key: type,
+      id: r.id, contact_id: r.contact_id, response: response.name, response_key: response.key, type_key: type,
       detail: DETAIL[r.label] || (r.sentiment ? `${r.sentiment[0].toUpperCase()}${r.sentiment.slice(1)}` : ''),
       type: TYPES.find((t) => t.key === type).name,
       step: r.step ? STEPS.find((s) => s.step === r.step)?.name || '' : r.kind === 'initial' ? 'First email' : '',

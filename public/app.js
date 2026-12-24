@@ -364,6 +364,7 @@ const routes = [
   [/^\/contacts$/, 'contacts', renderContacts],
   [/^\/contact\/(\d+)$/, 'contacts', renderContact],
   [/^\/duplicates$/, 'contacts', renderDuplicates],
+  [/^\/day\/(\d{4}-\d{2}-\d{2})$/, 'dashboard', renderDay],
   [/^\/companies$/, 'companies', renderCompanies],
   [/^\/company\/(\d+)$/, 'companies', renderCompany],
   [/^\/lists$/, 'lists', renderLists],
@@ -704,6 +705,9 @@ async function renderDashboard() {
       <span class="t"><b>${s.needs_reply ? `${s.needs_reply} ${s.needs_reply === 1 ? 'reply needs' : 'replies need'} you` : 'No replies need you right now'}</b>
       <span>${s.needs_reply ? 'People asking a question or for a call. ' : ''}${s.handled_auto ? `${s.handled_auto} auto-replies, bounces and unsubscribes were handled for you this week.` : 'Auto-replies, bounces and unsubscribes are handled for you.'}</span></span>
       <span class="go">Open Inbox</span></a>
+    <div class="kpis today-kpis">
+      ${todayKpis(s)}
+    </div>
     <div class="kpis">
       ${kpi('Emails sent this week', (w.this.sent || 0).toLocaleString(), hasLast ? `${sentDiff >= 0 ? '+' : ''}${sentDiff.toLocaleString()} on last week` : 'none sent the week before', hasLast ? sentDiff >= 0 : null)}
       ${kpi('Opened', pct(w.this.open_rate), hasLast ? pts(w.this.open_rate, w.last.open_rate) : ofSent(w.this.opened), hasLast ? w.this.open_rate >= w.last.open_rate : null)}
@@ -737,29 +741,127 @@ async function renderDashboard() {
           <td class="r" data-l="Opened">${rate(c.opened, c.sent)}</td><td class="r" data-l="Replied">${rate(c.replied, c.sent)}</td><td class="r" data-l="Bounced">${rate(c.bounced, c.sent)}</td></tr>`).join('')}
       </tbody></table></div>` : '<p class="muted">No campaigns yet. <a href="#/import">Import contacts</a> and email them to start one.</p>'}
     </section>
-    <section class="card"><h2>Last 30 days</h2>${dailyChart(s.daily)}</section>`;
+    <section class="card"><div class="card-head"><h2>Last 30 days</h2><span class="muted small">Tap a day for its details</span></div>${dailyChart(s.daily, s.today_date)}</section>`;
   onRebalance(renderDashboard);
+  wireChart();
 }
 
-function dailyChart(rows) {
-  if (!rows.length) return '<p class="muted">No sends yet.</p>';
-  // Fill a continuous 30-day axis so gaps show as empty days.
-  const byDay = Object.fromEntries(rows.map((r) => [r.d, r]));
-  const days = [];
-  for (let i = 29; i >= 0; i--) {
-    const d = new Date(Date.now() - i * 864e5).toISOString().slice(0, 10);
-    days.push(byDay[d] || { d, sent: 0, opened: 0, replied: 0 });
-  }
+/** The dashboard's Today tiles: each opens today's details. */
+function todayKpis(s) {
+  const t = s.today || {};
+  const href = `#/day/${s.today_date || t.date || ''}`;
+  const tile = (label, value, sub) => `<a class="kpi kpi-link" href="${href}"><span class="l">${label}</span><span class="v">${value}</span><span class="d">${sub}</span></a>`;
+  const rate = (n) => (t.sent ? pct(n / t.sent) : '–');
+  return tile('Sent today', (t.sent || 0).toLocaleString(), t.queued ? `${t.queued.toLocaleString()} waiting in the queue` : 'nothing waiting')
+    + tile('Verified today', (t.verified || 0).toLocaleString(), t.checked ? `of ${t.checked.toLocaleString()} checked · ${(t.invalid || 0).toLocaleString()} don't exist` : 'checks run outside sending hours')
+    + tile('Opened today', rate(t.opened), `${(t.opened || 0).toLocaleString()} emails`)
+    + tile('Replied today', (t.replied || 0).toLocaleString(), `${(t.bounced || 0).toLocaleString()} bounced`);
+}
+
+/** Sends, opens and replies per day; every day is a link to its details. */
+function dailyChart(rows, today) {
+  if (!rows.length || !rows.some((r) => r.sent || r.checked)) return '<p class="muted">No sends yet.</p>';
+  const days = rows;
   const max = Math.max(...days.map((r) => r.sent), 1);
   const w = 100 / days.length;
   const bar = (r, i, k, j, color) => {
     const h = (r[k] / max) * 36;
-    return h ? `<rect x="${i * w + w * 0.12 + j * w * 0.26}" width="${w * 0.24}" y="${38 - h}" height="${h}" fill="${color}" rx=".3"><title>${r.d}: ${r.sent} sent, ${r.opened} opened, ${r.replied} replied</title></rect>` : '';
+    return h ? `<rect x="${i * w + w * 0.12 + j * w * 0.26}" width="${w * 0.24}" y="${38 - h}" height="${h}" fill="${color}" rx=".3"></rect>` : '';
   };
-  return `<svg viewBox="0 0 100 40" preserveAspectRatio="none" style="width:100%;height:150px">
+  const label = (r) => `${r.d}: ${r.sent} sent, ${r.opened} opened, ${r.replied} replied, ${r.bounced || 0} bounced, ${r.verified || 0} verified`;
+  return `<svg class="day-chart" viewBox="0 0 100 40" preserveAspectRatio="none" style="width:100%;height:170px">
     <line x1="0" x2="100" y1="38" y2="38" stroke="var(--line)" stroke-width=".3"/>
-    ${days.map((r, i) => bar(r, i, 'sent', 0, '#a5b4fc') + bar(r, i, 'opened', 1, '#4f46e5') + bar(r, i, 'replied', 2, '#059669')).join('')}
-  </svg><div class="legend" style="justify-content:space-between"><span>${days[0].d.slice(5)}</span><span><i style="background:#a5b4fc"></i>Sent <i style="background:#4f46e5;margin-left:10px"></i>Opened <i style="background:#059669;margin-left:10px"></i>Replied</span><span>today</span></div>`;
+    ${days.map((r, i) => `<g class="day" data-day="${r.d}">${bar(r, i, 'sent', 0, '#a5b4fc') + bar(r, i, 'opened', 1, '#4f46e5') + bar(r, i, 'replied', 2, '#059669')}
+      <rect class="hit" x="${i * w}" width="${w}" y="0" height="40" fill="transparent"><title>${label(r)}</title></rect></g>`).join('')}
+  </svg><div class="legend" style="justify-content:space-between"><span>${days[0].d.slice(5)}</span><span><i style="background:#a5b4fc"></i>Sent <i style="background:#4f46e5;margin-left:10px"></i>Opened <i style="background:#059669;margin-left:10px"></i>Replied</span><span>${today ? 'today' : days[days.length - 1].d.slice(5)}</span></div>`;
+}
+function wireChart() {
+  $$('.day-chart .day').forEach((g) => g.addEventListener('click', () => go(`#/day/${g.dataset.day}`)));
+}
+
+// ------------------------------------------------------------------ one day in detail
+// Every email sent that day, grouped by campaign, subdomain, response, email type and hour. Clicking any bar or
+// row filters everything else on the page to it (click again to clear), like a report in Power BI.
+const DAYF = { date: null, f: {} };
+const DAY_DIMS = [
+  ['campaign', 'Campaign'], ['sender', 'Sent from'], ['response', 'Response'], ['type', 'Email type'],
+];
+async function renderDay(date) {
+  if (DAYF.date !== date) { DAYF.date = date; DAYF.f = {}; }
+  const d = await GET(`/day/${date}`);
+  const draw = () => {
+    const f = DAYF.f;
+    const keep = (e, skip) => Object.entries(f).every(([k, v]) => k === skip || String(e[k]) === String(v));
+    const rows = d.emails.filter((e) => keep(e));
+    const sum = (list, k) => list.reduce((a, e) => a + (e[k] || 0), 0);
+    const pctOf = (n, of) => (of ? pct(n / of) : '–');
+    const when = new Date(`${date}T12:00:00Z`).toLocaleDateString(undefined, { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' });
+    const shift = (n) => { const x = new Date(`${date}T12:00:00Z`); x.setUTCDate(x.getUTCDate() + n); return x.toISOString().slice(0, 10); };
+    const c = d.checks || {};
+    const checked = Object.values(c).reduce((a, n) => a + n, 0);
+    // A group's bars are counted with every filter except its own, so its other values stay visible to click.
+    const group = (k) => {
+      const list = d.emails.filter((e) => keep(e, k));
+      const m = new Map();
+      for (const e of list) {
+        const key = String(e[k] ?? '');
+        if (!m.has(key)) m.set(key, { key, sent: 0, opened: 0, replied: 0, bounced: 0 });
+        const g = m.get(key); g.sent++; g.opened += e.opened; g.replied += e.replied; g.bounced += e.bounced;
+      }
+      return [...m.values()].sort((a, b) => b.sent - a.sent);
+    };
+    const panel = (k, title) => {
+      const g = group(k);
+      const max = Math.max(1, ...g.map((x) => x.sent));
+      return `<section class="card"><div class="card-head"><h2>${title}</h2>${f[k] != null ? `<button class="link small" data-clear="${k}">Show all</button>` : ''}</div>
+        ${g.length ? `<div class="bars">${g.map((x) => `<button class="bar-row ${f[k] != null && String(f[k]) === x.key ? 'on' : ''} ${f[k] != null && String(f[k]) !== x.key ? 'dim' : ''}" data-k="${k}" data-v="${esc(x.key)}">
+          <span class="bl">${esc(x.key || '—')}</span>
+          <span class="bt"><i style="width:${(x.sent / max) * 100}%"></i><i class="o" style="width:${(x.opened / max) * 100}%"></i></span>
+          <span class="bn">${x.sent.toLocaleString()}<small>${pctOf(x.opened, x.sent)} opened${x.replied ? ` · ${x.replied} replied` : ''}${x.bounced ? ` · ${x.bounced} bounced` : ''}</small></span></button>`).join('')}</div>`
+          : '<p class="muted">Nothing for these filters.</p>'}</section>`;
+    };
+    const hours = (() => {
+      const list = d.emails.filter((e) => keep(e, 'hour'));
+      const by = Array.from({ length: 24 }, (_, h) => ({ h, sent: 0, opened: 0 }));
+      for (const e of list) if (e.hour != null) { by[e.hour].sent++; by[e.hour].opened += e.opened; }
+      const max = Math.max(1, ...by.map((x) => x.sent));
+      return `<section class="card"><div class="card-head"><h2>By hour</h2><span class="muted small">your office's time (${esc(d.tz)})</span>${f.hour != null ? '<button class="link small" data-clear="hour">Show all</button>' : ''}</div>
+        <div class="hours">${by.map((x) => `<button class="hr ${f.hour != null && Number(f.hour) === x.h ? 'on' : ''} ${f.hour != null && Number(f.hour) !== x.h ? 'dim' : ''}" data-k="hour" data-v="${x.h}" title="${x.h}:00 · ${x.sent} sent, ${x.opened} opened">
+          <span class="col"><i style="height:${(x.sent / max) * 100}%"></i><i class="o" style="height:${(x.opened / max) * 100}%"></i></span><span class="hl">${x.h % 3 === 0 ? x.h : ''}</span></button>`).join('')}</div></section>`;
+    })();
+    const chips = Object.entries(f).map(([k, v]) => `<button class="chip-f" data-clear="${k}">${esc(k === 'hour' ? `${v}:00` : v)} ×</button>`).join('');
+    const dl = `/api/responses.xlsx?${new URLSearchParams({ period: 'custom', from: date, to: date })}`;
+    view.innerHTML = `<div class="head"><a href="#/"><svg><use href="#i-back"/></svg>Dashboard</a></div>
+      <div class="head"><h1>${esc(when)}</h1><div class="spacer"></div>
+        <a class="btn sm" href="#/day/${shift(-1)}">‹ Day before</a>${date < (d.today || '9999') ? `<a class="btn sm" href="#/day/${shift(1)}">Day after ›</a>` : ''}
+        <a class="btn" href="${dl}">Download this day</a>
+        <button class="btn" data-action="download-responses" data-list="checks" data-period="custom" data-from="${date}">Download checks</button></div>
+      ${chips ? `<div class="toolbar chips"><span class="muted small">Filtered by</span>${chips}<button class="link small" data-clear="*">Clear all</button></div>` : '<p class="muted small">Click any bar to filter the whole page to it. Click it again to clear.</p>'}
+      <div class="kpis">
+        <div class="kpi"><span class="l">Sent</span><span class="v">${rows.length.toLocaleString()}</span><span class="d">${d.total > d.emails.length ? `first ${d.emails.length.toLocaleString()} of ${d.total.toLocaleString()}` : 'emails'}</span></div>
+        <div class="kpi"><span class="l">Opened</span><span class="v">${pctOf(sum(rows, 'opened'), rows.length)}</span><span class="d">${sum(rows, 'opened').toLocaleString()} emails · ${sum(rows, 'clicked')} clicked</span></div>
+        <div class="kpi"><span class="l">Replied</span><span class="v">${sum(rows, 'replied').toLocaleString()}</span><span class="d">${pctOf(sum(rows, 'replied'), rows.length)}</span></div>
+        <div class="kpi"><span class="l">Bounced</span><span class="v">${pctOf(sum(rows, 'bounced'), rows.length)}</span><span class="d">${sum(rows, 'bounced').toLocaleString()} emails</span></div>
+        <div class="kpi"><span class="l">Verified</span><span class="v">${(c.valid || 0).toLocaleString()}</span><span class="d">of ${checked.toLocaleString()} checked · ${(c.invalid || 0).toLocaleString()} don't exist · ${((c.catch_all || 0) + (c.unknown || 0)).toLocaleString()} can't confirm</span></div>
+      </div>
+      ${hours}
+      <div class="dash-grid">${DAY_DIMS.map(([k, t]) => panel(k, t)).join('')}</div>
+      <section class="card"><div class="card-head"><h2>Emails</h2><span class="muted small">${rows.length.toLocaleString()}${rows.length > 300 ? ', first 300 shown' : ''}</span></div>
+        ${rows.length ? `<div class="table-wrap"><table><thead><tr><th>Contact</th><th>Company</th><th>Campaign</th><th>Response</th><th>Email type</th><th>Sent from</th><th>Hour</th></tr></thead><tbody>
+        ${rows.slice(0, 300).map((e) => `<tr><td>${e.contact_id ? `<a href="#/contact/${e.contact_id}">${esc(e.name || e.email)}</a>` : esc(e.name || e.email)}<div class="sub">${esc(e.email)}</div></td>
+          <td>${esc(e.company)}</td><td>${esc(e.campaign)}</td><td>${esc(e.response)}${e.detail ? `<div class="sub">${esc(e.detail)}</div>` : ''}</td><td>${esc(e.type)}</td><td>${esc(e.sender)}</td><td>${e.hour != null ? `${e.hour}:00` : ''}</td></tr>`).join('')}
+        </tbody></table></div>` : '<div class="empty">No emails for these filters.</div>'}</section>`;
+    view.querySelectorAll('[data-k]').forEach((b) => b.addEventListener('click', () => {
+      const { k, v } = b.dataset;
+      if (f[k] != null && String(f[k]) === v) delete f[k]; else f[k] = k === 'hour' ? Number(v) : v;
+      const y = window.scrollY; draw(); window.scrollTo(0, y);
+    }));
+    view.querySelectorAll('[data-clear]').forEach((b) => b.addEventListener('click', () => {
+      if (b.dataset.clear === '*') DAYF.f = {}; else delete f[b.dataset.clear];
+      const y = window.scrollY; draw(); window.scrollTo(0, y);
+    }));
+  };
+  draw();
 }
 
 // ------------------------------------------------------------------ contacts
@@ -1612,6 +1714,7 @@ actions['download-responses'] = (el) => run(async () => {
       <div class="modal-actions"><button type="button" class="btn" data-action="close-modal">Cancel</button><button class="btn primary">Download</button></div>
     </form>`, (m) => {
     const f = $('#resp-form', m);
+    if (el.dataset.from) { f.from.value = el.dataset.from; f.to.value = el.dataset.from; }
     const show = () => {
       $$('[data-for]', m).forEach((d) => { d.hidden = d.dataset.for !== f.list.value; });
       $$('[data-when]', m).forEach((d) => { d.hidden = d.dataset.when !== f.period.value; });
