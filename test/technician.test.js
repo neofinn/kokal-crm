@@ -86,6 +86,12 @@ test('server commands: a fixed list, checked on both sides, and the technician r
   assert.throws(() => cmd.commandLine('set-share', ['1;', '512m']), /e\.g\. 1 and 512m/);
   assert.throws(() => cmd.commandLine('logs', ['/etc/shadow']), /kokal or caddy/);
   assert.equal(cmd.commandLine('set-share', ['1', '512m']), 'set-share 1 512m');
+  assert.equal(cmd.commandLine('install-app', ['mailflare', 'Mail.Acme.test']), 'install-app mailflare mail.acme.test');
+  assert.equal(cmd.commandLine('install-app', ['mailflare', 'mail.acme.test', 'acme.test']), 'install-app mailflare mail.acme.test acme.test');
+  assert.throws(() => cmd.commandLine('install-app', ['wordpress', 'x.acme.test']), /mailflare or openclaw/);
+  assert.throws(() => cmd.commandLine('install-app', ['openclaw', 'claw.acme.test;reboot']), /mailflare or openclaw/);
+  assert.throws(() => cmd.commandLine('install-app', ['openclaw', 'claw.acme.test', 'acme.test']), /mailflare or openclaw/);
+  assert.throws(() => cmd.requestCommand('install-app', ['openclaw', 'claw.acme.test'], 'technician'), /Only an admin/);
   // A request is one line in UPDATE_DIR/command; a second waits until the server took the first.
   const r = cmd.requestCommand('port25-test', [], 'admin@acme.test');
   assert.match(fs.readFileSync(path.join(up, 'command'), 'utf8'), new RegExp(`^${r.id} port25-test\\n$`));

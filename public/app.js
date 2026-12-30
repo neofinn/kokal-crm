@@ -2442,6 +2442,11 @@ async function renderCommands(after) {
     <div class="toolbar" style="flex-wrap:wrap">${Object.entries(c.commands).filter(([k, v]) => !v.args && k !== 'projects').map(([k, v]) => `<button class="btn sm" data-cmd="${k}" title="${esc(v.text)}" ${c.waiting ? 'disabled' : ''}>${esc(v.label)}</button>`).join('')}</div>
     <form class="form" id="cmd-share"><div class="row"><label>CRM's CPUs<input name="cpus" value="1" inputmode="decimal"></label><label>Memory<input name="mem" value="512m"></label></div><div><button class="btn sm" ${c.waiting ? 'disabled' : ''}>Change the CRM's share</button>
       <button class="btn sm" type="button" data-cmd="logs" data-args="kokal" ${c.waiting ? 'disabled' : ''}>CRM logs</button> <button class="btn sm" type="button" data-cmd="logs" data-args="caddy" ${c.waiting ? 'disabled' : ''}>Caddy logs</button></div></form>
+    <h3 class="small">Install an app</h3>
+    <p class="small muted">On this server, in its own share, behind Caddy (HTTPS). <b>Mailflare</b>: email, calendar and drive; the CRM keeps port 25 and passes its mail on. <b>OpenClaw</b>: an AI assistant on Telegram, WhatsApp and more. Point the address at this server first.</p>
+    <form class="form" id="cmd-app"><div class="row"><label>App<select name="app"><option value="mailflare">Mailflare</option><option value="openclaw">OpenClaw</option></select></label>
+      <label>Address<input name="host" placeholder="mail.example.com" required></label><label data-mf>Mail domain <span class="muted">(optional)</span><input name="dom" placeholder="example.com"></label></div>
+      <div><button class="btn sm" ${c.waiting ? 'disabled' : ''}>Install</button> <span class="small muted">The result, with the next steps, shows below.</span></div></form>
     ${deleteSection(c)}
     ${c.results.length ? `<ul class="small">${c.results.slice(0, 8).map((r) => `<li><details><summary>${r.ok ? '<span class="badge b-replied">done</span>' : '<span class="badge b-bounced">failed</span>'} ${esc(label(r.command))}${r.args.trim() ? ` ${esc(r.args.trim())}` : ''} · ${esc(when(r.done_at))}</summary><pre class="small" style="white-space:pre-wrap;max-height:260px;overflow:auto">${esc(r.output || '')}</pre></details></li>`).join('')}</ul>` : ''}`;
   const ask = (command, args = []) => run(async () => {
@@ -2452,6 +2457,14 @@ async function renderCommands(after) {
   });
   $$('#cmd-card [data-cmd]').forEach((b) => b.addEventListener('click', () => ask(b.dataset.cmd, b.dataset.args ? [b.dataset.args] : [])));
   $('#cmd-share').addEventListener('submit', (e) => { e.preventDefault(); ask('set-share', [e.target.elements.cpus.value, e.target.elements.mem.value]); });
+  const appForm = $('#cmd-app');
+  const mf = () => { $('[data-mf]', appForm).hidden = appForm.elements.app.value !== 'mailflare'; };
+  appForm.elements.app.addEventListener('change', mf); mf();
+  appForm.addEventListener('submit', (e) => {
+    e.preventDefault();
+    const el = appForm.elements;
+    ask('install-app', [el.app.value, el.host.value.trim(), el.app.value === 'mailflare' ? el.dom.value.trim() : ''].filter(Boolean));
+  });
   $$('#cmd-card [data-del]').forEach((b) => b.addEventListener('click', () => run(async () => {
     const what = { 'delete-project': `the project ${b.dataset.name}: its containers, its data volumes (backed up first) and its websites`,
       'delete-site': `the website ${b.dataset.name} (the app behind it keeps running)`, 'delete-container': `the stopped container ${b.dataset.name}` }[b.dataset.del];

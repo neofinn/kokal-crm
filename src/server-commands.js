@@ -18,6 +18,8 @@ export const COMMANDS = {
   'set-share': { label: 'Change the CRM\'s share', text: 'CPUs and memory, e.g. 1 and 512m.', args: true },
   logs: { label: 'Show logs', text: 'The last 80 lines of the CRM (kokal) or Caddy.', args: true },
   projects: { label: 'List projects, websites and containers', text: 'What runs on this server, to choose what to delete.' },
+  // Apps: an admin's choice, never the technician's.
+  'install-app': { label: 'Install an app', text: 'Mailflare (email, calendar, drive) or OpenClaw (AI assistant), with its address. Its own share, behind Caddy.', args: true, adminOnly: true },
   // Deletes: only by an admin who typed the name again, never by the technician, never the CRM itself.
   'delete-project': { label: 'Delete a project', text: 'Its containers, data volumes and websites. Backed up first.', args: true, confirm: true },
   'delete-site': { label: 'Delete a website', text: 'Its Caddy site file. The app behind it keeps running.', args: true, confirm: true },
@@ -41,6 +43,13 @@ export function commandLine(name, args = []) {
     if (a.length !== 2 || !/^\d+(\.\d+)?$/.test(a[0]) || !/^\d+[mMgG]$/.test(a[1])) throw Object.assign(new Error('Give CPUs and memory, e.g. 1 and 512m.'), { status: 400 });
   } else if (name === 'logs') {
     if (a.length !== 1 || !['kokal', 'caddy'].includes(a[0])) throw Object.assign(new Error('Logs of: kokal or caddy.'), { status: 400 });
+  } else if (name === 'install-app') {
+    const host = /^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+$/;
+    a.forEach((x, i) => { if (i) a[i] = x.toLowerCase(); });
+    if (a.length < 2 || a.length > 3 || !['mailflare', 'openclaw'].includes(a[0]) || !a.slice(1).every((x) => host.test(x) && x.length <= 200)
+      || (a[0] === 'openclaw' && a.length > 2)) {
+      throw Object.assign(new Error('Give the app (mailflare or openclaw) and its address, e.g. mail.example.com, and for Mailflare its mail domain if not the rest of the address.'), { status: 400 });
+    }
   } else if (NAME_RULES[name]) {
     const [re, msg] = NAME_RULES[name];
     if (a.length !== 1 || !re.test(a[0])) throw Object.assign(new Error(msg), { status: 400 });
@@ -64,6 +73,7 @@ export function commandStatus() {
 /** Asks the server to run one command. by: who asked (an admin's email, or 'technician'). A delete needs its name typed again (confirm). */
 export function requestCommand(name, args = [], by = 'admin', confirm = '') {
   const line = commandLine(name, args);
+  if (COMMANDS[name].adminOnly && by === 'technician') throw Object.assign(new Error('Only an admin installs apps.'), { status: 403 });
   if (COMMANDS[name].confirm) {
     if (by === 'technician') throw Object.assign(new Error('The technician never deletes anything.'), { status: 403 });
     if (String(confirm).trim() !== line.split(' ')[1]) throw Object.assign(new Error('Type the name again to confirm the delete.'), { status: 400 });

@@ -17,6 +17,8 @@ services:
     volumes:
       - kokal-data:/app/data
       - /var/lib/kokal-update:/app/update
+      # Mail for other apps on this server (Mailflare): "domain host:port" lines, written by apps.sh.
+      - /etc/kokal/mail:/app/mail-routes:ro
     expose:
       - "3000"
     ports:
@@ -26,6 +28,8 @@ services:
     cpus: ${KOKAL_CPUS:-1}
     mem_limit: ${KOKAL_MEMORY:-512m}
     memswap_limit: ${KOKAL_MEMORY:-512m}
+    # web: so it can pass mail on to other apps on this server (deploy/apps.sh).
+    networks: [default, web]
 
   caddy:
     image: caddy:2.8.4-alpine

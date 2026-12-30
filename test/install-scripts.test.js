@@ -418,3 +418,55 @@ test('server commands on the server: only the fixed list, output kept safely, ne
   assert.equal(fs.readFileSync(path.join(st, 'commands.jsonl'), 'utf8').split('\n').filter(Boolean).length, 20, 'last 20 kept');
   fs.rmSync(tmp, { recursive: true, force: true });
 });
+
+test('apps on the CRM server: Mailflare and OpenClaw in their own projects, behind Caddy, mail passed on by the CRM', () => {
+  const os = require_('node:os'); const path = require_('node:path');
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'kokal-apps-'));
+  const bin = path.join(tmp, 'bin'); const dep = path.join(tmp, 'crm', 'deploy'); const apps = path.join(tmp, 'apps');
+  const sites = path.join(tmp, 'sites'); const routes = path.join(tmp, 'mail', 'routes'); const calls = path.join(tmp, 'calls');
+  for (const d of [bin, dep, sites]) fs.mkdirSync(d, { recursive: true });
+  fs.writeFileSync(path.join(dep, '.env'), 'DOMAIN=crm.acme.test\n');
+  fs.writeFileSync(path.join(bin, 'docker'), `#!/bin/bash\necho "docker $*" >> ${calls}\ncase "$*" in *"caddy validate"*) [ -f ${tmp}/broken ] && exit 1 ;; esac\nexit 0\n`, { mode: 0o755 });
+  fs.writeFileSync(path.join(bin, 'chown'), '#!/bin/bash\nexit 0\n', { mode: 0o755 });
+  const env = { ...process.env, PATH: `${bin}:${process.env.PATH}`, KOKAL_DIR: path.join(tmp, 'crm'), KOKAL_APPS_DIR: apps, KOKAL_CADDY_SITES: sites, KOKAL_MAIL_ROUTES: routes };
+  const run = (...a) => { try { return { ok: true, out: execFileSync('bash', [new URL('../deploy/apps.sh', import.meta.url).pathname, ...a], { env, encoding: 'utf8' }) }; } catch (e) { return { ok: false, out: String(e.stdout) }; } };
+
+  let r = run('install', 'mailflare', 'mail.acme.test');
+  assert.equal(r.ok, true, r.out);
+  const compose = fs.readFileSync(path.join(apps, 'mailflare', 'docker-compose.yml'), 'utf8');
+  assert.match(compose, /mem_limit: \$\{MAILFLARE_MEMORY:-768m\}/); assert.match(compose, /name: kokal-web\n {4}external: true/);
+  assert.doesNotMatch(compose, /ports:/, 'no ports of its own: port 25 stays the CRM\'s');
+  const envFile = fs.readFileSync(path.join(apps, 'mailflare', '.env'), 'utf8');
+  assert.match(envFile, /APP_URL=https:\/\/mail\.acme\.test/); assert.match(envFile, /SMTP_INBOUND_PORT=2525/);
+  const secret = envFile.match(/BACKUP_RECOVERY_SECRET=(\w+)/)[1];
+  assert.equal(fs.statSync(path.join(apps, 'mailflare', '.env')).mode & 0o777, 0o600, 'its secrets are root\'s only');
+  assert.match(fs.readFileSync(path.join(sites, 'mailflare.caddy'), 'utf8'), /mail\.acme\.test \{\n\treverse_proxy kokal-mailflare:3000\n\}/);
+  assert.equal(fs.readFileSync(routes, 'utf8'), 'acme.test kokal-mailflare:2525\n');
+  assert.match(r.out, /MX record acme\.test -> crm\.acme\.test/);
+  assert.match(fs.readFileSync(calls, 'utf8'), /caddy reload/);
+  // Again: the secret and what was added (sending) are kept, the route isn't doubled.
+  fs.appendFileSync(path.join(apps, 'mailflare', '.env'), 'SMTP_URL=smtps://u:p@relay.test:465\n');
+  assert.equal(run('install', 'mailflare', 'mail.acme.test').ok, true);
+  const again = fs.readFileSync(path.join(apps, 'mailflare', '.env'), 'utf8');
+  assert.ok(again.includes(`BACKUP_RECOVERY_SECRET=${secret}`)); assert.match(again, /SMTP_URL=smtps/);
+  assert.equal(fs.readFileSync(routes, 'utf8'), 'acme.test kokal-mailflare:2525\n');
+
+  r = run('install', 'openclaw', 'claw.acme.test');
+  assert.equal(r.ok, true, r.out);
+  assert.match(fs.readFileSync(path.join(apps, 'openclaw', '.env'), 'utf8'), /^OPENCLAW_GATEWAY_TOKEN=[0-9a-f]{64}$/m);
+  assert.match(fs.readFileSync(path.join(apps, 'openclaw', 'state', 'openclaw.json'), 'utf8'), /"publicOrigin": "https:\/\/claw\.acme\.test"/);
+  assert.doesNotMatch(fs.readFileSync(path.join(apps, 'openclaw', 'docker-compose.yml'), 'utf8'), /ports:/);
+  assert.match(r.out, /openclaw-cli onboard/);
+
+  // Refused: the CRM's own address, an address another website has, odd input. A website that breaks Caddy is taken out.
+  assert.match(run('install', 'openclaw', 'crm.acme.test').out, /the CRM's own address/);
+  fs.writeFileSync(path.join(sites, 'tms.caddy'), 'tms.acme.test {\n\treverse_proxy tms:3000\n}\n');
+  assert.match(run('install', 'openclaw', 'tms.acme.test').out, /already a website/);
+  assert.equal(run('install', 'openclaw', 'x;reboot').ok, false);
+  assert.equal(run('install', 'wordpress', 'w.acme.test').ok, false);
+  fs.rmSync(path.join(sites, 'openclaw.caddy'));
+  fs.writeFileSync(path.join(tmp, 'broken'), '');
+  r = run('install', 'openclaw', 'claw.acme.test');
+  assert.equal(r.ok, false); assert.ok(!fs.existsSync(path.join(sites, 'openclaw.caddy')), 'taken out again');
+  fs.rmSync(tmp, { recursive: true, force: true });
+});
