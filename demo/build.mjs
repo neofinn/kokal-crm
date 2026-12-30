@@ -19,6 +19,8 @@ const ALIAS = {
   'node:dns/promises': shim('dns.js'),
   'node:crypto': shim('node-crypto.js'),
   'node:async_hooks': shim('async-hooks.js'),
+  'node:fs': shim('fs.js'),
+  'node:path': shim('path.js'),
   exceljs: path.join(root, 'node_modules/exceljs/dist/exceljs.min.js'),
   'csv-parse/sync': path.join(root, 'node_modules/csv-parse/dist/esm/sync.js'),
 };

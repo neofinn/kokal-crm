@@ -13,6 +13,7 @@ import { checkDomain, recordsFor } from './domains/domains.js';
 import { normaliseDomain } from './domains/plan.js';
 import { healthReport, dnsProbe } from './health.js';
 import { requestCommand } from './server-commands.js';
+import { handOver } from './ai/tech-agent.js';
 
 const DNS_EVERY_MS = 30 * 60e3;
 const ALERT_AGAIN_MS = 12 * 3600e3;
@@ -131,6 +132,8 @@ export async function technicianRound({ now = Date.now(), fetchImpl, send } = {}
   if (fresh.length) {
     try { if (await alertAdmins(fresh, { send })) for (const p of fresh) alerted[p.text] = now; } catch { /* try again next round */ }
   }
+  // The AI technician (when an admin turned its terminal on) diagnoses new urgent problems in its chat.
+  if (fresh.length) { try { handOver(fresh); } catch { /* not set up */ } }
   for (const k of Object.keys(alerted)) if (now - alerted[k] > 7 * 864e5) delete alerted[k];
   actions.sort((a, b) => String(b.at).localeCompare(String(a.at)));
   save({ ...st, at: new Date(now).toISOString(), problems: report.problems, actions: actions.slice(0, 50), alerted });

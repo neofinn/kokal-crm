@@ -370,6 +370,7 @@ const routes = [
   [/^\/lists$/, 'lists', renderLists],
   [/^\/import$/, 'import', renderImport],
   [/^\/scout$/, 'scout', renderScout],
+  [/^\/assistant$/, 'assistant', renderAssistant],
   [/^\/templates$/, 'templates', renderTemplates],
   [/^\/templates\/(new|\d+)$/, 'templates', renderTemplateEditor],
   [/^\/campaigns$/, 'campaigns', renderCampaigns],
@@ -382,7 +383,7 @@ const routes = [
   [/^\/team$/, 'team', renderTeam],
   [/^\/setup$/, 'setup', renderSetup],
 ];
-const NAV_TITLES = { users: 'Users', platform: 'All companies', dashboard: 'Dashboard', contacts: 'Contacts', companies: 'Companies', lists: 'Lists', import: 'Import', scout: 'Prospect scout', templates: 'Templates',
+const NAV_TITLES = { users: 'Users', platform: 'All companies', dashboard: 'Dashboard', contacts: 'Contacts', companies: 'Companies', lists: 'Lists', import: 'Import', scout: 'Prospect scout', assistant: 'Assistant', templates: 'Templates',
   campaigns: 'Campaigns', inbox: 'Inbox', settings: 'Settings', domains: 'Domains', team: 'Team', setup: 'Email setup' };
 actions['open-side'] = () => $('#shell').classList.add('nav-open');
 actions['close-side'] = () => $('#shell').classList.remove('nav-open');
@@ -1635,6 +1636,9 @@ async function renderTemplateEditor(id) {
     <div class="grid g2">
       <div class="card"><form class="form" id="tf">
         <label>Template name<input name="name" required value="${esc(t.name)}" placeholder="e.g. Intro — logistics"></label>
+        <div class="ai-write"><label>Write with AI <span class="small muted">(say what it's about: who, what you offer, the ask)</span>
+          <div class="row-inline"><input name="brief" placeholder="e.g. Freight rates for mid-size manufacturers in Texas, ask for a 15-minute call">
+          <button type="button" class="btn" id="t-ai"><svg class="ic"><use href="#i-spark"/></svg>Write</button></div></label></div>
         <label>Subject<input name="subject" required value="${esc(t.subject)}"></label>
         <label>Body <span class="small">(plain text or HTML)</span><textarea name="body" required>${esc(t.body)}</textarea></label>
         <fieldset class="fu-cat"><legend>Follow-up category</legend>
@@ -1662,6 +1666,20 @@ async function renderTemplateEditor(id) {
   }), 250); };
   f.addEventListener('input', refresh);
   refresh();
+  $('#t-ai').addEventListener('click', (e) => run(async () => {
+    const b = e.currentTarget;
+    const brief = f.brief.value.trim();
+    const edited = id !== 'new' || f.body.value !== t.body;
+    if (!brief && !edited) { f.brief.focus(); toast('Say in a few words what the email is about.', true); return; }
+    b.disabled = true; b.lastChild.textContent = 'Writing…';
+    try {
+      const r = await api('POST', '/ai/write-email', { brief, step: Number(f.followup_step.value) || 0, current: edited ? { subject: f.subject.value, body: f.body.value } : null });
+      if (r.subject && !Number(f.followup_step.value)) f.subject.value = r.subject;
+      f.body.value = r.body;
+      refresh();
+      toast('Written. Read it, change what you like, then save.');
+    } catch (err) { throw aiHint(err); } finally { b.disabled = false; b.lastChild.textContent = 'Write'; }
+  }));
   f.addEventListener('submit', (e) => run(async () => {
     e.preventDefault();
     const body = { name: f.name.value, subject: f.subject.value, body: f.body.value, followup_step: f.followup_step.value, followup_when: f.followup_when.value };
@@ -1907,7 +1925,8 @@ async function loadInboxPane(id, qs) {
   const from = i.reply_from;
   pane.innerHTML = `
     <a class="pane-back" href="#/inbox${qs}"><svg><use href="#i-back"/></svg>All replies</a>
-    <div class="pane-why">${inboxBadge(i)} ${i.sentiment && i.classification === 'reply' ? badge(i.sentiment) : ''}<span class="muted small">${esc(why)}</span></div>
+    <div class="pane-why">${inboxBadge(i)} ${i.sentiment && i.classification === 'reply' ? badge(i.sentiment) : ''}${aiScoreBadge(i)}<span class="muted small">${esc(why)}</span></div>
+    ${i.ai_score && i.ai_next ? `<div class="notice small ai-note"><b>Next step:</b> ${esc(i.ai_next)}${i.ai_reason ? ` <span class="muted">· ${esc(i.ai_reason)}</span>` : ''}</div>` : ''}
     <div><h2 class="pane-subject">${esc(i.subject || '(no subject)')}</h2>
       <span class="muted small">${esc(i.contact_name || i.from_name || '')}${i.contact_name || i.from_name ? ' · ' : ''}${esc(i.from_email)} · ${fmtDate(i.received_at || i.created_at)}</span></div>
     <div class="pane-body">${esc(i.body || i.snippet || '')}</div>
@@ -1917,7 +1936,9 @@ async function loadInboxPane(id, qs) {
     ${open ? `<div class="pane-actions">
         <a class="btn primary" id="p-outlook" href="#">Answer in Outlook</a>
         ${from ? '<button class="btn" id="p-write">Reply from ' + APP + '</button>' : ''}
+        ${i.classification === 'reply' ? `<button class="btn" id="p-ai"><svg class="ic"><use href="#i-spark"/></svg>${i.ai_draft ? 'Use AI draft' : 'Draft with AI'}</button>` : ''}
         <button class="btn" id="p-done">Mark as handled</button></div>
+      <div id="p-draft"></div>
       ${from ? `<form class="pane-reply hidden" id="p-form"><label class="small muted">Reply from <b>${esc(from.email)}</b>. Their email is quoted below yours.</label>
         <textarea name="body" rows="6" required placeholder="Hi ${esc((i.contact_name || i.from_name || '').split(' ')[0])},"></textarea>
         <div class="pane-actions"><button class="btn primary">Send reply</button><button type="button" class="btn" id="p-cancel">Cancel</button></div></form>`
@@ -1937,8 +1958,28 @@ async function loadInboxPane(id, qs) {
   ol.addEventListener('click', () => api('POST', `/inbound/${i.id}/handled`, { how: 'outlook' }).then(() => { toast('Opening Outlook. Marked as answered.'); refreshNeeds(); route(); }));
   $('#p-done', pane).addEventListener('click', () => run(async () => { await api('POST', `/inbound/${i.id}/handled`, { how: 'done' }); toast('Marked as handled'); refreshNeeds(); route(); }));
   const f = $('#p-form', pane);
+  $('#p-ai', pane)?.addEventListener('click', (e) => run(async () => {
+    const b = e.currentTarget;
+    const fresh = i.ai_draft && (!f || f.elements.body.value.trim() === i.ai_draft.body.trim() || $('#p-draft pre', pane));
+    let d = i.ai_draft;
+    if (!d || fresh) {
+      b.disabled = true; b.lastChild.textContent = 'Writing…';
+      try { d = await api('POST', `/inbound/${i.id}/ai-draft`); i.ai_draft = d; } catch (err) { throw aiHint(err); } finally { b.disabled = false; b.lastChild.textContent = 'Write it again'; }
+    } else b.lastChild.textContent = 'Write it again';
+    if (f) {
+      f.classList.remove('hidden');
+      f.elements.body.value = d.body;
+      f.elements.body.focus();
+      ol.href = u().mailto;
+      toast('Check the draft, change what you like, then send it.');
+    } else {
+      $('#p-draft', pane).innerHTML = `<div class="notice small"><b>AI draft</b> · check it before sending<pre>${esc(d.body)}</pre><button class="btn sm" data-action="copy" data-v="${esc(d.body)}">Copy</button></div>`;
+      ol.href = outlookUrls(i, d.body).mailto;
+    }
+  }));
   if (!f) return;
   $('#p-write', pane).addEventListener('click', () => { f.classList.remove('hidden'); f.elements.body.focus(); });
+
   $('#p-cancel', pane).addEventListener('click', () => f.classList.add('hidden'));
   f.elements.body.addEventListener('input', () => { ol.href = u().mailto; });
   f.addEventListener('submit', (e) => run(async () => {
@@ -2500,6 +2541,7 @@ async function renderHealthCard(newKey = '', rep = null) {
     ${list.filter((p) => !p.text.startsWith('Server rule: ')).length ? `<h3 class="small">Other problems</h3><ul class="small">${list.filter((p) => !p.text.startsWith('Server rule: ')).map((p) => `<li class="${p.level === 'urgent' ? 'err' : ''}">${esc(p.text)}</li>`).join('')}</ul>` : rep && !list.length ? '<p class="small"><span class="badge b-replied">all well</span></p>' : ''}
     ${t.actions.length ? `<details class="sd"><summary class="small muted">What it did (${t.actions.length})</summary><ul class="small">${t.actions.map((a) => `<li>${esc(when(a.at))}: ${a.fixed ? '<span class="badge b-replied">fixed</span> ' : ''}${esc(a.text)}</li>`).join('')}</ul></details>` : ''}
     <div class="toolbar"><button class="btn" id="tech-now">Check now</button></div>
+    <div id="tech-ai"></div>
     <div id="cmd-card"></div>
     <h3 class="small">Fix DNS records by itself</h3>
     ${t.dns_fix ? `<p class="small">It adds missing DNS records at Hostinger for your sending subdomains. It never edits or deletes a record. <button class="link" id="tech-dns-off">Stop</button></p>`
@@ -2512,6 +2554,7 @@ async function renderHealthCard(newKey = '', rep = null) {
         Send it as <code>Authorization: Bearer &lt;key&gt;</code> to <code>${esc(location.origin)}/api/health</code>.</div>` : ''}
       <div class="toolbar"><button class="btn sm" id="hk-make">${h.on ? 'Make a new key' : 'Make a health key'}</button>${h.on ? '<button class="btn sm" id="hk-drop">Turn off</button>' : ''}</div></details></div>`;
   renderCommands();
+  renderTechAi();
   $('#tech-now').addEventListener('click', (e) => run(async () => {
     e.target.disabled = true; e.target.textContent = 'Checking…';
     renderHealthCard('', await api('POST', '/technician/round'));
@@ -2533,6 +2576,155 @@ async function renderHealthCard(newKey = '', rep = null) {
   }));
 }
 
+// ------------------------------------------------------------------ AI (src/ai/*): connection, chats, sales bot
+const aiHint = (err) => (err?.code === 'KOKAL_NO_AI' || /Connect an AI model/.test(err?.message || '') ? new Error(`${err.message} An admin pastes the key there once.`) : err);
+const AI_SCORE = { hot: ['Hot lead', 'b-replied'], warm: ['Warm', 'b-opened'], cold: ['Cold', 'b-queued'], not_interested: ['Not interested', 'b-bounced'] };
+const aiScoreBadge = (x) => (x.ai_score && AI_SCORE[x.ai_score] ? ` <span class="badge ${AI_SCORE[x.ai_score][1]}" title="${esc(x.ai_reason || 'Scored by the sales bot')}">${AI_SCORE[x.ai_score][0]}</span> ` : '');
+
+async function renderAiCard() {
+  const box = $('#ai-card');
+  if (!box) return;
+  let a;
+  try { a = await GET('/ai'); } catch { box.innerHTML = ''; return; }
+  const svc = (id) => a.services.find((x) => x.id === id) || a.services[0];
+  box.innerHTML = `<div class="card"><div class="card-head"><h2>AI</h2>${a.connected ? '<span class="badge b-replied">connected</span>' : '<span class="badge">not connected</span>'}</div>
+    <p class="small muted">One AI connection for the whole CRM: the sales bot (reply drafts, lead scores, campaign emails), the Assistant and the technician. The key is stored encrypted and never shown again.</p>
+    ${a.connected ? `<div class="row ai-conn">
+        <div><span class="muted small">Service</span><b>${esc(a.service_name)}</b>${a.key_type ? `<div class="sub">${esc(a.key_type)}</div>` : ''}</div>
+        <div><span class="muted small">Key</span><b>${esc(a.key_hint || '')}</b></div>
+        ${a.balance ? `<div><span class="muted small">Balance</span><b>${esc(a.balance)}</b></div>` : ''}</div>
+      <form class="form" id="ai-model"><div class="row"><label>Model<select name="model">${a.models.map((m) => `<option ${m === a.model ? 'selected' : ''}>${esc(m)}</option>`).join('')}</select></label></div>
+        <div><button class="btn">Use this model</button> <button class="btn" type="button" id="ai-change">Change key</button> <button class="btn danger" type="button" id="ai-off">Disconnect</button></div></form>`
+    : ''}
+    <form class="form ${a.connected ? 'hidden' : ''}" id="ai-connect" autocomplete="off">
+      <div class="row"><label>Service<select name="service">${a.services.map((x) => `<option value="${x.id}" ${x.id === (a.service || 'scalemax') ? 'selected' : ''}>${esc(x.name)}</option>`).join('')}</select></label>
+        <label>API key<input name="key" type="password" autocomplete="off" required placeholder="Paste the key"></label></div>
+      <p class="small muted" id="ai-blurb"></p>
+      <div><button class="btn primary">Check and connect</button> <span class="small muted">It checks the key, lists the models it can call and picks the best one.</span></div></form>
+    <h3 class="small">Sales bot</h3>
+    <form class="form" id="ai-sales">
+      <label>What your company sells <span class="small muted">(used for emails, drafts and scores)</span><textarea name="company_pitch" rows="3" maxlength="2000" placeholder="e.g. Asset-based trucking across the US Midwest: dry van and reefer, 24/7 dispatch, quotes within an hour.">${esc(a.company_pitch)}</textarea></label>
+      <label class="check"><input type="checkbox" name="auto_score" ${a.auto_score ? 'checked' : ''}> <span>Score new replies (hot, warm, cold, not interested) and draft an answer by itself. Nothing is sent without you.</span></label>
+      <div><button class="btn">Save</button></div></form></div>`;
+  const f = $('#ai-connect');
+  const blurb = () => { const x = svc(f.service.value); $('#ai-blurb').innerHTML = `${esc(x.blurb || '')}${x.keyUrl ? ` · <a href="${esc(x.keyUrl)}" target="_blank" rel="noopener">Get a key</a>` : ''}`; };
+  f.service.addEventListener('change', blurb); blurb();
+  f.addEventListener('submit', (e) => run(async () => {
+    e.preventDefault();
+    const b = f.querySelector('button.primary');
+    b.disabled = true; b.textContent = 'Checking…';
+    try { const r = await api('PUT', '/ai/connect', { service: f.service.value, key: f.key.value }); toast(`Connected to ${r.service_name}: ${r.model}.`); renderAiCard(); renderTechAi(); } finally { b.disabled = false; b.textContent = 'Check and connect'; }
+  }));
+  $('#ai-model')?.addEventListener('submit', (e) => run(async () => { e.preventDefault(); await api('PUT', '/ai/model', { model: e.target.elements.model.value }); toast('Saved'); renderAiCard(); }));
+  $('#ai-change')?.addEventListener('click', () => { f.classList.remove('hidden'); f.key.focus(); });
+  $('#ai-off')?.addEventListener('click', () => run(async () => { if (!confirm('Disconnect the AI? The sales bot, the Assistant and the AI technician stop until a key is added again.')) return; await api('DELETE', '/ai'); renderAiCard(); renderTechAi(); }));
+  $('#ai-sales').addEventListener('submit', (e) => run(async () => {
+    e.preventDefault();
+    await api('PUT', '/ai/settings', { company_pitch: e.target.elements.company_pitch.value, auto_score: e.target.elements.auto_score.checked });
+    toast('Saved');
+  }));
+}
+
+// A chat with the AI (technician or assistant): messages, and a card for every command or change it wants to make.
+const ACTION_TITLE = {
+  server_run_command: (x) => `$ ${x.command}`, server_read_file: (x) => `Read ${x.path}`, health_report: () => 'Read the health report',
+  query_crm: (x) => `Look up: ${x.sql}`, draft_reply: (x) => `Draft an answer to reply #${x.inbound_id}`, score_lead: (x) => `Score the lead in reply #${x.inbound_id}`,
+  write_email: (x) => `Write an email: ${x.brief || ''}`, create_list: (x) => `Make the list “${x.name}” (${(x.contact_ids || []).length} contacts)`,
+  add_to_campaign: (x) => `Queue campaign #${x.campaign_id} for ${(x.contact_ids || []).length} contacts`, update_contact: (x) => `Change contact #${x.contact_id}`,
+};
+const ACTION_STATE = { pending: ['waiting for you', 'b-queued'], running: ['running', 'b-queued'], done: ['done', 'b-replied'], denied: ['declined', 'b-bounced'], refused: ['refused', 'b-bounced'], failed: ['failed', 'b-bounced'] };
+const RISK_TEXT = { read: 'reads only', write: 'makes a change', destructive: 'destructive', blocked: 'never allowed' };
+const chatText = (t) => esc(t).replace(/```(?:\w+)?\n?([\s\S]*?)```/g, '<pre>$1</pre>').replace(/`([^`\n]+)`/g, '<code>$1</code>').replace(/\*\*([^*\n]+)\*\*/g, '<b>$1</b>');
+
+async function mountChat(box, kind, { intro = '', placeholder = 'Ask something', starters = [] } = {}) {
+  let t;
+  let timer;
+  const draw = () => {
+    const keep = $('textarea', box)?.value || '';
+    box.innerHTML = `<div class="chat">
+      <div class="chat-log">${t.items.length ? '' : `<p class="small muted">${intro}</p>${starters.length ? `<div class="chips">${starters.map((x) => `<button type="button" class="chip" data-start="${esc(x)}">${esc(x)}</button>`).join('')}</div>` : ''}`}
+      ${t.items.map((x) => (x.type === 'text' ? `<div class="msg ${x.role}">${chatText(x.text)}</div>` : `<div class="act act-${x.status} ${x.risk === 'destructive' ? 'act-danger' : ''}">
+        <div class="act-head"><code>${esc((ACTION_TITLE[x.name] || ((y) => `${x.name} ${JSON.stringify(y)}`))(x.input || {}))}</code>
+          <span class="badge ${ACTION_STATE[x.status]?.[1] || ''}">${ACTION_STATE[x.status]?.[0] || esc(x.status)}</span>${x.risk ? ` <span class="small muted">${RISK_TEXT[x.risk] || ''}</span>` : ''}</div>
+        ${x.status === 'refused' && x.reason ? `<div class="small err">${esc(x.reason)}</div>` : x.status === 'pending' && x.reason ? `<div class="small muted">${esc(x.reason)}</div>` : ''}
+        ${x.status === 'pending' ? `<div class="act-btns"><button class="btn sm primary" data-ok="${x.id}" data-risk="${x.risk}">${x.risk === 'destructive' ? 'Approve (destructive)' : 'Approve'}</button><button class="btn sm" data-no="${x.id}">Decline</button></div>` : ''}
+        ${x.note ? `<div class="small muted">${esc(x.note)}</div>` : ''}
+        ${x.result ? `<details><summary class="small muted">Output</summary><pre class="small">${esc(x.result)}</pre></details>` : ''}</div>`)).join('')}
+      ${t.status === 'running' ? '<div class="msg assistant muted small">Working…</div>' : ''}
+      ${t.status === 'error' ? `<div class="notice small err">${esc(t.error || 'Something went wrong.')} Send a message to try again.</div>` : ''}</div>
+      <form class="chat-in"><textarea name="text" rows="2" placeholder="${esc(placeholder)}" ${t.status === 'running' ? 'disabled' : ''}>${esc(keep)}</textarea>
+        <div class="chat-btns"><button class="btn primary" ${t.status === 'running' ? 'disabled' : ''}>Send</button><button class="btn sm link" type="button" data-new>New chat</button></div></form></div>`;
+    const log = $('.chat-log', box); log.scrollTop = log.scrollHeight;
+    const form = $('form', box);
+    const send = (text) => run(async () => {
+      if (!text.trim()) return;
+      try { t = await api('POST', `/ai/chat/${kind}`, { text }); } catch (err) { throw aiHint(err); }
+      form.elements.text.value = ''; draw(); follow();
+    });
+    form.addEventListener('submit', (e) => { e.preventDefault(); send(form.elements.text.value); });
+    form.elements.text.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send(form.elements.text.value); } });
+    $$('[data-start]', box).forEach((b) => b.addEventListener('click', () => send(b.dataset.start)));
+    $('[data-new]', box).addEventListener('click', () => run(async () => { t = await api('POST', `/ai/chat/${kind}/new`); draw(); }));
+    $$('[data-ok]', box).forEach((b) => b.addEventListener('click', () => run(async () => {
+      const destructive = b.dataset.risk === 'destructive';
+      if (destructive && !confirm('This one is destructive. Run it?')) return;
+      b.disabled = true; b.textContent = 'Running…';
+      t = await api('POST', `/ai/actions/${b.dataset.ok}`, { approve: true, confirm: destructive }); draw(); follow();
+    })));
+    $$('[data-no]', box).forEach((b) => b.addEventListener('click', () => run(async () => {
+      const note = prompt('Decline. Anything to tell it? (optional)', '');
+      if (note == null) return;
+      t = await api('POST', `/ai/actions/${b.dataset.no}`, { approve: false, note }); draw(); follow();
+    })));
+  };
+  const follow = () => {
+    clearTimeout(timer);
+    if (t.status !== 'running') return;
+    timer = setTimeout(async () => {
+      if (!box.isConnected) return;
+      try { t = await GET(`/ai/chat/${kind}`); } catch { return; }
+      draw(); follow();
+    }, 1500);
+  };
+  t = await GET(`/ai/chat/${kind}`);
+  draw(); follow();
+}
+
+async function renderTechAi() {
+  const box = $('#tech-ai');
+  if (!box) return;
+  let a;
+  try { a = await GET('/ai'); } catch { box.innerHTML = ''; return; }
+  box.innerHTML = `<h3 class="small">AI technician</h3>
+    <p class="small muted">Talk to the technician: it reads the server, finds the cause and fixes it, running commands as root like a person at the terminal. New urgent problems are handed to it by itself.
+      It never deletes your data or backups, turns the firewall off, opens other ports, touches the secrets file or raises the sending speed: those are refused on the server too.</p>
+    ${!a.connected ? `<p class="small">Connect an AI model in <b>Settings → AI</b> above first.</p>` : `
+    <form class="form" id="tech-mode"><div class="row"><label>Terminal<select name="tech_mode">${Object.entries({
+      off: 'Off: it only reads the health report and advises',
+      ask: 'Ask: read-only commands run, you approve every change',
+      auto: 'Auto: changes run, you approve only destructive ones',
+    }).map(([k, v]) => `<option value="${k}" ${a.tech_mode === k ? 'selected' : ''}>${esc(v)}</option>`).join('')}</select></label></div></form>
+    ${a.terminal ? '' : '<p class="small err">The server\'s helper for this isn\'t installed yet. Press Update now above, or run the install line again on the server.</p>'}
+    <div id="tech-chat"></div>`}`;
+  if (!a.connected) return;
+  $('#tech-mode').tech_mode.addEventListener('change', (e) => run(async () => {
+    if (e.target.value === 'auto' && !confirm('Auto lets the AI make changes on the server without asking (destructive ones still ask). Turn it on?')) { e.target.value = a.tech_mode; return; }
+    await api('PUT', '/ai/settings', { tech_mode: e.target.value }); a.tech_mode = e.target.value; toast('Saved');
+  }));
+  mountChat($('#tech-chat'), 'technician', { intro: 'Ask it anything about the server.', placeholder: 'e.g. Why aren\'t emails going out?',
+    starters: ['Check the server and tell me what needs fixing', 'Why aren\'t emails going out?', 'Is port 25 open?'] });
+}
+
+async function renderAssistant() {
+  const a = await GET('/ai').catch(() => ({ connected: false }));
+  view.innerHTML = `<div class="head"><h1>Assistant</h1><span class="muted">asks your CRM, finds leads, writes emails and replies</span></div>
+    ${a.connected ? '<div class="card"><div id="asst"></div></div>' : `<div class="card"><p>The Assistant needs an AI model. ${ME.is_admin || !ME.auth_required ? 'Connect one in <a href="#/settings">Settings → AI</a>: paste a ScaleMax, Claude, OpenAI or other key.' : 'Ask an admin to connect one in Settings → AI.'}</p></div>`}`;
+  if (!a.connected) return;
+  mountChat($('#asst'), 'assistant', { intro: 'It reads your contacts, companies, campaigns and replies. Changes, like making a list or queuing a campaign, wait for you to approve them.',
+    placeholder: 'e.g. Who replied this week and wants a quote?',
+    starters: ['Which leads are hot right now?', 'How did my campaigns do this week?', 'Find contacts in logistics who opened but didn\'t reply', 'Write a first email for freight brokers'] });
+}
+
 async function renderSettings(query = {}) {
   const [accs, s, sup, tpls, oa] = await Promise.all([accounts(true), GET('/settings'), GET('/suppressions'), templates(true), GET('/oauth').catch(() => ({ providers: [] }))]);
   // Back from "Sign in with Google / Microsoft".
@@ -2549,6 +2741,7 @@ async function renderSettings(query = {}) {
         <div class="brand-preview">${brandMark()}<span>${esc(APP)}</span>${BRAND.logo ? '<button class="link small" type="button" id="br-nologo">Remove logo</button>' : ''}</div></div>
         <div><button class="btn">Save branding</button></div></form></div>` : ''}
     ${ME.is_admin && (!ME.multi_company || ME.platform_admin) ? '<div id="updates-card"></div>' : ''}
+    ${ME.is_admin || !ME.auth_required ? '<div id="ai-card"></div>' : ''}
     ${ME.is_admin || !ME.auth_required ? '<div id="tms-card"></div>' : ''}
     ${ME.is_admin || !ME.auth_required ? '<div id="health-card"></div>' : ''}
     ${ME.user ? `<div class="card"><h2>Your account</h2><p class="small muted">${esc(ME.user.name)} · ${esc(ME.user.email)} · ${ME.is_admin ? 'admin' : 'member'} of ${esc(ME.workspace.name)}</p>
@@ -2650,6 +2843,7 @@ ${a.warnings.length ? `<div class="sub err">${a.warnings.length} speed warning${
     </div>`;
   renderUpdates();
   renderHealthCard();
+  renderAiCard();
   renderTmsLink();
   $('#add-acc').addEventListener('click', () => accountForm({}));
   $('#brf')?.addEventListener('submit', (e) => run(async () => {

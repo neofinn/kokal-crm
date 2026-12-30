@@ -19,6 +19,7 @@ import { verifyRound } from './verify.js';
 import { scoutRound } from './scout.js';
 import { checkWaitingKeys, holdUncheckedKeys } from './domains/renew.js';
 import { beat } from './health.js';
+import { salesRound } from './ai/sales.js';
 import { technicianRound } from './technician.js';
 import { startDnsServer } from './dns/server.js';
 import { pushTms } from './tms.js';
@@ -85,6 +86,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     // Email verification and the prospect scout: one port 25 turn at a time, alternating with sending.
     every(10e3, async () => { await verifyRound(); await scoutRound(); }, 'verify', 15000);
     every(5 * 60e3, () => technicianRound(), 'technician', 60e3);   // health, DNS fixes, alerts to admins   // active accounts → Kokal TMS
+    every(2 * 60e3, () => salesRound(), 'sales-bot', 30e3);   // AI: scores new replies and drafts answers (when connected)
     // Kokal's reply inbox (replies and bounces for every company's reply domain). Docker maps port 25 to it.
     if (process.env.INBOUND_SMTP_PORT) startInboundServer(Number(process.env.INBOUND_SMTP_PORT));
     // Kokal's DNS server for your sending subdomains, once they are handed to it. Docker maps port 53 to it.

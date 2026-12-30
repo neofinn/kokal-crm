@@ -25,6 +25,11 @@ import { createDomain, getDomain, listDomains, checkDomain, availability, pushTo
 import { suggestSubdomains, suggestLookalikes, normaliseDomain } from '../domains/plan.js';
 import { transportFor, sendManualReply } from '../mail/sender.js';
 import { CONNECTORS, connectorList, testApiToken } from '../mail/connectors.js';
+import { aiView, connect as aiConnect, setModel as aiSetModel, disconnect as aiDisconnect, aiReady } from '../ai/llm.js';
+import { threadFor, threadView, sendMessage, decide as aiDecide, resetThread } from '../ai/agent.js';
+import { techMode } from '../ai/tech-agent.js';
+import { hostAvailable } from '../ai/host.js';
+import { draftReply, scoreReply, writeEmail } from '../ai/sales.js';
 import { PROVIDERS as OAUTH, oauthView, startUrl, finishSignIn, imapAuth } from '../mail/oauth.js';
 import { renderEmail } from '../mail/render.js';
 import { pollAccount, pollAll } from '../mail/inbox.js';
@@ -719,6 +724,67 @@ api.post('/accounts/:id/resume', (req, res) => {
   resumeAccount(int(req.params.id));
   res.json({ ok: true });
 });
+// ---------------------------------------------------------------- AI: connection, technician, sales bot (src/ai/*)
+const aiAdmin = (req, res, next) => (config.noAuth || req.user?.role === 'admin' ? next() : res.status(403).json({ error: 'Only your company admins can change this' }));
+const aiErr = (res, e) => res.status(e.status || 400).json({ error: e.message, code: e.code });
+const aiSettings = () => { const s = getSettings(); return { tech_mode: techMode(), auto_score: s.ai_auto_score === '1', company_pitch: s.ai_company_pitch || '', terminal: hostAvailable() }; };
+api.get('/ai', (req, res) => res.json({ ...aiView(), ...aiSettings() }));
+api.put('/ai/connect', aiAdmin, wrap(async (req, res) => {
+  try { res.json({ ...(await aiConnect({ key: req.body?.key, service: req.body?.service, baseUrl: req.body?.base_url, model: req.body?.model })), ...aiSettings() }); } catch (e) { aiErr(res, e); }
+}));
+api.put('/ai/model', aiAdmin, (req, res) => { try { res.json({ ...aiSetModel(String(req.body?.model || '')), ...aiSettings() }); } catch (e) { aiErr(res, e); } });
+api.delete('/ai', aiAdmin, (req, res) => res.json({ ...aiDisconnect(), ...aiSettings() }));
+api.put('/ai/settings', aiAdmin, (req, res) => {
+  const b = req.body || {};
+  const v = {};
+  if ('tech_mode' in b) { if (!['off', 'ask', 'auto'].includes(b.tech_mode)) return res.status(400).json({ error: 'off, ask or auto' }); v.ai_tech_mode = b.tech_mode; }
+  if ('auto_score' in b) v.ai_auto_score = b.auto_score ? '1' : '0';
+  if ('company_pitch' in b) v.ai_company_pitch = String(b.company_pitch || '').slice(0, 2000);
+  setSettings(v);
+  if (v.ai_tech_mode) logEvent('ai_technician_mode', { detail: `${req.user?.email || 'admin'}: ${v.ai_tech_mode}` });
+  res.json({ ...aiView(), ...aiSettings() });
+});
+// The chats: the technician's (admins) and each person's assistant.
+const aiThread = (req) => {
+  const kind = req.params.kind;
+  if (!['technician', 'assistant'].includes(kind)) throw Object.assign(new Error('No such chat'), { status: 404 });
+  if (kind === 'technician' && !config.noAuth && req.user?.role !== 'admin') throw Object.assign(new Error('Only admins talk to the technician'), { status: 403 });
+  return threadFor(kind, kind === 'assistant' ? req.user?.id ?? null : null);
+};
+const aiCtx = (req) => ({ by: req.user?.email || 'admin' });
+api.get('/ai/chat/:kind', (req, res) => { try { res.json(threadView(aiThread(req).id)); } catch (e) { aiErr(res, e); } });
+api.post('/ai/chat/:kind', (req, res) => {
+  try {
+    if (!aiReady()) throw Object.assign(new Error('Connect an AI model in Settings → AI first.'), { status: 400, code: 'KOKAL_NO_AI' });
+    const t = aiThread(req);
+    sendMessage(t.id, req.body?.text, aiCtx(req));
+    res.json(threadView(t.id));
+  } catch (e) { aiErr(res, e); }
+});
+api.post('/ai/chat/:kind/new', (req, res) => {
+  try { aiThread(req); res.json(threadView(resetThread(req.params.kind, req.params.kind === 'assistant' ? req.user?.id ?? null : null).id)); } catch (e) { aiErr(res, e); }
+});
+api.post('/ai/actions/:id', wrap(async (req, res) => {
+  const a = get('SELECT a.*, t.kind, t.user_id FROM ai_actions a JOIN ai_threads t ON t.id = a.thread_id WHERE a.id = ?', int(req.params.id));
+  if (!a) return res.status(404).json({ error: 'Not found' });
+  if (a.kind === 'technician' && !config.noAuth && req.user?.role !== 'admin') return res.status(403).json({ error: 'Only admins approve the technician\'s commands' });
+  if (a.kind === 'assistant' && !config.noAuth && a.user_id && a.user_id !== req.user?.id) return res.status(403).json({ error: 'That is someone else\'s chat' });
+  try {
+    await aiDecide(a.id, { approve: !!req.body?.approve, note: req.body?.note || '', confirm: !!req.body?.confirm, by: req.user?.email || 'admin' }, aiCtx(req));
+    if (a.kind === 'technician') logEvent('ai_technician_action', { detail: `${req.user?.email || 'admin'} ${req.body?.approve ? 'approved' : 'declined'}: ${String(JSON.parse(a.input).command || a.name).slice(0, 200)}` });
+    res.json(threadView(a.thread_id));
+  } catch (e) { aiErr(res, e); }
+}));
+// The sales bot on one reply: a draft answer and the lead's score.
+api.post('/inbound/:id/ai-draft', wrap(async (req, res) => { try { res.json(await draftReply(int(req.params.id))); } catch (e) { aiErr(res, e); } }));
+api.delete('/inbound/:id/ai-draft', (req, res) => { run('DELETE FROM ai_drafts WHERE inbound_id = ?', int(req.params.id)); res.json({ ok: true }); });
+api.post('/inbound/:id/ai-score', wrap(async (req, res) => { try { res.json(await scoreReply(int(req.params.id))); } catch (e) { aiErr(res, e); } }));
+api.post('/ai/write-email', wrap(async (req, res) => {
+  const b = req.body || {};
+  if (!String(b.brief || '').trim() && !b.current?.body) return res.status(400).json({ error: 'Say in a few words what the email is about.' });
+  try { res.json(await writeEmail({ brief: String(b.brief || ''), step: int(b.step, 0), tone: String(b.tone || 'friendly').slice(0, 40), current: b.current || null })); } catch (e) { aiErr(res, e); }
+}));
+
 // ---------------------------------------------------------------- health checks (admins)
 const adminOnly = (req, res, next) => (config.noAuth || req.user?.role === 'admin' ? next() : res.status(403).json({ error: 'Only your company admins can change health checks' }));
 api.get('/health-key', adminOnly, (req, res) => res.json(healthKeyView()));
@@ -900,7 +966,7 @@ api.post('/messages/:id/label', (req, res) => {
 });
 
 // ---------------------------------------------------------------- inbox
-const INBOUND_SQL = `SELECT i.*, c.full_name contact_name, c.email contact_email, c.status contact_status, co.name company_name, co.id company_id,
+const INBOUND_SQL = `SELECT i.*, c.full_name contact_name, c.email contact_email, c.status contact_status, c.ai_score, c.ai_reason, c.ai_next, co.name company_name, co.id company_id,
     m.subject sent_subject, a.from_email via_email, ca.name campaign_name
   FROM inbound i LEFT JOIN contacts c ON c.id = i.contact_id LEFT JOIN companies co ON co.id = c.company_id
   LEFT JOIN messages m ON m.id = i.message_id LEFT JOIN mail_accounts a ON a.id = i.account_id LEFT JOIN campaigns ca ON ca.id = m.campaign_id`;
@@ -924,7 +990,7 @@ api.get('/inbound/:id', (req, res) => {
   const sent = i.message_id ? get('SELECT id, subject, body, sent_at, to_email FROM messages WHERE id = ?', i.message_id) : null;
   const main = mainAccount();
   res.json({
-    ...i, sent,
+    ...i, sent, ai_draft: get('SELECT subject, body, created_at FROM ai_drafts WHERE inbound_id = ?', i.id) || null,
     replies: all('SELECT r.*, a.from_email FROM manual_replies r LEFT JOIN mail_accounts a ON a.id = r.account_id WHERE inbound_id = ? ORDER BY id', i.id),
     reply_from: main ? { email: main.from_email, name: main.from_name } : null,
   });
@@ -1015,13 +1081,13 @@ api.delete('/suppressions/:email', (req, res) => {
   res.json({ ok: true });
 });
 
-const publicSettings = (st) => ({ ...st, hostinger_api_token: st.hostinger_api_token ? MASK : '', tech_state: undefined, health_key_hash: undefined, cloudflare_api_token: st.cloudflare_api_token ? MASK : '', tms_secret: st.tms_secret ? MASK : '',
+const publicSettings = (st) => ({ ...st, ai_key: undefined, ai_models: undefined, hostinger_api_token: st.hostinger_api_token ? MASK : '', tech_state: undefined, health_key_hash: undefined, cloudflare_api_token: st.cloudflare_api_token ? MASK : '', tms_secret: st.tms_secret ? MASK : '',
   google_client_secret: st.google_client_secret ? MASK : '', microsoft_client_secret: st.microsoft_client_secret ? MASK : '' });
 api.get('/settings', (req, res) => res.json(publicSettings(getSettings())));
 api.put('/settings', (req, res) => {
   const b = { ...(req.body || {}) };
   if (b.cloudflare_api_token === MASK) delete b.cloudflare_api_token;
-  for (const k of ['hostinger_api_token', 'tech_state', 'health_key_hash', 'google_client_id', 'google_client_secret', 'microsoft_client_id', 'microsoft_client_secret']) delete b[k];   // set only through their own routes
+  for (const k of ['hostinger_api_token', 'tech_state', 'health_key_hash', 'google_client_id', 'google_client_secret', 'microsoft_client_id', 'microsoft_client_secret', 'ai_service', 'ai_key', 'ai_models', 'ai_model', 'ai_balance', 'ai_key_type', 'ai_tech_mode']) delete b[k];   // set only through their own routes
   delete b.tms_url; delete b.tms_secret;   // set under /tms
   if ('primary_domain' in b) b.primary_domain = normaliseDomain(b.primary_domain);
   const bad = shiftError(b);

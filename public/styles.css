@@ -619,3 +619,26 @@ label.check > span { flex: 1; }
 .signin-row { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin: 10px 0 4px; }
 .btn.signin { display: inline-flex; align-items: center; gap: 10px; background: #fff; color: #1f1f1f; border: 1px solid #c8ccd4; font-weight: 600; }
 .btn.signin:hover { background: #f6f7f9; }
+
+/* AI: chats (technician, assistant), approval cards, writing helpers */
+.chat { display: flex; flex-direction: column; gap: 10px; }
+.chat-log { display: flex; flex-direction: column; gap: 8px; max-height: 62vh; min-height: 140px; overflow: auto; padding: 4px 2px; }
+.msg { max-width: 88%; padding: 9px 12px; border-radius: 12px; white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.45; }
+.msg.user { align-self: flex-end; background: var(--accent-2); }
+.msg.assistant { align-self: flex-start; background: var(--gray-bg); }
+.msg pre, .act pre { white-space: pre-wrap; max-height: 280px; overflow: auto; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 8px; margin: 6px 0 0; }
+.act { align-self: stretch; border: 1px solid var(--line); border-radius: 10px; padding: 8px 10px; background: var(--panel); display: flex; flex-direction: column; gap: 6px; }
+.act-head { display: flex; gap: 8px; align-items: baseline; flex-wrap: wrap; }
+.act-head code { overflow-wrap: anywhere; flex: 1 1 260px; }
+.act-pending { border-color: var(--amber); background: var(--amber-bg); }
+.act-danger.act-pending { border-color: var(--red); background: var(--red-bg); }
+.act-btns { display: flex; gap: 8px; }
+.chat-in { display: flex; flex-direction: column; gap: 6px; }
+.chat-in textarea { width: 100%; resize: vertical; min-height: 64px; height: 64px; }
+.chat-btns { display: flex; gap: 8px; align-items: center; }
+.row-inline { display: flex; gap: 8px; align-items: center; }
+.row-inline input { flex: 1; }
+.ai-write { border: 1px dashed var(--line); border-radius: 10px; padding: 10px; }
+.ai-conn > div { display: flex; flex-direction: column; gap: 2px; }
+.btn .ic { width: 16px; height: 16px; vertical-align: -3px; margin-right: 4px; fill: none; stroke: currentColor; stroke-width: 1.8; }
+.notice pre { white-space: pre-wrap; overflow-wrap: anywhere; font-family: inherit; margin: 8px 0; }
