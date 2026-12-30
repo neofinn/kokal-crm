@@ -342,6 +342,50 @@ addColumn('mail_accounts', 'api_token', 'TEXT');
 addColumn('mail_accounts', 'bounce_sync_at', 'TEXT');
 addColumn('mail_accounts', 'bounce_sync_error', 'TEXT');
 // Sign in with Google / Microsoft (src/mail/oauth.js): tokens encrypted, never a password.
+// AI (src/ai/*): chats of the technician and the sales assistant, their tool calls (with approvals), and the
+// sales bot's lead scores and reply drafts.
+db.exec(`
+CREATE TABLE IF NOT EXISTS ai_threads (
+  id INTEGER PRIMARY KEY,
+  kind TEXT NOT NULL,                       -- technician | assistant
+  user_id INTEGER,
+  status TEXT NOT NULL DEFAULT 'idle',      -- idle | running | waiting | error
+  error TEXT,
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE TABLE IF NOT EXISTS ai_messages (
+  id INTEGER PRIMARY KEY,
+  thread_id INTEGER NOT NULL REFERENCES ai_threads(id) ON DELETE CASCADE,
+  role TEXT NOT NULL,                       -- user | assistant
+  content TEXT NOT NULL,                    -- JSON blocks (Anthropic's shape)
+  hidden INTEGER NOT NULL DEFAULT 0,        -- tool results: kept for the model, shown as cards
+  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE TABLE IF NOT EXISTS ai_actions (
+  id INTEGER PRIMARY KEY,
+  thread_id INTEGER NOT NULL REFERENCES ai_threads(id) ON DELETE CASCADE,
+  message_id INTEGER NOT NULL,              -- the assistant message that asked for it
+  tool_use_id TEXT NOT NULL,
+  name TEXT NOT NULL, input TEXT NOT NULL,
+  risk TEXT NOT NULL,                       -- read | write | destructive | blocked
+  reason TEXT,
+  status TEXT NOT NULL,                     -- pending | done | denied | refused | failed
+  result TEXT, decided_by TEXT, note TEXT,
+  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS idx_ai_actions_thread ON ai_actions(thread_id, status);
+CREATE TABLE IF NOT EXISTS ai_drafts (       -- the sales bot's suggested answer to a reply
+  inbound_id INTEGER PRIMARY KEY REFERENCES inbound(id) ON DELETE CASCADE,
+  subject TEXT, body TEXT,
+  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+`);
+addColumn('contacts', 'ai_score', 'TEXT');          // hot | warm | cold | not_interested (sales bot)
+addColumn('contacts', 'ai_reason', 'TEXT');
+addColumn('contacts', 'ai_next', 'TEXT');           // suggested next step
+addColumn('contacts', 'ai_scored_at', 'TEXT');
+addColumn('inbound', 'ai_scored', 'INTEGER NOT NULL DEFAULT 0');
 addColumn('mail_accounts', 'oauth_provider', 'TEXT');
 addColumn('mail_accounts', 'oauth_refresh', 'TEXT');
 addColumn('mail_accounts', 'oauth_access', 'TEXT');
@@ -383,7 +427,7 @@ export const run = (sql, ...p) => {
 // Live pages: a counter per database that moves when something people see changes (a contact, an email, a reply…),
 // so open pages refresh themselves only when there is something new. Settings, caches and checks don't count.
 const LIVE_TABLES = new Set(['companies', 'contacts', 'lists', 'list_contacts', 'templates', 'campaigns', 'messages', 'inbound',
-  'suppressions', 'assignments', 'manual_replies', 'followup_steps', 'scout_jobs', 'team_members']);
+  'suppressions', 'assignments', 'manual_replies', 'followup_steps', 'scout_jobs', 'team_members', 'ai_drafts']);
 const WRITE = /^\s*(?:INSERT|UPDATE|DELETE|REPLACE)\s+(?:OR\s+\w+\s+)?(?:INTO\s+|FROM\s+)?["`]?(\w+)/i;
 const changes = new Map();
 const BOOT = Date.now().toString(36);
@@ -414,6 +458,15 @@ export function tx(fn) {
 }
 
 const DEFAULT_SETTINGS = {
+  ai_service: '',                  // AI connection (src/ai/llm.js): service, encrypted key, models, chosen model
+  ai_key: '',
+  ai_models: '[]',
+  ai_model: '',
+  ai_balance: '',
+  ai_key_type: '',
+  ai_tech_mode: 'off',             // AI technician's terminal: off | ask | auto (src/ai/technician.js)
+  ai_auto_score: '1',              // sales bot: score new replies and draft answers by itself
+  ai_company_pitch: '',            // sales bot: what the company sells, for emails and drafts
   google_client_id: '',            // Sign in with Google: the company's own Google Cloud app (secret encrypted)
   google_client_secret: '',
   microsoft_client_id: '',         // Sign in with Microsoft: the company's own Entra app (secret encrypted)

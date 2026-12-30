@@ -210,6 +210,35 @@ UNIT
 systemctl daemon-reload
 systemctl enable --now kokal-command.path >/dev/null 2>&1 && ok "Server commands from the CRM (Settings, Health checks): a fixed list, never a shell" || warn "Couldn't switch on server commands (systemd)."
 
+# ---- 10c. The AI technician's terminal (see exec.sh): runs as root what the CRM's AI technician asks, after an
+# admin's approval where needed. Never: the company's data, backups, Docker volumes, the firewall, other ports,
+# deploy/.env. Switch it off for good with: touch /etc/kokal/no-ai-terminal
+install -m 755 "$HERE/exec.sh" /usr/local/lib/kokal/exec.sh
+mkdir -p /var/lib/kokal-update/exec && chmod 755 /var/lib/kokal-update/exec
+cat > /etc/systemd/system/kokal-exec.service <<UNIT
+[Unit]
+Description=Run a command the Kokal CRM's AI technician asked for
+After=docker.service
+
+[Service]
+Type=oneshot
+Environment=KOKAL_DIR=$(dirname "$HERE")
+ExecStart=/usr/local/lib/kokal/exec.sh
+UNIT
+cat > /etc/systemd/system/kokal-exec.path <<'UNIT'
+[Unit]
+Description=Run commands the Kokal CRM's AI technician asks for
+
+[Path]
+PathExistsGlob=/var/lib/kokal-update/exec/*.cmd
+Unit=kokal-exec.service
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+systemctl daemon-reload
+systemctl enable --now kokal-exec.path >/dev/null 2>&1 && ok "AI technician's terminal (Settings, Health checks): off until an admin turns it on" || warn "Couldn't switch on the AI technician's terminal (systemd)."
+
 # ---- 11. Watchdog: every 5 minutes, keeps the CRM running and tells its technician what it saw (see watchdog.sh)
 install -m 755 "$HERE/watchdog.sh" /usr/local/lib/kokal/watchdog.sh
 cat > /etc/systemd/system/kokal-watchdog.service <<UNIT

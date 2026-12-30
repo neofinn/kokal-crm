@@ -9,7 +9,7 @@ const require_ = createRequire(import.meta.url);
 const read = (f) => fs.readFileSync(new URL(`../${f}`, import.meta.url), 'utf8');
 
 test('the install scripts are valid bash', () => {
-  for (const f of ['get.sh', 'ai-install.sh', 'install.sh', 'deploy/install.sh', 'deploy/update.sh', 'deploy/backup.sh', 'deploy/ports.sh', 'deploy/updater.sh', 'deploy/find-secret.sh', 'deploy/watchdog.sh', 'deploy/offsite.sh', 'deploy/standby.sh', 'deploy/restore.sh', 'deploy/limits.sh', 'deploy/commands.sh']) {
+  for (const f of ['get.sh', 'ai-install.sh', 'install.sh', 'deploy/install.sh', 'deploy/update.sh', 'deploy/backup.sh', 'deploy/ports.sh', 'deploy/updater.sh', 'deploy/find-secret.sh', 'deploy/watchdog.sh', 'deploy/offsite.sh', 'deploy/standby.sh', 'deploy/restore.sh', 'deploy/limits.sh', 'deploy/commands.sh', 'deploy/exec.sh']) {
     execFileSync('bash', ['-n', new URL(`../${f}`, import.meta.url).pathname]);
   }
 });

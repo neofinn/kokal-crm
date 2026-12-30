@@ -87,6 +87,23 @@ npm run package              # the zip given to companies, in dist/ (packs the l
   Deletes (`delete-project`, `delete-site`, `delete-container`, after `projects` lists them) are admin-only, need the name
   typed again, are never run by the technician, refuse the CRM's own Compose project and `kokal-data`, and back up a
   project's volumes and site files to `/var/backups/kokal/deleted` before removing them; bind-mounted folders are left.
+* `src/ai/`: the CRM's AI. `llm.js` is one connection for the whole CRM, the same way RelayDock connects (Settings → AI):
+  ScaleMax by default (credit keys at `/v1`, token-pack keys at `/token/v1`; Claude models over the Anthropic Messages API,
+  the rest OpenAI-compatible), or Anthropic, OpenAI, Gemini, xAI, OpenRouter and other OpenAI-compatible services. A pasted
+  key is detected by its prefix, checked by listing models (`isChatModel` drops image/voice ones), and stored encrypted.
+  Tests swap HTTP through `globalThis.__kokalAiFetch`. `agent.js` runs a chat with tools (`ai_threads`, `ai_messages`,
+  `ai_actions`): read-only tools run at once, changes wait for an approval card, destructive ones need a second confirm,
+  blocked ones are refused. `sales.js` is the sales bot: reply drafts (`ai_drafts`, Inbox), lead scores (`contacts.ai_score`,
+  scored in the background when `ai_auto_score` is on), "Write with AI" in the template editor, and the Assistant page's
+  chat (read-only SQL, changes behind approval). It never sends anything itself.
+* The AI technician (`src/ai/tech-agent.js`, Settings → Health checks) is the one exception to "never a free shell": a
+  RelayDock-style terminal as root through `deploy/exec.sh` (systemd `kokal-exec.path`, requests in
+  `/var/lib/kokal-update/exec`). It is off until an admin picks Ask (changes need approval) or Auto (only destructive ones
+  do). `src/ai/risk.js` sorts commands (read / write / destructive / blocked); `exec.sh` refuses the blocked ones again on
+  the server: deleting `kokal-data`, `/var/lib/kokal-crm` or `/var/backups/kokal`, Docker volumes, turning off the firewall,
+  opening ports other than 22/80/443/25/53, reading or writing `deploy/.env` (except `grep SETUP_CODE`), writing the
+  SQLite databases, raising sending speed. Keep both block lists in step. `touch /etc/kokal/no-ai-terminal` switches it
+  off on a server for good. The watchdog hands new urgent problems to its chat (`handOver`).
 * Port 25 sending takes turns: one email (or one address check) at a time for the whole server, then a gap
   (`send_gap_sec`, Email setup → Sending pace, never under 20 seconds, so under the provider's limit; `TURNS` in
   `src/mail/direct.js`). Subdomains take turns. Replies are forwarded through the main mailbox's own login when it
