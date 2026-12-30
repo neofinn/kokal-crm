@@ -1,9 +1,11 @@
+import crypto from 'node:crypto';
+import fs from 'node:fs';
 import { placeRoutes } from './places.js';
 import { refreshDns } from '../dns/live.js';
 import express from 'express';
 import multer from 'multer';
 import { ImapFlow } from 'imapflow';
-import { all, get, run, tx, getSettings, setSettings, logEvent, wsKey, liveVersion } from '../db.js';
+import { all, get, run, tx, getSettings, setSettings, logEvent, wsKey, liveVersion, currentWorkspace } from '../db.js';
 import { brandName } from '../brand.js';
 import { encrypt, decrypt, token } from '../crypto.js';
 import { parseSpreadsheet } from '../import/parse.js';
@@ -23,6 +25,7 @@ import { createDomain, getDomain, listDomains, checkDomain, availability, pushTo
 import { suggestSubdomains, suggestLookalikes, normaliseDomain } from '../domains/plan.js';
 import { transportFor, sendManualReply } from '../mail/sender.js';
 import { CONNECTORS, connectorList, testApiToken } from '../mail/connectors.js';
+import { PROVIDERS as OAUTH, oauthView, startUrl, finishSignIn, imapAuth } from '../mail/oauth.js';
 import { renderEmail } from '../mail/render.js';
 import { pollAccount, pollAll } from '../mail/inbox.js';
 import { applyLabel, markContactStatus, sweep, LABELS } from '../mail/lifecycle.js';
@@ -577,6 +580,7 @@ const INT_COLS = ['smtp_port', 'imap_port', 'per_minute', 'daily_limit', 'min_de
 const BOOL_COLS = ['smtp_secure', 'imap_secure', 'active', 'warmup_enabled'];
 const MASK = '••••••••';
 const publicAccount = (a) => a && ({ ...a, smtp_pass: a.smtp_pass ? MASK : '', imap_pass: a.imap_pass ? MASK : '', api_token: a.api_token ? MASK : '',
+  oauth_refresh: undefined, oauth_access: undefined, oauth: a.transport === 'oauth' ? a.oauth_provider : null,
   connector: CONNECTORS[a.provider]?.name || null,
   paused: !!(a.paused_until && new Date(`${a.paused_until.replace(' ', 'T')}Z`) > new Date()),
   allowance_today: dailyAllowance(a), warnings: speedWarnings(a), main: isMainAccount(a), outreach: !!a.active && a.role === 'outreach' && !isMainAccount(a), inbox: a.role === 'inbox', direct: a.transport === 'direct' });
@@ -607,6 +611,14 @@ async function testConnection(a) {
   if (a.transport === 'smtpprovider') {
     return { smtp: await testApiToken(a), imap: 'not needed: replies go to the From address' };
   }
+  if (a.transport === 'oauth') {
+    try { await transportFor(a).verify(); out.smtp = 'ok'; } catch (e) { out.smtp = e.response || e.message; }
+    const client = new ImapFlow({ host: a.imap_host, port: Number(a.imap_port) || 993, secure: true, logger: false, auth: await imapAuth(a).catch(() => ({ user: a.imap_user })) });
+    client.on('error', () => {});
+    try { await client.connect(); const box = await client.mailboxOpen(a.imap_mailbox || 'INBOX', { readOnly: true }); out.imap = 'ok'; out.imap_messages = box.exists; } catch (e) { out.imap = e.responseText || e.message; }
+    try { await client.logout(); } catch { /* ignore */ }
+    return out;
+  }
   if (a.transport === 'direct' || a.role === 'inbox') {
     return { smtp: a.role === 'inbox' ? 'built in: receives replies and bounces' : 'built-in mail server (no login needed)', imap: 'not needed: replies come to the built-in reply inbox' };
   }
@@ -631,6 +643,34 @@ async function testConnection(a) {
 }
 
 api.get('/connectors', (req, res) => res.json(connectorList()));
+// Sign in with Google / Microsoft: the company's own apps (admins), then anyone adds their mailbox by signing in.
+api.get('/oauth', (req, res) => res.json(oauthView()));
+api.put('/oauth/:provider', (req, res) => {
+  const p = req.params.provider;
+  if (!OAUTH[p]) return res.status(404).json({ error: 'Google or Microsoft only' });
+  if (!config.noAuth && req.user?.role !== 'admin') return res.status(403).json({ error: 'Only your company admins can set this up' });
+  const id = String(req.body?.client_id || '').trim();
+  const secret = String(req.body?.client_secret || '').trim();
+  if (!id) { setSettings({ [`${p}_client_id`]: '', [`${p}_client_secret`]: '' }); return res.json(oauthView()); }
+  if (!/^[\w.@-]{8,200}$/.test(id)) return res.status(400).json({ error: 'Paste the client ID (application ID) exactly as shown.' });
+  if (!secret && !getSettings()[`${p}_client_secret`]) return res.status(400).json({ error: 'Paste the client secret too.' });
+  setSettings({ [`${p}_client_id`]: id, ...(secret && secret !== MASK ? { [`${p}_client_secret`]: encrypt(secret) } : {}) });
+  res.json(oauthView());
+});
+api.get('/oauth/:provider/start', (req, res) => {
+  try { res.json({ url: startUrl(req.params.provider, { user: req.user?.id ?? null, ws: currentWorkspace() }) }); } catch (e) { res.status(e.status || 400).json({ error: e.message }); }
+});
+// The provider sends the browser back here after sign-in.
+api.get('/oauth/callback', wrap(async (req, res) => {
+  const back = (q) => res.redirect(`/#/settings?${new URLSearchParams(q)}`);
+  if (req.query.error) return back({ oauth_error: String(req.query.error_description || req.query.error).slice(0, 200) });
+  try {
+    const a = await finishSignIn(req.query.state, req.query.code, req.user?.id ?? null);
+    resetPacing();
+    logEvent('mailbox_signed_in', { detail: `${a.from_email} (${a.oauth_provider})` });
+    back({ connected: a.from_email });
+  } catch (e) { back({ oauth_error: e.message.slice(0, 200) }); }
+}));
 api.get('/accounts', (req, res) => res.json(all('SELECT * FROM mail_accounts ORDER BY id').map(publicAccount)));
 api.post('/accounts', (req, res) => {
   const b = req.body || {};
@@ -647,6 +687,10 @@ api.put('/accounts/:id', (req, res) => {
   const v = accountValues(req.body || {});
   // Senders on Kokal's own mail server stay there: editing their speed or signature never turns them into SMTP.
   if (get('SELECT transport FROM mail_accounts WHERE id = ?', int(req.params.id))?.transport === 'direct') { delete v.transport; delete v.provider; }
+  // Signed in with Google / Microsoft: its servers and login come from the sign-in, not from the form.
+  if (get('SELECT transport FROM mail_accounts WHERE id = ?', int(req.params.id))?.transport === 'oauth') {
+    for (const k of ['transport', 'provider', 'from_email', 'smtp_host', 'smtp_port', 'smtp_secure', 'smtp_user', 'smtp_pass', 'imap_host', 'imap_port', 'imap_secure', 'imap_user', 'imap_pass']) delete v[k];
+  }
   const keys = Object.keys(v);
   if (keys.length) run(`UPDATE mail_accounts SET ${keys.map((k) => `${k} = ?`).join(', ')} WHERE id = ?`, ...keys.map((k) => v[k]), int(req.params.id));
   resetPacing();
@@ -756,7 +800,16 @@ api.get('/send/estimate', (req, res) => {
 });
 
 // Open pages ask every few seconds; they refresh in place only when this changes.
-api.get('/live', (req, res) => { res.set('Cache-Control', 'no-store'); res.json({ v: liveVersion() }); });
+// The page's own code: a fingerprint of public/, so open pages reload themselves after an update.
+let appBuild = null;
+export function appBuildId() {
+  if (appBuild) return appBuild;
+  const h = crypto.createHash('sha256');
+  for (const f of ['index.html', 'app.js', 'styles.css', 'dnspdf.js']) { try { h.update(fs.readFileSync(new URL(`../../public/${f}`, import.meta.url))); } catch { /* missing */ } }
+  appBuild = h.digest('hex').slice(0, 12);
+  return appBuild;
+}
+api.get('/live', (req, res) => { res.set('Cache-Control', 'no-store'); res.json({ v: liveVersion(), app: appBuildId() }); });
 
 api.get('/campaigns', (req, res) => {
   // The first emails' numbers per campaign (follow-ups have their own columns: fu1..fu5 sent), and per person:
@@ -962,12 +1015,13 @@ api.delete('/suppressions/:email', (req, res) => {
   res.json({ ok: true });
 });
 
-const publicSettings = (st) => ({ ...st, hostinger_api_token: st.hostinger_api_token ? MASK : '', tech_state: undefined, health_key_hash: undefined, cloudflare_api_token: st.cloudflare_api_token ? MASK : '', tms_secret: st.tms_secret ? MASK : '' });
+const publicSettings = (st) => ({ ...st, hostinger_api_token: st.hostinger_api_token ? MASK : '', tech_state: undefined, health_key_hash: undefined, cloudflare_api_token: st.cloudflare_api_token ? MASK : '', tms_secret: st.tms_secret ? MASK : '',
+  google_client_secret: st.google_client_secret ? MASK : '', microsoft_client_secret: st.microsoft_client_secret ? MASK : '' });
 api.get('/settings', (req, res) => res.json(publicSettings(getSettings())));
 api.put('/settings', (req, res) => {
   const b = { ...(req.body || {}) };
   if (b.cloudflare_api_token === MASK) delete b.cloudflare_api_token;
-  for (const k of ['hostinger_api_token', 'tech_state', 'health_key_hash']) delete b[k];   // set only through their own routes
+  for (const k of ['hostinger_api_token', 'tech_state', 'health_key_hash', 'google_client_id', 'google_client_secret', 'microsoft_client_id', 'microsoft_client_secret']) delete b[k];   // set only through their own routes
   delete b.tms_url; delete b.tms_secret;   // set under /tms
   if ('primary_domain' in b) b.primary_domain = normaliseDomain(b.primary_domain);
   const bad = shiftError(b);
