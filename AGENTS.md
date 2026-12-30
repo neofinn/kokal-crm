@@ -116,6 +116,11 @@ npm run package              # the zip given to companies, in dist/ (packs the l
   `scripts/build-places.mjs`). `src/timezones.js`: a company's time zone from its office location or website; `src/mail/pacing.js` has the sending-hours rules.
 * `public/app.js`: the whole UI. Pages are live: every 5 s the page asks `GET /api/live` (`liveVersion` in `src/db.js`, a
   counter that moves on writes to the tables pages show) and redraws in place when it changed, never while someone types, picks rows or has a window open. `public/dnspdf.js` builds the DNS settings PDF.
+* `deploy/apps.sh`: other apps on the CRM's server (`install mailflare|openclaw <address> [mail domain]`, also the admin-only
+  `install-app` server command in Settings → Health checks). Each is its own Compose project in `/opt/kokal-apps/<app>` with
+  its own share, on the `kokal-web` network behind the CRM's Caddy, never with ports of its own. The CRM keeps port 25: mail
+  for Mailflare's domain is passed on unchanged (`src/mail/routes.js`, `/etc/kokal/mail/routes`), and a 451 asks the sender
+  to retry if Mailflare is down. Mailflare sends through an SMTP relay, never port 25.
 * `src/tms.js`: the link to Kokal TMS (github.com/neofinn/kokal-tms). Active accounts are queued in `tms_outbox` and
   sent, signed, to the TMS, which creates the customer profile. Keep its signature format in step with the TMS's `src/crm.js`.
 * `src/dns/`: the CRM's own DNS server, authoritative only for the sending subdomains and reply domain

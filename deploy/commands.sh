@@ -12,7 +12,7 @@ ST="${KOKAL_UPDATE_DIR:-/var/lib/kokal-update}"
 REQ="$ST/command"
 [ -f "$REQ" ] || exit 0
 LINE="$(head -c 300 "$REQ" | head -1)"; rm -f "$REQ"
-read -r ID NAME A1 A2 _ <<< "$LINE"
+read -r ID NAME A1 A2 A3 _ <<< "$LINE"
 [[ "$ID" =~ ^[a-z0-9]{6,32}$ ]] || exit 0
 cd "$DIR" 2>/dev/null || exit 0
 OUT="$(mktemp)"; trap 'rm -f "$OUT"' EXIT
@@ -69,6 +69,12 @@ run() {
         [ "$p" = "$OWN" ] && continue
         printf 'container\t%s\t%s\t%s\n' "$n" "$st" "${p:--}"
       done ;;
+    install-app)
+      # An admin's choice in Settings: Mailflare or OpenClaw, its own Compose project behind Caddy (apps.sh checks again).
+      [[ "$A1" =~ ^(mailflare|openclaw)$ ]] || { echo "Apps: mailflare or openclaw."; return 1; }
+      for h in "$A2" ${A3:+"$A3"}; do [[ "$h" =~ ^[a-z0-9][a-z0-9.-]{1,200}$ && "$h" == *.* ]] || { echo "Give the app's address, e.g. mail.example.com."; return 1; }; done
+      [ "$A1" = openclaw ] && [ -n "$A3" ] && { echo "OpenClaw takes only its address."; return 1; }
+      KOKAL_DIR="${DIR%/deploy}" bash "$DIR/apps.sh" install "$A1" "$A2" ${A3:+"$A3"} ;;
     delete-project)
       [[ "$A1" =~ ^[a-z0-9][a-z0-9_-]{0,62}$ ]] || { echo "Give a project's name."; return 1; }
       own
@@ -122,6 +128,6 @@ run() {
 run >"$OUT" 2>&1 </dev/null; OK=$?
 # The result: JSON-escape the output (backslashes, quotes, control characters).
 TEXT="$(tail -c 4000 "$OUT" | sed 's/\\/\\\\/g; s/"/\\"/g; s/\t/ /g' | tr -d '\r\000-\010\013\014\016-\037' | awk '{printf "%s\\n", $0}')"
-ENTRY="{\"id\":\"$ID\",\"command\":\"${NAME//[^a-z0-9-]/}\",\"args\":\"${A1//[^A-Za-z0-9._-]/} ${A2//[^A-Za-z0-9._-]/}\",\"at\":\"$STARTED\",\"done_at\":\"$(date -u +%FT%TZ)\",\"ok\":$([ $OK = 0 ] && echo true || echo false),\"output\":\"$TEXT\"}"
+ENTRY="{\"id\":\"$ID\",\"command\":\"${NAME//[^a-z0-9-]/}\",\"args\":\"${A1//[^A-Za-z0-9._-]/} ${A2//[^A-Za-z0-9._-]/} ${A3//[^A-Za-z0-9._-]/}\",\"at\":\"$STARTED\",\"done_at\":\"$(date -u +%FT%TZ)\",\"ok\":$([ $OK = 0 ] && echo true || echo false),\"output\":\"$TEXT\"}"
 # One result per line, newest first (commands.jsonl): output can't break the others.
 { printf '%s\n' "$ENTRY"; head -19 "$ST/commands.jsonl" 2>/dev/null || true; } > "$ST/commands.jsonl.tmp" && mv "$ST/commands.jsonl.tmp" "$ST/commands.jsonl"
