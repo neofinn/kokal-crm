@@ -614,3 +614,8 @@ label.check > span { flex: 1; }
 .hours .hl { font-size: 10.5px; color: var(--muted); text-align: center; height: 14px; }
 .chip-f { border: 1px solid #4f46e5; color: #4f46e5; background: rgba(79, 70, 229, .06); border-radius: 999px; padding: 3px 10px; font-size: 12.5px; cursor: pointer; }
 @media (max-width: 700px) { .bar-row { grid-template-columns: minmax(0, 1fr) auto; } .bar-row .bt { grid-column: 1 / -1; grid-row: 2; } }
+
+/* Sign in with Google / Microsoft */
+.signin-row { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin: 10px 0 4px; }
+.btn.signin { display: inline-flex; align-items: center; gap: 10px; background: #fff; color: #1f1f1f; border: 1px solid #c8ccd4; font-weight: 600; }
+.btn.signin:hover { background: #f6f7f9; }

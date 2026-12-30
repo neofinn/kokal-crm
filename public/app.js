@@ -2530,8 +2530,13 @@ async function renderHealthCard(newKey = '', rep = null) {
   }));
 }
 
-async function renderSettings() {
-  const [accs, s, sup, tpls] = await Promise.all([accounts(true), GET('/settings'), GET('/suppressions'), templates(true)]);
+async function renderSettings(query = {}) {
+  const [accs, s, sup, tpls, oa] = await Promise.all([accounts(true), GET('/settings'), GET('/suppressions'), templates(true), GET('/oauth').catch(() => ({ providers: [] }))]);
+  // Back from "Sign in with Google / Microsoft".
+  if (query.connected || query.oauth_error) {
+    if (query.connected) toast(`${query.connected} is connected. It sends with warm-up, and its replies are read.`); else toast(query.oauth_error, true);
+    history.replaceState(null, '', '#/settings');
+  }
   view.innerHTML = `<div class="head"><h1>Settings</h1></div>
     ${ME.is_admin && (!ME.multi_company || ME.platform_admin) ? `<div class="card"><h2>Branding</h2>
       <p class="small muted">Your CRM's name, colour and logo: shown on every page, the sign-in screen and the emails it sends your team.</p>
@@ -2587,11 +2592,16 @@ async function renderSettings() {
     </div>
     <div class="card"><div class="head"><h2 style="margin:0">Mailboxes</h2><div class="spacer"></div><a class="btn primary" href="#/setup">Email setup</a><button class="btn" id="add-acc">Add one by hand</button></div>
       <p class="small muted">Senders are created in <a href="#/setup">Email setup</a> from your main domain: no passwords, no server names. Edit one here only to change its speed, hours or signature.</p>
+      <div class="signin-row">${oa.providers.map((p) => `<button class="btn signin signin-${p.key}" data-action="oauth-signin" data-p="${p.key}" data-ready="${p.ready ? 1 : ''}">
+        ${p.key === 'google' ? '<svg viewBox="0 0 48 48" width="18" height="18"><path fill="#EA4335" d="M24 9.5c3.5 0 6.6 1.2 9 3.5l6.7-6.7C35.6 2.4 30.2 0 24 0 14.6 0 6.6 5.4 2.6 13.3l7.8 6C12.3 13.4 17.7 9.5 24 9.5z"/><path fill="#4285F4" d="M46.1 24.5c0-1.6-.1-3.1-.4-4.5H24v9h12.4c-.5 2.9-2.2 5.3-4.6 6.9l7.4 5.7c4.3-4 6.9-9.9 6.9-17.1z"/><path fill="#FBBC05" d="M10.4 28.7c-.5-1.4-.8-3-.8-4.7s.3-3.2.8-4.7l-7.8-6C.9 16.6 0 20.2 0 24s.9 7.4 2.6 10.7l7.8-6z"/><path fill="#34A853" d="M24 48c6.5 0 11.9-2.1 15.9-5.8l-7.4-5.7c-2.1 1.4-4.8 2.3-8.5 2.3-6.3 0-11.7-3.9-13.6-9.8l-7.8 6C6.6 42.6 14.6 48 24 48z"/></svg>Sign in with Google'
+          : '<svg viewBox="0 0 23 23" width="18" height="18"><path fill="#f35325" d="M1 1h10v10H1z"/><path fill="#81bc06" d="M12 1h10v10H12z"/><path fill="#05a6f0" d="M1 12h10v10H1z"/><path fill="#ffba08" d="M12 12h10v10H12z"/></svg>Sign in with Microsoft'}</button>`).join('')}
+        ${ME.is_admin || !ME.auth_required ? '<button class="link small" data-action="oauth-setup">Set up sign-in</button>' : ''}</div>
+      <p class="small muted">Connect Gmail, Google Workspace, Outlook or Microsoft 365 mailboxes by signing in, without passwords. They send at a safe pace with warm-up, and their replies are read.</p>
       ${accs.filter((a) => a.paused).map((a) => `<div class="notice"><b>${esc(a.from_email)} is paused</b> ${a.pause_manual ? 'until you resume it' : `until ${fmtDate(a.paused_until)}`}: ${esc(a.pause_reason || '')}
         <button class="link" data-action="resume-acc" data-id="${a.id}">Resume now</button></div>`).join('')}
       ${accs.length ? `<div class="table-wrap"><table><thead><tr><th>Account</th><th>SMTP</th><th>Inbox (IMAP)</th><th>Speed</th><th></th></tr></thead><tbody>
       ${accs.map((a) => `<tr><td><b>${esc(a.from_name || a.name)}</b><div class="sub">${esc(a.from_email)}</div>${a.main ? '<span class="badge b-lead">Main domain · your replies only</span>' : a.inbox ? '<span class="badge b-replied">Reply inbox</span>' : '<span class="badge b-active">Outreach</span>'}${a.active ? '' : ' <span class="badge">inactive</span>'}${a.paused ? ' <span class="badge b-bounced">paused</span>' : ''}</td>
-        <td class="small">${a.direct || a.inbox ? '' + APP + ' mail server' : a.connector ? `<b>${esc(a.connector)}</b><div class="sub">${a.transport === 'smtpprovider' ? 'HTTPS API' : `${esc(a.smtp_host)}:${a.smtp_port}`}${a.bounce_sync_error ? ` · <span class="err">bounces: ${esc(a.bounce_sync_error)}</span>` : a.bounce_sync_at ? ` · bounces read ${fmtDate(a.bounce_sync_at)}` : ''}</div>` : `${esc(a.smtp_host)}:${a.smtp_port}`}</td>
+        <td class="small">${a.oauth ? `<b>${a.oauth === 'google' ? 'Google' : 'Microsoft'}</b> <span class="sub">signed in</span>${a.oauth_error ? `<div class="sub"><span class="err">${esc(a.oauth_error)}</span> <button class="link small" data-action="oauth-signin" data-p="${esc(a.oauth)}" data-ready="1">Sign in again</button></div>` : ''}` : a.direct || a.inbox ? '' + APP + ' mail server' : a.connector ? `<b>${esc(a.connector)}</b><div class="sub">${a.transport === 'smtpprovider' ? 'HTTPS API' : `${esc(a.smtp_host)}:${a.smtp_port}`}${a.bounce_sync_error ? ` · <span class="err">bounces: ${esc(a.bounce_sync_error)}</span>` : a.bounce_sync_at ? ` · bounces read ${fmtDate(a.bounce_sync_at)}` : ''}</div>` : `${esc(a.smtp_host)}:${a.smtp_port}`}</td>
         <td class="small">${a.imap_host ? `${esc(a.imap_host)}<div class="sub">${a.imap_error ? `<span class="err">${esc(a.imap_error)}</span>` : a.imap_last_check ? `checked ${fmtDate(a.imap_last_check)}` : 'not checked yet'}</div>` : a.direct || a.inbox ? '<span class="sub">' + APP + ' reply inbox</span>' : a.main ? '<span class="sub">not read</span>' : a.connector ? '<span class="sub">replies come to your reply address</span>' : '<span class="err">not set — no reply detection</span>'}</td>
         <td class="small">${a.min_delay_sec}–${a.max_delay_sec}s gaps · ${a.allowance_today}/day today${Number(a.warmup_enabled) && a.allowance_today < a.daily_limit ? ` (warming up to ${a.daily_limit})` : ''}
 ${a.warnings.length ? `<div class="sub err">${a.warnings.length} speed warning${a.warnings.length > 1 ? 's' : ''}</div>` : ''}</td>
@@ -2746,6 +2756,45 @@ function wireShift() {
 }
 actions['to-hours'] = () => { closeModal(); go('#/settings?hours=1'); };
 actions.unsup = (el) => run(async () => { await api('DELETE', `/suppressions/${encodeURIComponent(el.dataset.email)}`); route(); });
+actions['oauth-signin'] = (el) => run(async () => {
+  if (!el.dataset.ready) {
+    if (ME.is_admin || !ME.auth_required) return actions['oauth-setup'](el);
+    return toast('Ask an admin to set up sign-in in Settings → Mailboxes first.', true);
+  }
+  const { url } = await GET(`/oauth/${el.dataset.p}/start`);
+  location.href = url;
+});
+actions['oauth-setup'] = (el) => run(async () => {
+  const oa = await GET('/oauth');
+  const help = {
+    google: `<ol class="small"><li>Open <a href="https://console.cloud.google.com/apis/credentials" target="_blank" rel="noopener">Google Cloud → Credentials</a> and make a project. Turn on the Gmail API.</li>
+      <li>OAuth consent screen: <b>Internal</b> if all your mailboxes are on your Google Workspace (no review needed). External works for gmail.com too, but while it's "Testing" Google signs mailboxes out every 7 days.</li>
+      <li>Create credentials → OAuth client ID → Web application. Authorised redirect URI: the address above.</li>
+      <li>Paste the client ID and secret here.</li></ol>`,
+    microsoft: `<ol class="small"><li>Open <a href="https://entra.microsoft.com/#view/Microsoft_AAD_RegisteredApps/ApplicationsListBlade" target="_blank" rel="noopener">Microsoft Entra → App registrations</a> → New registration.</li>
+      <li>Who can use it: accounts in any organisational directory and personal Microsoft accounts. Redirect URI: Web, the address above.</li>
+      <li>API permissions → Microsoft Graph → Delegated: <i>offline_access, openid, email, profile, SMTP.Send, IMAP.AccessAsUser.All</i>.</li>
+      <li>Certificates &amp; secrets → New client secret. Paste the Application (client) ID and the secret's <b>Value</b> here.</li>
+      <li>Microsoft 365: each mailbox needs "Authenticated SMTP" on (Microsoft 365 admin → Users → Mail → Manage email apps).</li></ol>`,
+  };
+  modal(`<h2>Sign in with Google and Microsoft</h2>
+    <p class="small muted">Your CRM needs its own app at each (it has its own address). Made once by an admin; then anyone in your team connects their mailbox by signing in.</p>
+    <div class="form"><label>Redirect address to give both<input readonly value="${esc(oa.redirect_uri)}" onclick="this.select()" style="width:100%"></label></div>
+    ${oa.providers.map((p) => `<form class="form oauth-app" data-p="${p.key}"><h3>${esc(p.name)} ${p.ready ? '<span class="badge b-replied">ready</span>' : ''}</h3>${help[p.key] || ''}
+      <div class="row"><label>Client ID<input name="client_id" value="${esc(p.client_id)}" autocomplete="off"></label>
+      <label>Client secret<input name="client_secret" type="password" placeholder="${p.ready ? 'saved: leave empty to keep' : ''}" autocomplete="new-password"></label></div>
+      <div><button class="btn sm primary">Save</button> ${p.ready ? '<button type="button" class="btn sm" data-clear>Turn off</button>' : ''}</div></form>`).join('')}
+    <div class="modal-actions"><button class="btn" data-action="close-modal">Done</button></div>`, (box) => {
+    $$('.oauth-app', box).forEach((f) => {
+      f.addEventListener('submit', (e) => run(async () => {
+        e.preventDefault();
+        await api('PUT', `/oauth/${f.dataset.p}`, { client_id: f.client_id.value.trim(), client_secret: f.client_secret.value.trim() });
+        toast('Saved. Sign in to add a mailbox.'); closeModal(); route();
+      }));
+      $('[data-clear]', f)?.addEventListener('click', () => run(async () => { await api('PUT', `/oauth/${f.dataset.p}`, { client_id: '' }); toast('Turned off'); closeModal(); route(); }));
+    });
+  });
+});
 actions.connect = (el) => run(() => accountForm({ provider: el.dataset.key }));
 actions['edit-acc'] = async (el) => accountForm((await accounts()).find((a) => String(a.id) === el.dataset.id));
 actions['del-acc'] = (el) => run(async () => { if (confirm('Delete this account? Queued emails will move to another account.')) { await api('DELETE', `/accounts/${el.dataset.id}`); route(); } });
@@ -2778,7 +2827,7 @@ async function accountForm(a) {
   const days = String(sp.send_days ?? '1,2,3,4,5').split(',');
   const sameLogin = isNew || !a.imap_user;
   const conns = await connectors();
-  const pickable = isNew || (!a.direct && !a.inbox);
+  const pickable = isNew || (!a.direct && !a.inbox && !a.oauth);
   const startWith = a.provider || 'custom';
   modal(`<h2>${isNew ? 'Add' : 'Edit'} sending account</h2>
     <form class="form" id="af" autocomplete="off">

@@ -1,5 +1,5 @@
 import nodemailer from 'nodemailer';
-import { all, get, run, logEvent, getSettings, setSettings, sqlTime, wsKey } from '../db.js';
+import { all, get, run, logEvent, getSettings, setSettings, sqlTime, wsKey, inWorkspace, currentWorkspace } from '../db.js';
 import { decrypt } from '../crypto.js';
 import { renderEmail } from './render.js';
 import { htmlToText } from '../util.js';
@@ -8,6 +8,7 @@ import { throttleSignal } from './pacing.js';
 import { isMainAccount, defaultAccount, pauseAccount } from './queue.js';
 import { createDirectTransport } from './direct.js';
 import { smtpProviderTransport } from './connectors.js';
+import { accessToken } from './oauth.js';
 
 const transports = new Map();
 /** Waits between tries when no receiving server answers: 5 tries over about 21 hours. */
@@ -33,6 +34,7 @@ export function transportFor(account) {
     transports.set(`${wsKey()}:${account.id}`, { key, transport });
     return transport;
   }
+  if (account.transport === 'oauth') return oauthTransport(account);
   const key = `${account.id}:${account.smtp_host}:${account.smtp_port}:${account.smtp_user}:${account.smtp_pass}:${account.smtp_secure}:${dkim?.keySelector || ''}`;
   const cached = transports.get(`${wsKey()}:${account.id}`);
   if (cached && cached.key === key) return cached.transport;
@@ -49,6 +51,26 @@ export function transportFor(account) {
     greetingTimeout: 15000,
     socketTimeout: 30000,
     tls: process.env.SMTP_ALLOW_SELF_SIGNED === '1' ? { rejectUnauthorized: false } : undefined,
+  });
+  transports.set(`${wsKey()}:${account.id}`, { key, transport });
+  return transport;
+}
+
+/** Gmail or Outlook after "Sign in with ...": SMTP with a short-lived token (XOAUTH2), renewed when it runs out. */
+function oauthTransport(account) {
+  const key = `oauth:${account.id}:${account.smtp_host}:${account.smtp_user}`;
+  const cached = transports.get(`${wsKey()}:${account.id}`);
+  if (cached && cached.key === key) return cached.transport;
+  if (cached) cached.transport.close();
+  const transport = nodemailer.createTransport({
+    host: account.smtp_host, port: Number(account.smtp_port), secure: !!account.smtp_secure,
+    auth: { type: 'OAuth2', user: account.smtp_user || account.from_email },
+    pool: true, maxConnections: 1, connectionTimeout: 20000, greetingTimeout: 15000, socketTimeout: 30000,
+  });
+  const ws = currentWorkspace();
+  transport.set('oauth2_provision_cb', (user, renew, cb) => {
+    const job = () => accessToken(account, !!renew);
+    (ws ? inWorkspace(ws, job) : job()).then((t) => cb(null, t), (e) => cb(e));
   });
   transports.set(`${wsKey()}:${account.id}`, { key, transport });
   return transport;

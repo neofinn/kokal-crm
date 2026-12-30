@@ -1,4 +1,5 @@
 import { ImapFlow } from 'imapflow';
+import { imapAuth } from './oauth.js';
 import { simpleParser } from 'mailparser';
 import { all, get, run, logEvent, getSettings, sqlTime } from '../db.js';
 import { decrypt } from '../crypto.js';
@@ -203,11 +204,17 @@ const busy = new Set();
 export async function pollAccount(account) {
   if (!account.imap_host || busy.has(account.id)) return { skipped: true };
   busy.add(account.id);
+  let auth;
+  try { auth = await imapAuth(account); } catch (e) {
+    busy.delete(account.id);
+    run('UPDATE mail_accounts SET imap_error = ?, imap_last_check = datetime(\'now\') WHERE id = ?', e.message, account.id);
+    return { error: e.message };
+  }
   const client = new ImapFlow({
     host: account.imap_host,
     port: Number(account.imap_port) || 993,
     secure: account.imap_secure == null ? true : !!account.imap_secure,
-    auth: { user: account.imap_user || account.smtp_user, pass: decrypt(account.imap_pass || account.smtp_pass) },
+    auth,
     logger: false,
     tls: process.env.SMTP_ALLOW_SELF_SIGNED === '1' ? { rejectUnauthorized: false } : undefined,
   });

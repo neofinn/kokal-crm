@@ -341,6 +341,12 @@ addColumn('mail_accounts', 'provider', 'TEXT');
 addColumn('mail_accounts', 'api_token', 'TEXT');
 addColumn('mail_accounts', 'bounce_sync_at', 'TEXT');
 addColumn('mail_accounts', 'bounce_sync_error', 'TEXT');
+// Sign in with Google / Microsoft (src/mail/oauth.js): tokens encrypted, never a password.
+addColumn('mail_accounts', 'oauth_provider', 'TEXT');
+addColumn('mail_accounts', 'oauth_refresh', 'TEXT');
+addColumn('mail_accounts', 'oauth_access', 'TEXT');
+addColumn('mail_accounts', 'oauth_expires', 'INTEGER');
+addColumn('mail_accounts', 'oauth_error', 'TEXT');
 }
 
 const opened = new Map();
@@ -408,6 +414,10 @@ export function tx(fn) {
 }
 
 const DEFAULT_SETTINGS = {
+  google_client_id: '',            // Sign in with Google: the company's own Google Cloud app (secret encrypted)
+  google_client_secret: '',
+  microsoft_client_id: '',         // Sign in with Microsoft: the company's own Entra app (secret encrypted)
+  microsoft_client_secret: '',
   ignore_after_days: '5',          // sent and never opened after N days → "ignored"
   no_reply_after_days: '4',        // opened but no reply after N days → "opened_no_reply"
   track_opens: '1',
