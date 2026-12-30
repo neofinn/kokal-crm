@@ -24,3 +24,12 @@ test('the live number moves when something a page shows changes, not for setting
   db.run("UPDATE contacts SET status = 'interested' WHERE id = ?", id);
   assert.notEqual(db.liveVersion(), v1);
 });
+
+test('open pages learn the code changed: /api/live carries a fingerprint of the page\'s files', async () => {
+  const { appBuildId } = await import('../src/routes/api.js');
+  const id = appBuildId();
+  assert.match(id, /^[0-9a-f]{12}$/);
+  assert.equal(appBuildId(), id, 'the same while the app runs (it changes when an update restarts it)');
+  const src = fs.readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
+  assert.match(src, /app !== LIVE\.app && !userBusy\(\)\) \{ location\.reload\(\)/, 'the page reloads itself, never while someone types');
+});

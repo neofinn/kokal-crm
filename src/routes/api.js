@@ -1,3 +1,5 @@
+import crypto from 'node:crypto';
+import fs from 'node:fs';
 import { placeRoutes } from './places.js';
 import { refreshDns } from '../dns/live.js';
 import express from 'express';
@@ -798,7 +800,16 @@ api.get('/send/estimate', (req, res) => {
 });
 
 // Open pages ask every few seconds; they refresh in place only when this changes.
-api.get('/live', (req, res) => { res.set('Cache-Control', 'no-store'); res.json({ v: liveVersion() }); });
+// The page's own code: a fingerprint of public/, so open pages reload themselves after an update.
+let appBuild = null;
+export function appBuildId() {
+  if (appBuild) return appBuild;
+  const h = crypto.createHash('sha256');
+  for (const f of ['index.html', 'app.js', 'styles.css', 'dnspdf.js']) { try { h.update(fs.readFileSync(new URL(`../../public/${f}`, import.meta.url))); } catch { /* missing */ } }
+  appBuild = h.digest('hex').slice(0, 12);
+  return appBuild;
+}
+api.get('/live', (req, res) => { res.set('Cache-Control', 'no-store'); res.json({ v: liveVersion(), app: appBuildId() }); });
 
 api.get('/campaigns', (req, res) => {
   // The first emails' numbers per campaign (follow-ups have their own columns: fu1..fu5 sent), and per person:

@@ -464,7 +464,7 @@ setInterval(refreshNeeds, 60000);
 // The server's /live number moves whenever a contact, email, reply or campaign changes; the open page is then
 // drawn again quietly. Never while you type, pick rows, select text or have a window open.
 const LIVE_PAGES = new Set(['dashboard', 'contacts', 'companies', 'lists', 'scout', 'campaigns', 'inbox', 'team']);
-const LIVE = { v: null, dirty: false, soft: false, pane: null, busy: false };
+const LIVE = { v: null, app: null, dirty: false, soft: false, pane: null, busy: false };
 const livePage = () => { const { path } = parseHash(); const r = routes.find(([re]) => re.test(path)); return r && LIVE_PAGES.has(r[1]) ? r[1] : null; };
 function userBusy() {
   if (!$('#modal').classList.contains('hidden') || LIVE.dirty) return true;
@@ -494,8 +494,11 @@ async function liveTick() {
   if (document.hidden || LIVE.busy || !$('#login').classList.contains('hidden') || ME.install_required) return;
   LIVE.busy = true;
   try {
-    const { v } = await GET('/live');
+    const { v, app } = await GET('/live');
     if (LIVE.v === null) LIVE.v = v;
+    // The CRM was updated: load the new screens once nobody is typing or has a window open.
+    LIVE.app ??= app;
+    if (app && app !== LIVE.app && !userBusy()) { location.reload(); return; }
     if (v !== LIVE.v && livePage() && !userBusy()) { LIVE.v = v; await route({ soft: true }); }
   } catch { /* offline for a moment, or signed out */ } finally { LIVE.busy = false; }
 }
